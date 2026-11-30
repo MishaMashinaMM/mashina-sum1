@@ -1,0 +1,469 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * SUM-1 bare-metal multi-device USB Host (UAC1 ISO IN) for the M-VAVE FM-1.
+ *
+ * Forked from VizardFM's src/platform/fm1/vizard_usb_host.h. Differences:
+ *   - Enumerates EVERY audio device behind a 1..7 port hub (not just the first)
+ *     and records each one in an s1_sched_t channel table.
+ *   - Streams by time-multiplexing ONE host RX endpoint (EP4, large FIFO + DMA):
+ *     USB0 has a single global FADDR, so for each transaction the TIMER5 ISR
+ *     points FADDR/RXTYPE at the next device, requests one packet, and on
+ *     completion immediately moves on (round-robin).
+ *   - Two request styles (s1_poll_mode_t): spec ISO vs. "bulk-emulated" IN with
+ *     ClrDataTog, to find out whether the SIE can issue >1 ISO IN per frame.
+ *
+ * Included by sum1_fm1.c right after felucca-bsp's chip/usb.c (FELUCCA_USB_HOST=0).
+ * USB0 never drives VBUS: the hub must be self-powered (PD charger on the hub).
+ */
+#ifndef S1_USB_HOST_H
+#define S1_USB_HOST_H
+
+#include "../../usb/uac_host_desc.h"
+#include "../../mix/s1_stream.h"
+
+enum {
+    S1H_S_DEVCTL     = 15,
+    S1H_S_RXTYPE     = 26,
+    S1H_S_RXINTERVAL = 27
+};
+
+#define S1H_FIRST_ADDR      1u
+#define S1H_ROOT_TRIES      5u
+#define S1H_TXN_TIMEOUT_TK  30u   /* 30 x 100 us TIMER5 ticks = 3 ms per pending request */
+#define S1H_RX_CAP          448u
+
+static uint8_t s1h_rx[S1H_RX_CAP] __attribute__((aligned(4)));
+static uint8_t s1h_cfg[512];
+
+static struct {
+    uint8_t  want, on;
+    volatile uint8_t run;     /* TIMER5 owns the SIE while set */
+    volatile uint8_t fault;
+    uint8_t  next_addr, answered, tried, seen, line_idle;
+    uint8_t  hub_addr, hub_mps, hub_ports, hub_found;
+    uint8_t  probed, rejected;   /* devices seen on hub ports / non-audio devices skipped */
+
+    /* ISR transaction state */
+    volatile uint8_t  pending;
+    volatile uint8_t  pend_idx;
+    volatile uint16_t pend_ticks;
+    volatile uint32_t isr_ticks;
+
+    uint32_t t_ms, retry_ms;
+    char     last_err[24];
+} s1h;
+
+static s1_sched_t s1h_sched;
+
+static void s1h_wait(uint32_t ms) {
+    uint32_t t = fm1_ms;
+    while ((uint32_t)(fm1_ms - t) < ms) fm1_wdt_feed();
+}
+
+/* ---------------- main loop: EP0 control transfers (as VizardFM) ---------------- */
+static int s1h_csr0(uint32_t want_set, uint32_t want_clr) {
+    uint32_t t = fm1_ms;
+    for (;;) {
+        uint32_t v = sie_rd(S_CSR0);
+        if (v & 0x04u) { sie_wr(S_CSR0, 0); return -2; }  /* RxStall */
+        if (v & 0x10u) { sie_wr(S_CSR0, 0); return -1; }  /* Error */
+        if ((v & want_set) == want_set && !(v & want_clr)) return (int)v;
+        if ((uint32_t)(fm1_ms - t) > 500u) return -3;
+        fm1_wdt_feed();
+    }
+}
+
+static int s1h_ctl(uint8_t addr, uint8_t rt, uint8_t rq, uint16_t val, uint16_t idx,
+                   uint16_t len, uint8_t *buf, uint8_t mps) {
+    uint32_t done = 0u;
+    int r;
+    sie_wr(S_FADDR, addr);
+    sie_wr(S_INDEX, 0);
+    ep0buf[0] = rt;
+    ep0buf[1] = rq;
+    ep0buf[2] = (uint8_t)val;
+    ep0buf[3] = (uint8_t)(val >> 8);
+    ep0buf[4] = (uint8_t)idx;
+    ep0buf[5] = (uint8_t)(idx >> 8);
+    ep0buf[6] = (uint8_t)len;
+    ep0buf[7] = (uint8_t)(len >> 8);
+    fm1_usb_ep0_send(ep0buf, 8u);
+    sie_wr(S_CSR0, 0x0Au);                    /* SetupPkt | TxPktRdy */
+    r = s1h_csr0(0u, 0x02u);
+    if (r < 0) return r;
+
+    if (len && (rt & 0x80u)) {
+        while (done < len) {
+            sie_wr(S_CSR0, 0x20u);            /* ReqPkt */
+            r = s1h_csr0(0x01u, 0u);
+            if (r < 0) return r;
+            uint32_t n = sie_rd(S_COUNT0);
+            if (n > 64u) n = 64u;
+            fm1_usb_rx_sync();
+            for (uint32_t i = 0; i < n && done + i < len; i++) buf[done + i] = ep0buf[i];
+            sie_wr(S_CSR0, 0u);
+            done += n;
+            if (n < mps) break;
+        }
+        if (done > len) done = len;
+        sie_wr(S_CSR0, 0x42u);                /* StatusPkt | TxPktRdy */
+        r = s1h_csr0(0u, 0x02u);
+    } else if (len) {
+        while (done < len) {
+            uint32_t chunk = (uint32_t)len - done;
+            if (chunk > mps) chunk = mps;
+            if (chunk > 64u) chunk = 64u;
+            for (uint32_t i = 0; i < chunk; i++) ep0buf[i] = buf[done + i];
+            fm1_usb_ep0_send(ep0buf, chunk);
+            sie_wr(S_CSR0, 0x02u);
+            r = s1h_csr0(0u, 0x02u);
+            if (r < 0) return r;
+            done += chunk;
+        }
+        sie_wr(S_CSR0, 0x60u);                /* StatusPkt | ReqPkt */
+        r = s1h_csr0(0x01u, 0u);
+        if (r >= 0) sie_wr(S_CSR0, 0u);
+    } else {
+        sie_wr(S_CSR0, 0x60u);
+        r = s1h_csr0(0x01u, 0u);
+        if (r >= 0) sie_wr(S_CSR0, 0u);
+    }
+    return (r < 0) ? r : (int)done;
+}
+
+/* Enumerate one device at address 0 -> new address; returns 1 = audio device ready, 2 = hub, 0 = skip */
+static int s1h_probe_one(uint8_t depth, vuh_dev_t *dev, uint8_t *addr_out, uint8_t *mps_out, uint8_t *cfgval_out) {
+    uint8_t d8[8];
+    uint8_t addr = s1h.next_addr++;
+    int r = s1h_ctl(0u, 0x80u, 6u, 0x0100u, 0u, 8u, d8, 8u);   /* GET_DESCRIPTOR(device, 8) */
+    if (r < 8) return 0;
+    if (!depth) s1h.answered = 1u;
+    uint8_t mps = (d8[7] == 16u || d8[7] == 32u || d8[7] == 64u) ? d8[7] : 8u;
+    uint8_t cls = d8[4];
+
+    if (s1h_ctl(0u, 0x00u, 5u, addr, 0u, 0u, NULL, mps) < 0) return 0;   /* SET_ADDRESS */
+    s1h_wait(10u);
+    r = s1h_ctl(addr, 0x80u, 6u, 0x0200u, 0u, 9u, s1h_cfg, mps);
+    if (r < 9) return 0;
+    uint32_t total = (uint32_t)(s1h_cfg[2] | ((uint32_t)s1h_cfg[3] << 8));
+    if (total > sizeof(s1h_cfg)) total = sizeof(s1h_cfg);
+    if (total > 9u) {
+        r = s1h_ctl(addr, 0x80u, 6u, 0x0200u, 0u, (uint16_t)total, s1h_cfg, mps);
+        if (r < 9) return 0;
+        total = (uint32_t)r;
+    }
+    *addr_out = addr;
+    *mps_out = mps;
+    *cfgval_out = s1h_cfg[5];
+    if (cls == 9u) return 2;
+
+    if (!vuh_parse_config(s1h_cfg, total, dev) || !dev->uac_found) {
+        s1h.rejected++;
+        return 0;
+    }
+    if (s1h_ctl(addr, 0x00u, 9u, dev->cfg, 0u, 0u, NULL, mps) < 0) return 0;                 /* SET_CONFIGURATION */
+    if (s1h_ctl(addr, 0x01u, 11u, dev->uac_alt, dev->uac_iface, 0u, NULL, mps) < 0) return 0; /* SET_INTERFACE */
+    if (dev->uac_sr_ctrl || dev->uac_num_rates > 1u) {
+        uint8_t sr[3] = { (uint8_t)dev->uac_rate, (uint8_t)(dev->uac_rate >> 8), (uint8_t)(dev->uac_rate >> 16) };
+        (void)s1h_ctl(addr, 0x22u, 0x01u, 0x0100u, (uint16_t)(0x80u | dev->uac_in_ep), 3u, sr, mps);
+    }
+    return 1;
+}
+
+static void s1h_add_channel(const vuh_dev_t *dev, uint8_t addr, uint8_t port) {
+    s1_ch_cfg_t c;
+    c.addr     = addr;
+    c.ep       = dev->uac_in_ep;
+    c.interval = dev->uac_interval ? dev->uac_interval : 1u;
+    c.channels = dev->uac_channels ? dev->uac_channels : 2u;
+    c.subframe = (dev->uac_subframe == 3u) ? 3u : 2u;
+    c.mps      = dev->uac_mps;
+    c.rate     = dev->uac_rate ? dev->uac_rate : 44100u;
+    c.hub_port = port;
+    (void)s1_sched_add(&s1h_sched, &c);
+}
+
+/* Reset + enumerate one hub port; adds the device as a channel if it streams audio */
+static void s1h_hub_port(uint8_t p) {
+    uint8_t b[4], addr = s1h.hub_addr, mps = s1h.hub_mps;
+    if (s1h_ctl(addr, 0xA3u, 0u, 0u, p, 4u, b, mps) < 4) return;      /* GET_PORT_STATUS */
+    uint32_t st = (uint32_t)(b[0] | ((uint32_t)b[1] << 8));
+    if (!(st & 0x0001u) || (st & 0x0200u)) return;                    /* not connected, or low-speed */
+    if (b[2] & 1u) (void)s1h_ctl(addr, 0x23u, 1u, 16u, p, 0u, NULL, mps); /* CLEAR C_PORT_CONNECTION */
+    if (s1h_ctl(addr, 0x23u, 3u, 4u, p, 0u, NULL, mps) < 0) return;   /* SET PORT_RESET */
+    uint32_t t = fm1_ms;
+    for (;;) {
+        if (s1h_ctl(addr, 0xA3u, 0u, 0u, p, 4u, b, mps) >= 4 && (b[2] & 0x10u)) break;
+        if ((uint32_t)(fm1_ms - t) > 500u) return;
+        s1h_wait(10u);
+    }
+    (void)s1h_ctl(addr, 0x23u, 1u, 20u, p, 0u, NULL, mps);           /* CLEAR C_PORT_RESET */
+    if (s1h_ctl(addr, 0xA3u, 0u, 0u, p, 4u, b, mps) < 4 || !(b[0] & 0x02u)) return; /* not enabled */
+    s1h_wait(20u);
+    s1h.probed++;
+    s1h.next_addr = (uint8_t)(S1H_FIRST_ADDR + p);                   /* unique address per port */
+    vuh_dev_t dev;
+    uint8_t daddr = 0u, dmps = 8u, dcfg = 1u;
+    if (s1h_probe_one(1u, &dev, &daddr, &dmps, &dcfg) == 1) {
+        s1h_add_channel(&dev, daddr, p);
+    }
+}
+
+static void s1h_hub_enumerate(uint8_t addr, uint8_t mps, uint8_t cfgval) {
+    uint8_t b[16];
+    if (s1h_ctl(addr, 0x00u, 9u, cfgval, 0u, 0u, NULL, mps) < 0) return;   /* SET_CONFIGURATION */
+    if (s1h_ctl(addr, 0xA0u, 6u, 0x2900u, 0u, 9u, b, mps) < 7) return;     /* hub descriptor */
+    uint8_t ports = (b[2] > 7u) ? 7u : b[2];
+    uint32_t good = (uint32_t)b[5] * 2u;
+    for (uint8_t p = 1u; p <= ports; p++) (void)s1h_ctl(addr, 0x23u, 3u, 8u, p, 0u, NULL, mps); /* PORT_POWER */
+    s1h_wait(((good < 100u) ? 100u : good) + 100u);
+    s1h.hub_addr  = addr;
+    s1h.hub_mps   = mps;
+    s1h.hub_ports = ports;
+    s1h.hub_found = 1u;
+    for (uint8_t p = 1u; p <= ports && s1h_sched.n < S1_MAX_CH; p++) s1h_hub_port(p);
+}
+
+/* ---------------- ISR: round-robin ISO IN on shared host EP4 ---------------- */
+static void s1h_issue(uint8_t idx) {
+    const s1_ch_cfg_t *c = &s1h_sched.cfg[idx];
+    sie_wr(S_FADDR, c->addr);
+    sie_wr(S_INDEX, 4u);
+    if (s1h_sched.mode == S1_POLL_BULK_EMU) {
+        sie_wr(S1H_S_RXTYPE, (uint32_t)((2u << 4) | c->ep));     /* bulk protocol on the ISO endpoint */
+        sie_wr(S1H_S_RXINTERVAL, 0u);                            /* no NAK limit */
+        sie_wr(S_RXCSR1, 0x80u);                                 /* ClrDataTog: expect DATA0 every time */
+    } else {
+        sie_wr(S1H_S_RXTYPE, (uint32_t)((1u << 4) | c->ep));     /* isochronous */
+        sie_wr(S1H_S_RXINTERVAL, c->interval);
+    }
+    sie_wr(S_RXCSR1, 0x20u);                                     /* ReqPkt */
+    s1h.pend_idx   = idx;
+    s1h.pend_ticks = 0u;
+    s1h.pending    = 1u;
+}
+
+static void s1h_finish_and_next(void) {
+    s1h.pending = 0u;
+    if (s1h_sched.n) s1h_issue(s1_sched_next(&s1h_sched));
+}
+
+/* TIMER5 (10 kHz) */
+static void s1h_isr_poll(void) {
+    if (!s1h.on || !s1h.run || s1h_sched.n == 0u) return;
+    s1h.isr_ticks++;
+    if (!fm1_usb_line()) {
+        if (++s1h.line_idle >= 160u) { s1h.run = 0u; s1h.fault = 1u; }   /* ~16 ms of SE0: unplugged */
+        return;
+    }
+    s1h.line_idle = 0u;
+
+    /* Up to 4 completions per tick so short packets don't waste the 100 us slot */
+    for (uint32_t guard = 0; guard < 4u; guard++) {
+        if (!s1h.pending) {
+            s1h_issue(s1h_sched.cur);
+            return;
+        }
+        uint8_t idx = s1h.pend_idx;
+        sie_wr(S_INDEX, 4u);
+        uint32_t csr = sie_rd(S_RXCSR1);
+        if (csr & 0x01u) {                                       /* RxPktRdy */
+            uint32_t n = sie_rd(S_RXCOUNT1) | (sie_rd(S_RXCOUNT2) << 8);
+            if (n > S1H_RX_CAP) n = S1H_RX_CAP;
+            fm1_usb_rx_sync();
+            s1_on_packet(&s1h_sched, idx, s1h_rx, n, fm1_ms);
+            sie_wr(S_RXCSR1, 0x10u);                             /* FlushFIFO / clear RxPktRdy */
+            s1h_finish_and_next();
+            continue;
+        }
+        if (csr & 0x40u) {                                       /* RxStall */
+            s1_on_error(&s1h_sched, idx, S1_ERR_STALL);
+            sie_wr(S_RXCSR1, 0u);
+            s1h_finish_and_next();
+            continue;
+        }
+        if (csr & 0x0Cu) {                                       /* Error / DataError(ISO) / NAK timeout(bulk) */
+            s1_on_error(&s1h_sched, idx, (csr & 0x04u) ? S1_ERR_NORESP : S1_ERR_DATA);
+            sie_wr(S_RXCSR1, 0x10u);
+            sie_wr(S_RXCSR1, 0u);
+            s1h_finish_and_next();
+            continue;
+        }
+        if (++s1h.pend_ticks >= S1H_TXN_TIMEOUT_TK) {
+            s1_on_error(&s1h_sched, idx, S1_ERR_TIMEOUT);
+            sie_wr(S_RXCSR1, 0u);                                /* drop ReqPkt */
+            sie_wr(S_RXCSR1, 0x10u);
+            s1h_finish_and_next();
+            continue;
+        }
+        return;                                                  /* still in flight */
+    }
+}
+
+/* ---------------- main loop: lifecycle ---------------- */
+static void s1h_start_streaming(void) {
+    sie_wr(S_INDEX, 4u);
+    fm1_usb_ep4_rxbuf(s1h_rx);
+    sie_wr(S_RXMAXP, 0xFFu);
+    sie_wr(S_RXCSR1, 0x90u);                                     /* ClrDataTog | FlushFIFO */
+    sie_wr(S_RXCSR2, 0u);
+    fm1_usb_ep_enable(1u << 4);
+    s1_sched_reset_stats(&s1h_sched, fm1_ms);
+    s1h_sched.cur = 0u;
+    s1h.pending   = 0u;
+    s1h.line_idle = 0u;
+    s1h.fault     = 0u;
+    RING_PUBLISH();
+    s1h.run = 1u;
+}
+
+static void s1h_host_up(void) {
+    usb.timeouts = 0u;
+    fm1_usb_reset();
+    s1h_wait(25u);
+    fm1_usb_host_attach(ep0buf);
+    s1h_wait(25u);
+    sie_wr(S_INTRUSBE, 0u);
+    sie_wr(S_INTRTX1E, 0u);
+    sie_wr(S_INTRTX2E, 0u);
+    sie_wr(S_INTRRX1E, 0u);
+    sie_wr(S_INTRRX2E, 0u);
+    fm1_usb_ep_enable(0x1Fu);
+    sie_wr(S_FADDR, 0u);
+    sie_wr(S1H_S_DEVCTL, 0x03u);                                 /* session + host request */
+    s1h.seen = 0u;
+    s1h.line_idle = 0u;
+}
+
+static void s1h_enumerate_all(void) {
+    s1_poll_mode_t mode = s1h_sched.mode;
+    s1_sched_init(&s1h_sched, mode);
+    s1h.hub_found = 0u;
+    s1h.hub_ports = 0u;
+    s1h.probed    = 0u;
+    s1h.rejected  = 0u;
+    if (sie_rd(S1H_S_DEVCTL) & 0x20u) {                          /* low-speed root device */
+        snprintf(s1h.last_err, sizeof(s1h.last_err), "LOW-SPEED DEV");
+        s1h.tried = 1u;
+        return;
+    }
+    for (uint32_t t = 0u; t < S1H_ROOT_TRIES; t++) {
+        sie_wr(S_POWER, 0x08u);                                  /* bus reset */
+        s1h_wait(50u);
+        sie_wr(S_POWER, 0u);
+        s1h_wait(100u << t);
+        s1h.next_addr = S1H_FIRST_ADDR;
+        s1h.answered  = 0u;
+        vuh_dev_t dev;
+        uint8_t addr = 0u, mps = 8u, cfgval = 1u;
+        int r = s1h_probe_one(0u, &dev, &addr, &mps, &cfgval);
+        if (r == 2) {
+            s1h_hub_enumerate(addr, mps, cfgval);
+            break;
+        }
+        if (r == 1) {
+            s1h_add_channel(&dev, addr, 0u);
+            break;
+        }
+        if (s1h.answered) break;
+    }
+    s1h.tried = 1u;
+    if (s1h_sched.n) {
+        snprintf(s1h.last_err, sizeof(s1h.last_err), "OK");
+        s1h_start_streaming();
+    } else {
+        snprintf(s1h.last_err, sizeof(s1h.last_err),
+                 s1h.hub_found ? "HUB: NO AUDIO DEVS" : (s1h.answered ? "NO UAC1 AUDIO" : "NO ANSWER"));
+    }
+}
+
+static void s1h_switch(uint32_t on) { if (!usb.detached) s1h.want = on ? 1u : 0u; }
+static uint32_t s1h_active(void) { return s1h.on; }
+
+static void s1h_detach(void) {
+    s1h.run  = 0u;
+    s1h.want = 0u;
+    s1h.on   = 0u;
+    RING_PUBLISH();
+}
+
+/* Force a full bus reset + re-enumeration (GLO button) */
+static void s1h_rescan(void) {
+    if (!s1h.on) return;
+    s1h.run = 0u;
+    RING_PUBLISH();
+    s1h_host_up();
+    s1h.tried = 0u;
+    s1h.retry_ms = fm1_ms + 300u;
+}
+
+static void s1h_set_mode(s1_poll_mode_t m) {
+    uint8_t was = s1h.run;
+    s1h.run = 0u;
+    RING_PUBLISH();
+    s1h_sched.mode = m;
+    if (was) {
+        s1h.pending = 0u;
+        sie_wr(S_INDEX, 4u);
+        sie_wr(S_RXCSR1, 0u);
+        sie_wr(S_RXCSR1, 0x90u);
+        s1_sched_reset_stats(&s1h_sched, fm1_ms);
+        RING_PUBLISH();
+        s1h.run = 1u;
+    }
+}
+
+static void s1h_task(uint32_t now) {
+    if (usb.detached) return;
+    if (s1h.want != s1h.on) {
+        usb.up = 0u;
+        RING_PUBLISH();
+        usb.config = 0u;
+        usb.suspended = 0u;
+        s1h.run = 0u;
+        if (s1h.want) {
+#if FELUCCA_OTA
+            so_r = so_w;
+            sx_collect = sx_busy = 0u;
+            sx_taken = sx_made;
+#endif
+            usb.sx_on = 0u;
+            fm1_usb_off();
+            s1h.on = 1u;
+            RING_PUBLISH();
+            s1h_host_up();
+            s1h.tried = 0u;
+            s1h.retry_ms = now;
+        } else {
+            s1h.on = 0u;
+            RING_PUBLISH();
+            fm1_usb_off();
+            usb_retry_ms = now - 1000u;                          /* usb_retry re-attaches Device mode */
+        }
+        return;
+    }
+    if (!s1h.on) return;
+    if (s1h.fault) {
+        s1h.fault = 0u;
+        s1h_host_up();
+        s1h.tried = 0u;
+        s1h.retry_ms = now + 500u;
+        snprintf(s1h.last_err, sizeof(s1h.last_err), "LINK LOST");
+        return;
+    }
+    if (s1h.run) return;
+    if ((int32_t)(now - s1h.t_ms) < 20 || (int32_t)(now - s1h.retry_ms) < 0) return;
+    s1h.t_ms = now;
+    if (!fm1_usb_line()) {
+        s1h.seen = 0u;
+        if (s1h.line_idle < 5u) s1h.line_idle++;
+        if (s1h.line_idle >= 5u) s1h.tried = 0u;                 /* unplugged: allow a fresh try */
+        return;
+    }
+    s1h.line_idle = 0u;
+    if (s1h.tried) return;                                       /* wait for replug or GLO rescan */
+    if (s1h.seen < 5u) { s1h.seen++; return; }                   /* ~100 ms debounce */
+    s1h.seen = 0u;
+    s1h_enumerate_all();
+}
+
+#endif /* S1_USB_HOST_H */
