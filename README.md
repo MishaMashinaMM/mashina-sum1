@@ -66,8 +66,10 @@ there if a computer configures it within 1.5 s, so you can always reflash it
 
 The host screen shows, per channel: hub port, USB address, format,
 **delivered audio %** (100% = gapless), packets/s, errors/s, timeouts, and L/R
-peak meters. See [docs/DESIGN.md](docs/DESIGN.md#phase-0-spike-procedure) for
-what to test and how to read the results.
+peak meters.
+
+**To run the test on hardware, follow [docs/TESTING.md](docs/TESTING.md)**
+(checklist, how to read the results, troubleshooting, and a results log template).
 
 ## License
 

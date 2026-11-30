@@ -54,28 +54,16 @@ result and immediately issue the next device's request.
 
 ## Phase 0: spike procedure
 
-Setup: SUM-1 FM-1 -> self-powered hub -> two input devices (for example two
-FM-1s running stock firmware or VizardFM in USB Device mode), each playing audio.
+The step-by-step hardware checklist, how to interpret the results, troubleshooting,
+and a results log template live in [TESTING.md](TESTING.md).
 
-1. Flash `build/fm1/sum1.fwsc`, unplug from the computer, connect the hub.
-   SUM-1 enters Host mode after 1.5 s and enumerates every port.
-2. Check the header: `HUB: 4P`, `CH: 2`, `STATUS: STREAMING`. If not, note the
-   status text (`NO ANSWER`, `HUB: NO AUDIO DEVS`, `LINK LOST`...).
-3. **`BULK-EMU` mode** (default): note each channel's delivery %, PKT/S,
-   ERR/S, and whether the meters move with the audio. Leave it for 2+ minutes.
-4. Press `SEL` for **`ISO` mode** and repeat.
-5. Add a third (and fourth) input device, press `GLO` to re-enumerate, repeat 3-4.
-6. Optional: repeat through the Belkin AVC018 with a PD charger attached.
-
-### Reading the results
+In short:
 
 | Observation | Meaning |
 | --- | --- |
 | Every channel near 100%, ERR/S near 0 | Multi-device capture works; go to Phase 1 |
 | `ISO` gives about 100/N % per channel, `BULK-EMU` near 100% | SIE limits ISO to one per frame; ship with the bulk-emulation trick |
 | Both modes well under 100% | Per-transaction overhead too high at 10 kHz polling. Next step: SOF-interrupt driven scheduling, fewer channels, or lower sample rates |
-| `NO ANSWER` with a hub | Hub not powered or not seeing the FM-1 as host: try a PD charger or a powered USB 2.0 hub via OTG |
-| A device is skipped (`SKIPPED` count) | No UAC1 audio-in interface at full speed (UAC2-only or not an audio source) |
 
 ## Roadmap
 
