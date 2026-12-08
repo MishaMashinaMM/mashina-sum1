@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "s1_mixer.h"
+#include <stdio.h>
 #include <string.h>
 
 static inline int32_t clamp32(int32_t v, int32_t lo, int32_t hi) {
@@ -11,14 +12,48 @@ static inline uint16_t abs16(int32_t v) {
     return (uint16_t)(v > 32767 ? 32767 : v);
 }
 
-/* Soft saturation curve on Q15 [-32768..32767] -> smooth warm overdrive without harsh digital wrap */
+/* 65-entry quarter-wave sine table in Q15 (0 .. pi/2 inclusive) */
+static const uint16_t k_sin_q15[65] = {
+        0,   804,  1608,  2410,  3212,  4011,  4808,  5602,
+     6393,  7179,  7962,  8739,  9512, 10278, 11039, 11793,
+    12539, 13279, 14010, 14732, 15446, 16151, 16846, 17530,
+    18204, 18868, 19519, 20159, 20787, 21403, 22005, 22594,
+    23170, 23731, 24279, 24811, 25329, 25832, 26319, 26790,
+    27245, 27683, 28105, 28510, 28898, 29268, 29621, 29956,
+    30273, 30571, 30852, 31113, 31356, 31580, 31785, 31971,
+    32137, 32285, 32412, 32521, 32609, 32678, 32728, 32757,
+    32767
+};
+
+static inline int32_t sin_q15(uint32_t ph32) {
+    uint32_t q   = ph32 >> 30;
+    uint32_t idx = (ph32 >> 24) & 63u;
+    uint32_t fr  = (ph32 >> 16) & 255u;
+    int32_t  s;
+    if ((q & 1u) == 0u) {
+        int32_t a = k_sin_q15[idx];
+        int32_t b = k_sin_q15[idx + 1u];
+        s = a + (((b - a) * (int32_t)fr) >> 8);
+    } else {
+        uint32_t r = 64u - idx;
+        int32_t a = k_sin_q15[r];
+        int32_t b = k_sin_q15[r - 1u];
+        s = a + (((b - a) * (int32_t)fr) >> 8);
+    }
+    return (q >= 2u) ? -s : s;
+}
+
+static inline int32_t cos_q15(uint32_t ph32) {
+    return sin_q15(ph32 + 0x40000000u);
+}
+
+/* Soft saturation curve on Q15 [-32768..32767] */
 static inline int32_t soft_clip_q15(int32_t x) {
     if (x > 49152)  return 32767;
     if (x < -49152) return -32768;
     if (x <= 16384 && x >= -16384) return x;
-    /* Smooth quadratic knee between 16384 and 49152 -> asymptotically approaches +-32767 */
     int32_t ax = (x < 0) ? -x : x;
-    int32_t d  = ax - 16384;                           /* 0..32768 */
+    int32_t d  = ax - 16384;
     int32_t y  = 16384 + d - (int32_t)(((uint32_t)d * (uint32_t)d) >> 16);
     if (y > 32767) y = 32767;
     return (x < 0) ? -y : y;
@@ -26,167 +61,387 @@ static inline int32_t soft_clip_q15(int32_t x) {
 
 /* Smooth soft limiter for final 24-bit Q23 DAC output [-8388608..+8388607] */
 static inline int32_t soft_clip_q23(int32_t x, uint8_t *clipped) {
-    /* Knee starts at 75% full scale (6,291,456), soft-saturates cleanly to +-8,388,607 */
     const int32_t knee = 6291456;
     const int32_t lim  = 8388607;
     int32_t ax = (x < 0) ? -x : x;
     if (ax <= knee) return x;
     if (clipped) *clipped = 1u;
     if (ax >= 24000000) return (x < 0) ? -lim : lim;
-    int32_t over = ax - knee;
-    /* Rational soft saturation: knee + (over * 2097151) / (over + 2097152) */
-    uint32_t num = (uint32_t)over;
+    uint32_t num = (uint32_t)(ax - knee);
     uint32_t den = num + 2097152u;
-    /* Pure 32-bit scaled division (shift by 10 to prevent overflow) */
     uint32_t add = ((num >> 4) * (2097151u >> 10)) / ((den >> 14) ? (den >> 14) : 1u);
     int32_t y = knee + (int32_t)add;
     if (y > lim) y = lim;
     return (x < 0) ? -y : y;
 }
 
-/* Quadratic gain taper: level 0..255 -> Q15 gain (200 ~= 0.78^2*1.64 ~= 1.0 unity, 255 ~= +4.3 dB) */
+/* Quadratic gain taper: level 0..255 -> Q15 gain (200 ~= 1.0 unity, 255 ~= +4.2 dB) */
 static inline int32_t level_to_gain_q15(uint8_t lvl) {
     uint32_t sq = (uint32_t)lvl * (uint32_t)lvl;
-    /* At lvl=200 -> 40000 * 32768 / 40000 = 32768 (1.0x unity); lvl=255 -> ~53288 (+4.2 dB) */
     return (int32_t)((sq * 819u) >> 10);
 }
 
-/* Apply DJ filter, drive, and white-key FX to one stereo Q15 sample pair */
-static void apply_fx_sample(s1_dsp_state_t *st, int32_t *pl, int32_t *pr,
-                            int8_t dj_filter, uint8_t drive, uint16_t fx_mask,
-                            uint32_t lfo_phase, int32_t *echo_send) {
+/* 2nd-order all-pass step: y[n] = a*(x[n] - y[n-2]) + x[n-2] (a in Q15) */
+static inline int32_t ap2_step(s1_ap2_t *s, int32_t x, int32_t a_q15) {
+    int32_t y = ((a_q15 * (x - s->y2)) >> 15) + s->x2;
+    s->x2 = s->x1;
+    s->x1 = x;
+    s->y2 = s->y1;
+    s->y1 = y;
+    return y;
+}
+
+/* Per-channel Anti-Feedback stage:
+ *   p[0] = AMT (0=OFF, 1..255 = wet intensity)
+ *   p[1] = GAT (noise gate threshold; ducks idle room bleed by -36 dB)
+ *   p[2] = SHF (Bode/Hilbert frequency shift 0..12 Hz; breaks acoustic phase lock)
+ *   p[3] = HPF (rumble high-pass 60..300 Hz) */
+static void apply_afb_sample(const s1_afb_cfg_t *cfg, s1_afb_state_t *st,
+                             int32_t *pl, int32_t *pr) {
+    uint8_t amt = cfg->p[0];
+    if (amt == 0u) return;
+
+    int32_t l = *pl, r = *pr;
+    int32_t dry_l = l, dry_r = r;
+
+    /* 1. High-pass rumble cut (alpha ~4..24 in Q8 -> ~100..650 Hz gentle slope) */
+    uint8_t hpf_p = cfg->p[3];
+    if (hpf_p > 0u) {
+        int32_t a = 2 + ((int32_t)hpf_p >> 4); /* 2..17 */
+        st->hpf_l += ((l - st->hpf_l) * a) >> 8;
+        st->hpf_r += ((r - st->hpf_r) * a) >> 8;
+        l -= st->hpf_l;
+        r -= st->hpf_r;
+    }
+
+    /* 2. Fast Noise Gate (prevents silent-room speaker bleed from starting feedback) */
+    uint8_t gat_p = cfg->p[1];
+    if (gat_p > 0u) {
+        int32_t pk = (l < 0 ? -l : l);
+        int32_t pr_abs = (r < 0 ? -r : r);
+        if (pr_abs > pk) pk = pr_abs;
+        if (pk > st->env) {
+            st->env += (pk - st->env) >> 4;   /* fast attack ~0.5 ms */
+        } else {
+            st->env += (pk - st->env) >> 10;  /* smooth release ~23 ms */
+        }
+        int32_t thresh = (int32_t)gat_p * 16; /* 0..4080 Q15 (-60..-18 dBFS) */
+        int32_t tgt = (st->env >= thresh) ? 32768 : 512; /* open vs -36 dB floor */
+        if (tgt > st->gate_gain) {
+            st->gate_gain += (tgt - st->gate_gain) >> 5;
+        } else {
+            st->gate_gain += (tgt - st->gate_gain) >> 9;
+        }
+        l = (l * st->gate_gain) >> 15;
+        r = (r * st->gate_gain) >> 15;
+    }
+
+    /* 3. Bode/Hilbert upward frequency shifter (+0..12 Hz breaks feedback phase coherence) */
+    uint8_t shf_p = cfg->p[2];
+    if (shf_p > 0u) {
+        int32_t mono = (l + r) >> 1;
+        /* Olli Niemitalo 4-stage wideband 90-deg Hilbert coefficients (Q15) */
+        int32_t qa = ap2_step(&st->a2, ap2_step(&st->a1, mono, 5300), 24020);
+        int32_t i_sig = st->a_dly;
+        st->a_dly = qa;
+        int32_t q_sig = ap2_step(&st->b2, ap2_step(&st->b1, mono, 15709), 28712);
+
+        st->osc_phase += (uint32_t)shf_p * 4583u; /* 0..12.0 Hz @ 44.1 kHz */
+        int32_t cs = cos_q15(st->osc_phase);
+        int32_t sn = sin_q15(st->osc_phase);
+        int32_t shifted = ((i_sig * cs) - (q_sig * sn)) >> 15;
+        /* Preserve stereo side difference lightly while shifting the mono feedback loop */
+        int32_t side = (l - r) >> 2;
+        l = clamp32(shifted + side, -32768, 32767);
+        r = clamp32(shifted - side, -32768, 32767);
+    }
+
+    /* Dry/wet crossfade controlled by K1:AMT (255 = 100% processed) */
+    if (amt < 255u) {
+        int32_t w = (int32_t)amt;
+        int32_t d = 255 - w;
+        l = (dry_l * d + l * w) >> 8;
+        r = (dry_r * d + r * w) >> 8;
+    }
+    *pl = l;
+    *pr = r;
+}
+
+/* Apply all 9 stackable 4-parameter FX to one stereo Q15 sample pair */
+static void apply_stack_fx(const s1_fx_slot_t fx[S1_FX_COUNT], s1_dsp_state_t *st,
+                           int32_t *pl, int32_t *pr, uint32_t beat_phase,
+                           int32_t *echo_send) {
     int32_t l = *pl, r = *pr;
 
-    /* Instant DJ kill switch */
-    if (fx_mask & S1_FX_BIT(S1_FX_KILL)) {
-        *pl = 0;
-        *pr = 0;
-        return;
-    }
-
-    /* 1. Continuous DJ filter knob (-64 LPF .. 0 OFF .. +64 HPF) */
-    if (dj_filter < 0) {
-        /* 1-pole low-pass: alpha from ~0.5 (gentle) down to ~0.03 (deep bass) */
-        int32_t amt = -dj_filter; /* 1..64 */
-        int32_t a = 260 - amt * 4;
-        if (a < 8) a = 8;
-        st->dj_l += ((l - st->dj_l) * a) >> 8;
-        st->dj_r += ((r - st->dj_r) * a) >> 8;
-        l = st->dj_l;
-        r = st->dj_r;
-    } else if (dj_filter > 0) {
-        /* 1-pole high-pass: subtract low-passed component */
-        int32_t a = 6 + (int32_t)dj_filter * 3;
-        if (a > 220) a = 220;
-        st->dj_l += ((l - st->dj_l) * a) >> 8;
-        st->dj_r += ((r - st->dj_r) * a) >> 8;
-        l -= st->dj_l;
-        r -= st->dj_r;
+    /* 1. LPF (AMT=cutoff sweep, RES=slope/feedback, DRV=warmth, MIX=wet/dry) */
+    if (fx[S1_FX_LPF].p[0] > 0u) {
+        uint8_t amt = fx[S1_FX_LPF].p[0];
+        uint8_t res = fx[S1_FX_LPF].p[1];
+        uint8_t drv = fx[S1_FX_LPF].p[2];
+        uint8_t mix = fx[S1_FX_LPF].p[3];
+        int32_t a = 240 - ((int32_t)amt * 232) / 255; /* 240 (open) .. 8 (deep) */
+        if (a < 6) a = 6;
+        int32_t in_l = l, in_r = r;
+        if (drv > 0u) {
+            int32_t g = 256 + (int32_t)drv * 2;
+            in_l = soft_clip_q15((in_l * g) >> 8);
+            in_r = soft_clip_q15((in_r * g) >> 8);
+        }
+        /* Subtle 2-pole resonant ladder approximation */
+        int32_t fb = ((int32_t)res * 96) >> 8; /* max 0.375 Q8 (always stable) */
+        int32_t dl = clamp32(in_l - (((st->lp2_l - st->lp1_l) * fb) >> 8), -40000, 40000);
+        int32_t dr = clamp32(in_r - (((st->lp2_r - st->lp1_r) * fb) >> 8), -40000, 40000);
+        st->lp1_l += ((dl - st->lp1_l) * a) >> 8;
+        st->lp1_r += ((dr - st->lp1_r) * a) >> 8;
+        st->lp2_l += ((st->lp1_l - st->lp2_l) * a) >> 8;
+        st->lp2_r += ((st->lp1_r - st->lp2_r) * a) >> 8;
+        int32_t wl = (res > 64u) ? st->lp2_l : st->lp1_l;
+        int32_t wr = (res > 64u) ? st->lp2_r : st->lp1_r;
+        l = (l * (255 - mix) + wl * mix) >> 8;
+        r = (r * (255 - mix) + wr * mix) >> 8;
     } else {
-        st->dj_l = l;
-        st->dj_r = r;
+        st->lp1_l = st->lp2_l = l;
+        st->lp1_r = st->lp2_r = r;
     }
 
-    /* 2. White-key LPF (~700 Hz warm cutoff) */
-    if (fx_mask & S1_FX_BIT(S1_FX_LPF)) {
-        st->lp_l += ((l - st->lp_l) * 24) >> 8;
-        st->lp_r += ((r - st->lp_r) * 24) >> 8;
-        l = st->lp_l;
-        r = st->lp_r;
+    /* 2. HPF (AMT=cutoff sweep, SLP=2-pole steepness, AIR=high boost, MIX=wet/dry) */
+    if (fx[S1_FX_HPF].p[0] > 0u) {
+        uint8_t amt = fx[S1_FX_HPF].p[0];
+        uint8_t slp = fx[S1_FX_HPF].p[1];
+        uint8_t air = fx[S1_FX_HPF].p[2];
+        uint8_t mix = fx[S1_FX_HPF].p[3];
+        int32_t a = 4 + ((int32_t)amt * 190) / 255;
+        st->hp1_l += ((l - st->hp1_l) * a) >> 8;
+        st->hp1_r += ((r - st->hp1_r) * a) >> 8;
+        int32_t wl = l - st->hp1_l;
+        int32_t wr = r - st->hp1_r;
+        if (slp > 64u) {
+            st->hp2_l += ((wl - st->hp2_l) * a) >> 8;
+            st->hp2_r += ((wr - st->hp2_r) * a) >> 8;
+            int32_t wl2 = wl - st->hp2_l;
+            int32_t wr2 = wr - st->hp2_r;
+            wl = (wl * (255 - slp) + wl2 * slp) >> 8;
+            wr = (wr * (255 - slp) + wr2 * slp) >> 8;
+        }
+        if (air > 0u) {
+            wl += (wl * (int32_t)air) >> 9;
+            wr += (wr * (int32_t)air) >> 9;
+        }
+        l = (l * (255 - mix) + wl * mix) >> 8;
+        r = (r * (255 - mix) + wr * mix) >> 8;
     } else {
-        st->lp_l = l;
-        st->lp_r = r;
+        st->hp1_l = st->hp2_l = l;
+        st->hp1_r = st->hp2_r = r;
     }
 
-    /* 3. White-key HPF (~1.2 kHz bass kill) */
-    if (fx_mask & S1_FX_BIT(S1_FX_HPF)) {
-        st->hp_l += ((l - st->hp_l) * 44) >> 8;
-        st->hp_r += ((r - st->hp_r) * 44) >> 8;
-        l -= st->hp_l;
-        r -= st->hp_r;
-    } else {
-        st->hp_l = l;
-        st->hp_r = r;
-    }
-
-    /* 4. Drive knob + White-key DRIVE boost */
-    uint32_t drv = (uint32_t)drive + ((fx_mask & S1_FX_BIT(S1_FX_DRIVE)) ? 180u : 0u);
-    if (drv > 0u) {
-        if (drv > 255u) drv = 255u;
-        int32_t g = 256 + (int32_t)drv * 3; /* 1.0x .. 4.0x pre-gain */
-        l = soft_clip_q15((l * g) >> 8);
-        r = soft_clip_q15((r * g) >> 8);
-    }
-
-    /* 5. White-key CRUSH (sample-and-hold 6x + 6-bit quantization) */
-    if (fx_mask & S1_FX_BIT(S1_FX_CRUSH)) {
-        if (++st->hold_cnt >= 6u) {
+    /* 3. CRUSH (AMT=mix, BIT=bitcrush depth, DEC=sample-rate decimation, TON=post-LPF) */
+    if (fx[S1_FX_CRUSH].p[0] > 0u) {
+        uint8_t amt = fx[S1_FX_CRUSH].p[0];
+        uint8_t bit = fx[S1_FX_CRUSH].p[1];
+        uint8_t dec = fx[S1_FX_CRUSH].p[2];
+        uint8_t ton = fx[S1_FX_CRUSH].p[3];
+        uint8_t hold_n = (uint8_t)(1u + (dec >> 4)); /* 1..16x downsample */
+        uint8_t shift  = (uint8_t)((bit * 12u) / 255u); /* 0..12 bits dropped */
+        int32_t mask   = ~((1 << shift) - 1);
+        if (++st->hold_cnt >= hold_n) {
             st->hold_cnt = 0u;
-            st->hold_l = (int16_t)(clamp32(l, -32768, 32767) & ~0x03FF);
-            st->hold_r = (int16_t)(clamp32(r, -32768, 32767) & ~0x03FF);
+            st->hold_l = (int16_t)(clamp32(l, -32768, 32767) & mask);
+            st->hold_r = (int16_t)(clamp32(r, -32768, 32767) & mask);
         }
-        l = st->hold_l;
-        r = st->hold_r;
+        int32_t wl = st->hold_l, wr = st->hold_r;
+        int32_t ta = 16 + ((int32_t)ton * 240) / 255;
+        st->crs_lp_l += ((wl - st->crs_lp_l) * ta) >> 8;
+        st->crs_lp_r += ((wr - st->crs_lp_r) * ta) >> 8;
+        l = (l * (255 - amt) + st->crs_lp_l * amt) >> 8;
+        r = (r * (255 - amt) + st->crs_lp_r * amt) >> 8;
     }
 
-    /* 6. White-key GATE (8 Hz rhythmic chop @ 44.1 kHz -> period ~5512 samples) */
-    if (fx_mask & S1_FX_BIT(S1_FX_GATE)) {
-        uint32_t ph = (lfo_phase >> 4) & 255u; /* ~10.8 Hz */
-        if (ph >= 140u) {
-            l = 0;
-            r = 0;
-        }
+    /* 4. DRIVE (AMT=gain, TON=post tone, ASY=asymmetric bias, MIX=wet/dry) */
+    if (fx[S1_FX_DRIVE].p[0] > 0u) {
+        uint8_t amt = fx[S1_FX_DRIVE].p[0];
+        uint8_t ton = fx[S1_FX_DRIVE].p[1];
+        uint8_t asy = fx[S1_FX_DRIVE].p[2];
+        uint8_t mix = fx[S1_FX_DRIVE].p[3];
+        int32_t g    = 256 + (int32_t)amt * 4; /* 1.0x .. 5.0x */
+        int32_t bias = (int32_t)asy * 24;
+        int32_t wl = soft_clip_q15(((l * g) >> 8) + bias) - (bias >> 2);
+        int32_t wr = soft_clip_q15(((r * g) >> 8) + bias) - (bias >> 2);
+        int32_t ta = 24 + ((int32_t)ton * 232) / 255;
+        st->drv_lp_l += ((wl - st->drv_lp_l) * ta) >> 8;
+        st->drv_lp_r += ((wr - st->drv_lp_r) * ta) >> 8;
+        l = (l * (255 - mix) + st->drv_lp_l * mix) >> 8;
+        r = (r * (255 - mix) + st->drv_lp_r * mix) >> 8;
     }
 
-    /* 7. White-key TREM (stereo auto-pan ping-pong ~3.4 Hz) */
-    if (fx_mask & S1_FX_BIT(S1_FX_TREM)) {
-        uint32_t ph = (lfo_phase >> 6) & 255u;
-        int32_t tri = (ph < 128u) ? (int32_t)(ph * 2u) : (int32_t)((255u - ph) * 2u); /* 0..255 */
-        l = (l * (32 + ((tri * 224) >> 8))) >> 8;
-        r = (r * (32 + (((255 - tri) * 224) >> 8))) >> 8;
+    /* 5. GATE (BPM-synced rhythmic chop: AMT=depth, DIV=1/4..1/32, DTY=duty, SMH=smooth) */
+    if (fx[S1_FX_GATE].p[0] > 0u) {
+        uint8_t amt = fx[S1_FX_GATE].p[0];
+        uint8_t div = fx[S1_FX_GATE].p[1] >> 6; /* 0=1/4, 1=1/8, 2=1/16, 3=1/32 */
+        uint8_t dty = fx[S1_FX_GATE].p[2];      /* 0..255 -> ~15..85% open */
+        uint8_t smh = fx[S1_FX_GATE].p[3];
+        uint32_t ph = (beat_phase >> (16u - div)) & 255u;
+        uint32_t open_w = 38u + (((uint32_t)dty * 180u) >> 8);
+        int32_t tgt = (ph < open_w) ? 32768 : (int32_t)(((uint32_t)(255u - amt) * 32768u) / 255u);
+        int32_t sh  = 3 + (smh >> 6); /* 3..6 -> ~0.2..1.5 ms edge */
+        st->gate_env += (tgt - st->gate_env) >> sh;
+        l = (l * st->gate_env) >> 15;
+        r = (r * st->gate_env) >> 15;
+    } else {
+        st->gate_env = 32768;
     }
 
-    /* 8. White-key MONO collapse */
-    if (fx_mask & S1_FX_BIT(S1_FX_MONO)) {
+    /* 6. TREM (BPM auto-pan / tremolo: AMT=depth, DIV=1/2..1/16, PAN=spread, SHP=tri..sq) */
+    if (fx[S1_FX_TREM].p[0] > 0u) {
+        uint8_t amt = fx[S1_FX_TREM].p[0];
+        uint8_t div = fx[S1_FX_TREM].p[1] >> 6; /* 0=1/2, 1=1/4, 2=1/8, 3=1/16 */
+        uint8_t pan = fx[S1_FX_TREM].p[2];      /* 0=mono trem, 255=full ping-pong */
+        uint8_t shp = fx[S1_FX_TREM].p[3];
+        uint32_t ph = (beat_phase >> (17u - div)) & 255u;
+        int32_t tri = (ph < 128u) ? (int32_t)(ph * 2u) : (int32_t)((255u - ph) * 2u);
+        int32_t sq  = (ph < 128u) ? 255 : 0;
+        int32_t mod_l = (tri * (255 - shp) + sq * shp) >> 8;
+        int32_t mod_r = (mod_l * (255 - pan) + (255 - mod_l) * pan) >> 8;
+        int32_t gl = 256 - (((255 - mod_l) * (int32_t)amt) >> 8);
+        int32_t gr = 256 - (((255 - mod_r) * (int32_t)amt) >> 8);
+        l = (l * gl) >> 8;
+        r = (r * gr) >> 8;
+    }
+
+    /* 7. MONO / WIDTH (AMT=mono collapse, BAS=bass mono, BAL=L/R balance, SID=width) */
+    if (fx[S1_FX_MONO].p[0] > 0u) {
+        uint8_t amt = fx[S1_FX_MONO].p[0];
+        uint8_t bas = fx[S1_FX_MONO].p[1];
+        uint8_t bal = fx[S1_FX_MONO].p[2];
         int32_t mid = (l + r) >> 1;
-        l = mid;
-        r = mid;
+        int32_t side = (l - r) >> 1;
+        if (bas > 0u) {
+            int32_t a = 6 + (bas >> 4);
+            st->mono_lp_l += ((side - st->mono_lp_l) * a) >> 8;
+            side -= st->mono_lp_l; /* collapse low-end side to mono */
+        }
+        side = (side * (255 - amt)) >> 8;
+        l = mid + side;
+        r = mid - side;
+        int32_t b = (int32_t)bal - 128;
+        if (b > 0)      l = (l * (128 - b)) >> 7;
+        else if (b < 0) r = (r * (128 + b)) >> 7;
     }
 
-    /* 9. White-key ECHO send */
-    if (echo_send && (fx_mask & S1_FX_BIT(S1_FX_ECHO))) {
-        *echo_send += (l + r) >> 1;
+    /* 8. KILL / DJ CUT (AMT=cut depth, MOD=FULL/LOW/MID/HI, FRQ=crossover, MIX=wet) */
+    if (fx[S1_FX_KILL].p[0] > 0u) {
+        uint8_t amt = fx[S1_FX_KILL].p[0];
+        uint8_t mod = fx[S1_FX_KILL].p[1] >> 6; /* 0=FULL, 1=LOW, 2=MID, 3=HIGH */
+        uint8_t frq = fx[S1_FX_KILL].p[2];
+        int32_t al = 12 + (frq >> 3); /* low split */
+        int32_t ah = 60 + (frq >> 1); /* high split */
+        if (ah > 220) ah = 220;
+        st->kill_lp_l += ((l - st->kill_lp_l) * al) >> 8;
+        st->kill_lp_r += ((r - st->kill_lp_r) * al) >> 8;
+        st->kill_hp_l += ((l - st->kill_hp_l) * ah) >> 8;
+        st->kill_hp_r += ((r - st->kill_hp_r) * ah) >> 8;
+        int32_t cut_l, cut_r;
+        if (mod == 0u)      { cut_l = l; cut_r = r; }                                    /* FULL */
+        else if (mod == 1u) { cut_l = st->kill_lp_l; cut_r = st->kill_lp_r; }            /* LOW */
+        else if (mod == 2u) { cut_l = st->kill_hp_l - st->kill_lp_l; cut_r = st->kill_hp_r - st->kill_lp_r; } /* MID */
+        else                { cut_l = l - st->kill_hp_l; cut_r = r - st->kill_hp_r; }    /* HIGH */
+        l -= (cut_l * (int32_t)amt) / 255;
+        r -= (cut_r * (int32_t)amt) / 255;
+    }
+
+    /* 9. ECHO send (SND=send level, DIV/FBK/TON handled by shared echo bus) */
+    if (echo_send && fx[S1_FX_ECHO].p[0] > 0u) {
+        int32_t mono = (l + r) >> 1;
+        *echo_send += (mono * (int32_t)fx[S1_FX_ECHO].p[0]) >> 8;
     }
 
     *pl = l;
     *pr = r;
 }
 
+void s1_mixer_reset_fx_slot(s1_fx_slot_t *slot, uint8_t fx_id) {
+    if (!slot || fx_id >= S1_FX_COUNT) return;
+    /* p[0] ALWAYS starts at 0 (0% = bypassed/disabled); p[1..3] hold musical defaults */
+    static const uint8_t k_def[S1_FX_COUNT][S1_FX_PARAMS] = {
+        [S1_FX_LPF]   = { 0u,  48u,   0u, 255u }, /* AMT=0, RES=19%, DRV=0%,  MIX=100% */
+        [S1_FX_HPF]   = { 0u,  64u,   0u, 255u }, /* AMT=0, SLP=25%, AIR=0%,  MIX=100% */
+        [S1_FX_CRUSH] = { 0u, 150u,  80u, 200u }, /* AMT=0, BIT=7b,  DEC=6x,  TON=78%  */
+        [S1_FX_DRIVE] = { 0u, 180u,  64u, 255u }, /* AMT=0, TON=70%, ASY=25%, MIX=100% */
+        [S1_FX_GATE]  = { 0u, 128u, 128u,  64u }, /* AMT=0, DIV=1/16,DTY=50%, SMH=25%  */
+        [S1_FX_TREM]  = { 0u,  96u, 220u,  32u }, /* AMT=0, DIV=1/4, PAN=86%, SHP=TRI  */
+        [S1_FX_MONO]  = { 0u, 128u, 128u, 128u }, /* AMT=0, BAS=50%, BAL=C,   SID=50%  */
+        [S1_FX_KILL]  = { 0u,   0u, 128u, 255u }, /* AMT=0, MOD=FULL,FRQ=50%, MIX=100% */
+        [S1_FX_ECHO]  = { 0u, 128u, 145u, 150u }, /* SND=0, DIV=1/8, FBK=57%, TON=59%  */
+    };
+    for (uint8_t i = 0; i < S1_FX_PARAMS; i++) {
+        slot->p[i] = k_def[fx_id][i];
+    }
+}
+
+void s1_mixer_reset_afb(s1_afb_cfg_t *afb) {
+    if (!afb) return;
+    afb->p[0] = 0u;   /* AMT: 0 = OFF */
+    afb->p[1] = 96u;  /* GAT: moderate speech noise gate */
+    afb->p[2] = 128u; /* SHF: ~+6.0 Hz Bode/Hilbert shift */
+    afb->p[3] = 110u; /* HPF: ~130 Hz low cut */
+}
+
+s1_fx_slot_t *s1_mixer_bus_fx(s1_mixer_t *m, int8_t ch_or_master) {
+    if (!m) return NULL;
+    if (ch_or_master >= 0 && ch_or_master < (int8_t)S1_MAX_CH) {
+        return m->ch[ch_or_master].fx;
+    }
+    return m->master_fx;
+}
+
+uint16_t s1_mixer_bus_fx_mask(const s1_mixer_t *m, int8_t ch_or_master) {
+    if (!m) return 0u;
+    const s1_fx_slot_t *arr = (ch_or_master >= 0 && ch_or_master < (int8_t)S1_MAX_CH)
+                                  ? m->ch[ch_or_master].fx
+                                  : m->master_fx;
+    uint16_t mask = 0u;
+    for (uint8_t i = 0; i < S1_FX_COUNT; i++) {
+        if (arr[i].p[0] > 0u) mask |= (uint16_t)S1_FX_BIT(i);
+    }
+    return mask;
+}
+
+void s1_mixer_reset_fx(s1_mixer_t *m, int8_t ch_or_master, uint8_t fx_id) {
+    s1_fx_slot_t *arr = s1_mixer_bus_fx(m, ch_or_master);
+    if (!arr || fx_id >= S1_FX_COUNT) return;
+    s1_mixer_reset_fx_slot(&arr[fx_id], fx_id);
+}
+
 void s1_mixer_reset_channel(s1_mixer_t *m, uint8_t idx) {
     if (!m || idx >= S1_MAX_CH) return;
     s1_mix_ch_t *c = &m->ch[idx];
-    c->level        = 200u; /* ~0 dB unity */
-    c->pan          = 0;
-    c->filter       = 0;
-    c->drive        = 0u;
-    c->mute         = 0u;
-    c->solo         = 0u;
-    c->fx_latched   = 0u;
-    c->fx_momentary = 0u;
+    c->level = 200u; /* ~0 dB unity */
+    c->pan   = 0;
+    c->mute  = 0u;
+    c->solo  = 0u;
+    s1_mixer_reset_afb(&c->afb);
+    memset(&c->afb_st, 0, sizeof(c->afb_st));
+    c->afb_st.gate_gain = 32768;
+    for (uint8_t i = 0; i < S1_FX_COUNT; i++) {
+        s1_mixer_reset_fx_slot(&c->fx[i], i);
+    }
     memset(&c->dsp, 0, sizeof(c->dsp));
+    c->dsp.gate_env = 32768;
 }
 
 void s1_mixer_reset_master(s1_mixer_t *m) {
     if (!m) return;
-    m->master_vol          = 200u;
-    m->master_mute         = 0u;
-    m->dac_enabled         = 1u;
-    m->master_filter       = 0;
-    m->master_drive        = 0u;
-    m->master_pan          = 0;
-    m->master_fx_latched   = 0u;
-    m->master_fx_momentary = 0u;
+    m->master_vol  = 200u;
+    m->master_trim = 200u;
+    m->master_mute = 0u;
+    m->dac_enabled = 1u;
+    m->master_pan  = 0;
+    m->bpm         = S1_BPM_DEFAULT;
+    m->bpm_running = 1u;
+    for (uint8_t i = 0; i < S1_FX_COUNT; i++) {
+        s1_mixer_reset_fx_slot(&m->master_fx[i], i);
+    }
     memset(&m->master_dsp, 0, sizeof(m->master_dsp));
+    m->master_dsp.gate_env = 32768;
 }
 
 void s1_mixer_init(s1_mixer_t *m) {
@@ -211,6 +466,9 @@ void s1_mixer_set_channel_source(s1_mixer_t *m, uint8_t idx, bool active, uint32
     c->peak_l   = 0u;
     c->peak_r   = 0u;
     memset(&c->dsp, 0, sizeof(c->dsp));
+    c->dsp.gate_env = 32768;
+    memset(&c->afb_st, 0, sizeof(c->afb_st));
+    c->afb_st.gate_gain = 32768;
     c->active   = active ? 1u : 0u;
 }
 
@@ -247,10 +505,24 @@ void s1_mixer_push_pcm(s1_mixer_t *m, uint8_t idx, const uint8_t *p, uint32_t n,
     c->w_idx = w;
 }
 
+static uint32_t echo_delay_samples(uint16_t bpm, uint8_t div_param) {
+    if (bpm < S1_BPM_MIN) bpm = S1_BPM_MIN;
+    if (bpm > S1_BPM_MAX) bpm = S1_BPM_MAX;
+    uint32_t q = 2646000u / (uint32_t)bpm; /* samples per quarter note @ 44.1 kHz */
+    uint32_t d;
+    if (div_param < 51u)       d = q / 4u;          /* 1/16 */
+    else if (div_param < 102u) d = q / 3u;          /* 1/12 triplet */
+    else if (div_param < 153u) d = q / 2u;          /* 1/8  */
+    else if (div_param < 204u) d = (q * 3u) / 4u;   /* 3/16 dotted */
+    else                       d = q;               /* 1/4  */
+    if (d < 512u) d = 512u;
+    if (d >= S1_ECHO_FRAMES) d = S1_ECHO_FRAMES - 1u;
+    return d;
+}
+
 void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames) {
     if (!m || !out_q23_lr || num_frames == 0u) return;
 
-    /* Check if any active channel is soloed */
     uint8_t any_solo = 0u;
     for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
         if (m->ch[ch].active && m->ch[ch].solo) {
@@ -259,25 +531,41 @@ void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames) {
         }
     }
 
-    /* Per-channel resampler step & gain computed once per DMA half (~5.8 ms) */
     uint32_t step_q16[S1_MAX_CH];
     int32_t  gain_l[S1_MAX_CH], gain_r[S1_MAX_CH];
-    uint16_t ch_fx[S1_MAX_CH];
+    uint16_t ch_fx_mask[S1_MAX_CH];
     uint8_t  ch_audible[S1_MAX_CH];
     uint16_t ch_pl[S1_MAX_CH] = { 0 }, ch_pr[S1_MAX_CH] = { 0 };
 
+    /* Pick echo time/feedback/tone from master echo if enabled, else first channel with echo enabled */
+    const s1_fx_slot_t *echo_cfg = &m->master_fx[S1_FX_ECHO];
+    if (echo_cfg->p[0] == 0u) {
+        for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+            if (m->ch[ch].active && m->ch[ch].fx[S1_FX_ECHO].p[0] > 0u) {
+                echo_cfg = &m->ch[ch].fx[S1_FX_ECHO];
+                break;
+            }
+        }
+    }
+    uint16_t bpm = m->bpm;
+    if (bpm < S1_BPM_MIN) bpm = S1_BPM_MIN;
+    if (bpm > S1_BPM_MAX) bpm = S1_BPM_MAX;
+    uint32_t beat_step = ((uint32_t)bpm * 2048u) / 323u;
+    uint32_t echo_dly  = echo_delay_samples(bpm, echo_cfg->p[1]);
+    int32_t  echo_fbk  = ((int32_t)echo_cfg->p[2] * 224) >> 8; /* max ~0.875 feedback */
+    int32_t  echo_ton  = 24 + (((int32_t)echo_cfg->p[3] * 232) >> 8);
+
     for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
         s1_mix_ch_t *c = &m->ch[ch];
-        step_q16[ch] = 0u;
-        gain_l[ch]   = 0;
-        gain_r[ch]   = 0;
-        ch_fx[ch]    = (uint16_t)(c->fx_latched | c->fx_momentary);
+        step_q16[ch]   = 0u;
+        gain_l[ch]     = 0;
+        gain_r[ch]     = 0;
         ch_audible[ch] = 0u;
+        ch_fx_mask[ch] = s1_mixer_bus_fx_mask(m, (int8_t)ch);
 
         if (!c->active) continue;
 
         uint32_t src_rate = c->src_rate ? c->src_rate : S1_DAC_RATE;
-        /* Adaptive target fill (~11.6 ms of source audio, clamped to [192, 512] frames) */
         uint32_t target = src_rate / 86u;
         if (target < 192u) target = 192u;
         if (target > 512u) target = 512u;
@@ -299,9 +587,8 @@ void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames) {
         }
         if (!c->primed || fill == 0u) continue;
 
-        /* Drift-locked fractional step (same servo proven in VizardFM) */
         int32_t base_step = (int32_t)(((src_rate / 100u) << 16) / 441u);
-        int32_t err = (int32_t)fill - (int32_t)target;
+        int32_t err  = (int32_t)fill - (int32_t)target;
         int32_t pull = err * 2;
         if (pull > 512) pull = 512;
         else if (pull < -512) pull = -512;
@@ -311,25 +598,26 @@ void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames) {
 
         uint8_t muted = c->mute || (any_solo && !c->solo);
         if (!muted && c->level > 0u) {
-            int32_t g = level_to_gain_q15(c->level); /* Q15 */
-            int32_t pan = c->pan;                    /* -64..+64 */
-            int32_t gl = (pan > 0) ? ((g * (64 - pan)) >> 6) : g;
-            int32_t gr = (pan < 0) ? ((g * (64 + pan)) >> 6) : g;
-            gain_l[ch] = gl;
-            gain_r[ch] = gr;
+            int32_t g   = level_to_gain_q15(c->level);
+            int32_t pan = c->pan;
+            gain_l[ch]  = (pan > 0) ? ((g * (64 - pan)) >> 6) : g;
+            gain_r[ch]  = (pan < 0) ? ((g * (64 + pan)) >> 6) : g;
             ch_audible[ch] = 1u;
         }
     }
 
-    uint16_t m_fx = (uint16_t)(m->master_fx_latched | m->master_fx_momentary);
-    int32_t m_gain_base = (!m->dac_enabled || m->master_mute) ? 0 : level_to_gain_q15(m->master_vol);
-    int32_t m_gl = (m->master_pan > 0) ? ((m_gain_base * (64 - m->master_pan)) >> 6) : m_gain_base;
-    int32_t m_gr = (m->master_pan < 0) ? ((m_gain_base * (64 + m->master_pan)) >> 6) : m_gain_base;
+    uint16_t m_fx_mask = s1_mixer_bus_fx_mask(m, -1);
+    int32_t m_pot  = (!m->dac_enabled || m->master_mute) ? 0 : level_to_gain_q15(m->master_vol);
+    int32_t m_trim = level_to_gain_q15(m->master_trim);
+    int32_t m_gain = (m_pot * (m_trim >> 1)) >> 14; /* Q15 */
+    int32_t m_gl   = (m->master_pan > 0) ? ((m_gain * (64 - m->master_pan)) >> 6) : m_gain;
+    int32_t m_gr   = (m->master_pan < 0) ? ((m_gain * (64 + m->master_pan)) >> 6) : m_gain;
     uint16_t mpl = 0u, mpr = 0u;
     uint8_t mclip = 0u;
 
     for (uint32_t i = 0; i < num_frames; i++) {
-        uint32_t lfo = m->lfo_phase++;
+        m->beat_phase += beat_step;
+        uint32_t bp = m->beat_phase;
         int32_t sum_l = 0, sum_r = 0;
         int32_t echo_in = 0;
 
@@ -361,19 +649,24 @@ void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames) {
                 continue;
             }
 
-            /* Per-channel DSP & FX */
-            if (c->filter != 0 || c->drive != 0u || ch_fx[ch] != 0u) {
-                apply_fx_sample(&c->dsp, &sl, &sr, c->filter, c->drive, ch_fx[ch], lfo, NULL);
+            /* 1. Dedicated per-channel Anti-Feedback stage */
+            if (c->afb.p[0] > 0u) {
+                apply_afb_sample(&c->afb, &c->afb_st, &sl, &sr);
             }
 
-            /* Apply fader & pan (overflow-safe 32-bit math) */
+            /* 2. Stackable per-channel FX (skip echo here so echo send is post-fader) */
+            if (ch_fx_mask[ch] & ~S1_FX_BIT(S1_FX_ECHO)) {
+                apply_stack_fx(c->fx, &c->dsp, &sl, &sr, bp, NULL);
+            }
+
+            /* 3. Per-channel level, pan, post-fader echo send, and metering */
             if (ch_audible[ch]) {
                 sl = clamp32(sl, -65535, 65535);
                 sr = clamp32(sr, -65535, 65535);
                 sl = (sl * (gain_l[ch] >> 1)) >> 14;
                 sr = (sr * (gain_r[ch] >> 1)) >> 14;
-                if (ch_fx[ch] & S1_FX_BIT(S1_FX_ECHO)) {
-                    echo_in += (sl + sr) >> 1;
+                if (c->fx[S1_FX_ECHO].p[0] > 0u) {
+                    echo_in += (((sl + sr) >> 1) * (int32_t)c->fx[S1_FX_ECHO].p[0]) >> 8;
                 }
                 uint16_t al = abs16(sl), ar = abs16(sr);
                 if (al > ch_pl[ch]) ch_pl[ch] = al;
@@ -383,27 +676,28 @@ void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames) {
             }
         }
 
-        /* Master FX chain on merged stereo sum */
-        if (m->master_filter != 0 || m->master_drive != 0u || m_fx != 0u) {
-            apply_fx_sample(&m->master_dsp, &sum_l, &sum_r,
-                            m->master_filter, m->master_drive, m_fx, lfo, &echo_in);
+        /* Stackable Master FX on merged stereo sum */
+        if (m_fx_mask != 0u) {
+            apply_stack_fx(m->master_fx, &m->master_dsp, &sum_l, &sum_r, bp, &echo_in);
         }
 
-        /* Shared dub echo delay return (always decays naturally even after key release!) */
-        int32_t delayed = m->echo_buf[m->echo_pos];
-        int32_t next_echo = clamp32(echo_in + ((delayed * 140) >> 8), -32768, 32767);
+        /* Shared BPM-synced tape-damped dub echo return (decays smoothly after send -> 0) */
+        uint32_t rd_pos = (m->echo_pos - echo_dly) & S1_ECHO_MASK;
+        int32_t delayed = m->echo_buf[rd_pos];
+        m->echo_lp += ((delayed - m->echo_lp) * echo_ton) >> 8;
+        int32_t next_echo = clamp32(echo_in + ((m->echo_lp * echo_fbk) >> 8), -32768, 32767);
         m->echo_buf[m->echo_pos] = (int16_t)next_echo;
         m->echo_pos = (m->echo_pos + 1u) & S1_ECHO_MASK;
-        if (delayed != 0) {
-            int32_t wet = (delayed * 140) >> 8;
+        if (m->echo_lp != 0) {
+            int32_t wet = (m->echo_lp * 180) >> 8;
             sum_l += wet;
             sum_r += wet;
         }
 
-        /* Master volume + Q15 -> Q23 shift + smooth limiter (overflow-safe 32-bit math) */
+        /* Master output stage + Q23 soft limiter */
         sum_l = clamp32(sum_l, -65535, 65535);
         sum_r = clamp32(sum_r, -65535, 65535);
-        int32_t out_l = (sum_l * (m_gl >> 1)) >> 6; /* Q15 * Q15 >> 7 = Q23 */
+        int32_t out_l = (sum_l * (m_gl >> 1)) >> 6;
         int32_t out_r = (sum_r * (m_gr >> 1)) >> 6;
         out_l = soft_clip_q23(out_l, &mclip);
         out_r = soft_clip_q23(out_r, &mclip);
@@ -441,4 +735,68 @@ const char *s1_fx_name(uint8_t fx_id) {
         "LPF", "HPF", "CRUSH", "DRIVE", "GATE", "TREM", "MONO", "KILL", "ECHO"
     };
     return (fx_id < S1_FX_COUNT) ? k_names[fx_id] : "---";
+}
+
+const char *s1_fx_tag(uint8_t fx_id) {
+    static const char *const k_tags[S1_FX_COUNT] = {
+        "LPF", "HPF", "CRS", "DRV", "GAT", "TRM", "MNO", "KIL", "ECH"
+    };
+    return (fx_id < S1_FX_COUNT) ? k_tags[fx_id] : "---";
+}
+
+const char *s1_fx_param_name(uint8_t fx_id, uint8_t param_idx) {
+    static const char *const k_p[S1_FX_COUNT][S1_FX_PARAMS] = {
+        [S1_FX_LPF]   = { "AMT", "RES", "DRV", "MIX" },
+        [S1_FX_HPF]   = { "AMT", "SLP", "AIR", "MIX" },
+        [S1_FX_CRUSH] = { "AMT", "BIT", "DEC", "TON" },
+        [S1_FX_DRIVE] = { "AMT", "TON", "ASY", "MIX" },
+        [S1_FX_GATE]  = { "AMT", "DIV", "DTY", "SMH" },
+        [S1_FX_TREM]  = { "AMT", "DIV", "PAN", "SHP" },
+        [S1_FX_MONO]  = { "AMT", "BAS", "BAL", "SID" },
+        [S1_FX_KILL]  = { "AMT", "MOD", "FRQ", "MIX" },
+        [S1_FX_ECHO]  = { "SND", "DIV", "FBK", "TON" },
+    };
+    return (fx_id < S1_FX_COUNT && param_idx < S1_FX_PARAMS) ? k_p[fx_id][param_idx] : "---";
+}
+
+const char *s1_afb_param_name(uint8_t param_idx) {
+    static const char *const k_a[S1_FX_PARAMS] = { "AMT", "GAT", "SHF", "HPF" };
+    return (param_idx < S1_FX_PARAMS) ? k_a[param_idx] : "---";
+}
+
+void s1_fx_format_param(uint8_t fx_id, uint8_t param_idx, uint8_t val, char *out, size_t cap) {
+    if (!out || cap == 0u) return;
+    if (fx_id == S1_FX_GATE && param_idx == 1u) {
+        static const char *const k_gdiv[4] = { "1/4", "1/8", "1/16", "1/32" };
+        snprintf(out, cap, "%s", k_gdiv[val >> 6]);
+        return;
+    }
+    if (fx_id == S1_FX_TREM && param_idx == 1u) {
+        static const char *const k_tdiv[4] = { "1/2", "1/4", "1/8", "1/16" };
+        snprintf(out, cap, "%s", k_tdiv[val >> 6]);
+        return;
+    }
+    if (fx_id == S1_FX_KILL && param_idx == 1u) {
+        static const char *const k_kmod[4] = { "FULL", "LOW", "MID", "HI" };
+        snprintf(out, cap, "%s", k_kmod[val >> 6]);
+        return;
+    }
+    if (fx_id == S1_FX_ECHO && param_idx == 1u) {
+        const char *d = (val < 51u) ? "1/16" : (val < 102u) ? "1/12" :
+                        (val < 153u) ? "1/8" : (val < 204u) ? "3/16" : "1/4";
+        snprintf(out, cap, "%s", d);
+        return;
+    }
+    snprintf(out, cap, "%u%%", (unsigned)(((int)val * 100 + 127) / 255));
+}
+
+void s1_afb_format_param(uint8_t param_idx, uint8_t val, char *out, size_t cap) {
+    if (!out || cap == 0u) return;
+    if (param_idx == 2u) {
+        /* 0..12.0 Hz displayed as e.g. "+6.0" */
+        unsigned tenths = (unsigned)(((uint32_t)val * 120u + 127u) / 255u);
+        snprintf(out, cap, "+%u.%u", tenths / 10u, tenths % 10u);
+        return;
+    }
+    snprintf(out, cap, "%u%%", (unsigned)(((int)val * 100 + 127) / 255));
 }

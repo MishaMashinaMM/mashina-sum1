@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0
- * SUM-1 portable UI state machine, Home 4-ch Mixer screen, VizardFM-shared
- * connectivity icons + GLO Settings screen, USB Tech screen, and LED matrix logic. */
+ * SUM-1 portable UI state machine, Home 4-ch Mixer screen (with per-bus
+ * enabled-FX strip and live K1-K4 parameter HUD), VizardFM-shared connectivity
+ * icons + GLO Settings screen, USB Tech screen, and LED matrix logic. */
 #ifndef S1_UI_H
 #define S1_UI_H
 
@@ -40,14 +41,16 @@ enum {
     S1_ENC_COUNT   = 7
 };
 
-#define S1_KEY_COUNT 27u
+#define S1_KEY_COUNT        27u
+#define S1_BK_HOLD_MS       350u   /* black key held >= 350 ms -> momentary peek */
+#define S1_LONG_PRESS_MS    550u   /* white key / EDIT held >= 550 ms -> reset FX/AFB */
 
-/* First 4 black keys select inputs CH1..CH4; first 9 white keys trigger FX 0..8 */
+/* First 4 black keys select inputs CH1..CH4; first 9 white keys focus/reset FX 0..8 */
 extern const uint8_t s1_ch_black_keys[S1_MAX_CH];
 extern const uint8_t s1_fx_white_keys[S1_FX_COUNT];
 
 typedef enum {
-    S1_SCR_MIXER    = 0,  /* Home: 4-ch mixer + Master + connectivity icons */
+    S1_SCR_MIXER    = 0,  /* Home: 4-ch mixer + Master + FX strips + K1-4 HUD */
     S1_SCR_USB_TECH = 1,  /* Phase 0 USB Host packet/delivery/ISR monitor */
     S1_SCR_GLO      = 2   /* VizardFM-shared Settings & Connectivity screen */
 } s1_screen_t;
@@ -78,7 +81,7 @@ enum {
     S1_GLO_USB_RESCAN = 2,
     S1_GLO_WIFI       = 3,
     S1_GLO_DAC_OUT    = 4,
-    S1_GLO_FX_MODE    = 5,
+    S1_GLO_MIDI_CLK   = 5,
     S1_GLO_COUNT      = 6
 };
 
@@ -92,6 +95,8 @@ typedef struct {
     uint8_t        hub_ports;
     uint8_t        probed;
     uint8_t        usb_run;
+    uint8_t        midi_clk_on;      /* 1 = USB-MIDI BPM clock enabled */
+    uint8_t        midi_out_cnt;     /* number of MIDI-clock-capable devices attached */
     const char    *usb_err;
 
     s1_wifi_mode_t wifi_mode;
@@ -112,11 +117,11 @@ typedef struct {
     uint16_t buttons;
     uint32_t keys;                   /* 27-bit piano key state */
     int8_t   enc[S1_ENC_COUNT];      /* relative encoder steps since last tick */
-    uint8_t  master_pot;             /* 0..255 physical master knob (or 255 if unchanged) */
+    uint8_t  master_pot;             /* 0..255 physical master knob */
     uint8_t  master_pot_valid;       /* 1 if master_pot should update mixer->master_vol */
 } s1_input_t;
 
-/* Actions emitted by UI to platform layer (USB role/poll/rescan, Wi-Fi switch) */
+/* Actions emitted by UI to platform layer */
 typedef struct {
     uint8_t        set_usb_role;
     s1_usb_role_t  new_usb_role;
@@ -125,6 +130,8 @@ typedef struct {
     uint8_t        trigger_rescan;
     uint8_t        set_wifi_mode;
     s1_wifi_mode_t new_wifi_mode;
+    uint8_t        toggle_midi_clk;
+    uint8_t        midi_transport;   /* 0=none, 1=START (0xFA), 2=STOP (0xFC) */
 } s1_ui_actions_t;
 
 /* LED brightness levels: 0=off, 1=faint dim, 2=full bright */
@@ -137,22 +144,41 @@ typedef struct {
 typedef struct {
     s1_screen_t screen;
     uint8_t     glo_sel;             /* 0..S1_GLO_COUNT-1 */
-    uint8_t     fx_latch;            /* 0 = Momentary (default), 1 = Latch */
-    int8_t      held_ch;             /* -1 = Master scope, 0..3 = held Black Key channel */
+
+    /* Hybrid Black Key selection:
+     * - selected_ch: latched channel (-1 = Master, 0..3 = CH1..4)
+     * - held_ch: physically held Black Key (-1 = none, 0..3 = CH1..4)
+     * - active scope = (held_ch >= 0) ? held_ch : selected_ch */
+    int8_t      selected_ch;
+    int8_t      held_ch;
+    uint32_t    bk_down_ms;
+    uint8_t     bk_used_while_held;
+
+    /* White Key FX focus + long-press reset tracking */
+    uint8_t     focused_fx;          /* 0..S1_FX_COUNT-1 */
+    uint8_t     afb_edit;            /* 1 = K1..K4 editing per-channel Anti-FB */
+    int8_t      wk_held;             /* -1 or 0..S1_FX_COUNT-1 currently held */
+    uint32_t    wk_down_ms;
+    uint8_t     wk_reset_fired;
+    uint32_t    edit_down_ms;
+    uint8_t     edit_reset_fired;
+
+    /* Tap-tempo state (ARP button) */
+    uint32_t    last_tap_ms;
 
     uint16_t    prev_buttons;
     uint32_t    prev_keys;
     uint8_t     last_master_pot;
     uint8_t     master_pot_init;
 
-    /* Transient bottom HUD banner (1.5 s) */
+    /* Transient HUD banner (1.5 s) */
     char        hud_msg[40];
     uint32_t    hud_until_ms;
 } s1_ui_t;
 
-void s1_ui_init(s1_ui_t *ui);
-
-void s1_ui_hud(s1_ui_t *ui, const char *msg, uint32_t now_ms);
+void   s1_ui_init(s1_ui_t *ui);
+int8_t s1_ui_active_scope(const s1_ui_t *ui);
+void   s1_ui_hud(s1_ui_t *ui, const char *msg, uint32_t now_ms);
 
 void s1_ui_process_input(s1_ui_t *ui,
                          const s1_input_t *in,

@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: MPL-2.0
  * SUM-1 portable 4-channel fixed-point USB audio mixer, drift-locked resamplers,
- * and per-channel / master real-time performance FX engine (no hardware access).
+ * stackable 4-parameter performance FX (per-channel + master), per-channel
+ * Anti-Feedback DSP (HPF + noise gate + Bode/Hilbert frequency shifter),
+ * and BPM-synced LFO / dub echo engine (no hardware access).
  *
  * Lock-free concurrency model on FM-1:
  *   - Producer (TIMER5 10 kHz ISR): calls s1_mixer_push_pcm() -> writes ring[ch] & w_idx
  *   - Consumer (ALNK0 44.1 kHz ISR): calls s1_mixer_render() -> reads ring[ch] & updates r_idx
- *   - Control  (main loop): updates atomic parameter fields (level, pan, filter, fx_mask, mute/solo)
+ *   - Control  (main loop): updates atomic parameter fields (level, pan, fx params, afb, bpm)
  */
 #ifndef S1_MIXER_H
 #define S1_MIXER_H
@@ -18,31 +20,65 @@
 #define S1_DAC_RATE      44100u
 #define S1_RING_FRAMES   1024u   /* power of 2: ~23 ms @ 44.1 kHz, ~64 ms @ 16 kHz */
 #define S1_RING_MASK     (S1_RING_FRAMES - 1u)
-#define S1_ECHO_FRAMES   16384u  /* power of 2: ~371 ms mono slapback/dub echo (32 KiB) */
+#define S1_ECHO_FRAMES   16384u  /* power of 2: ~371 ms max dub echo (32 KiB) */
 #define S1_ECHO_MASK     (S1_ECHO_FRAMES - 1u)
+#define S1_FX_PARAMS     4u
+#define S1_BPM_MIN       40u
+#define S1_BPM_MAX       240u
+#define S1_BPM_DEFAULT   120u
 
-/* 9 white-key audio effects (applicable per-channel OR on merged master output) */
+/* 9 stackable white-key audio effects (available on each input channel AND on Master) */
 typedef enum {
-    S1_FX_LPF   = 0,  /* W1 (F3): warm resonant low-pass sweep */
-    S1_FX_HPF   = 1,  /* W2 (G3): DJ bass-kill high-pass */
-    S1_FX_CRUSH = 2,  /* W3 (A3): 6-bit + 4x sample-and-hold bitcrush */
-    S1_FX_DRIVE = 3,  /* W4 (B3): warm overdrive saturation */
-    S1_FX_GATE  = 4,  /* W5 (C4): rhythmic 8 Hz stutter gate */
-    S1_FX_TREM  = 5,  /* W6 (D4): stereo auto-pan / tremolo */
-    S1_FX_MONO  = 6,  /* W7 (E4): mono collapse (or stereo narrow) */
-    S1_FX_KILL  = 7,  /* W8 (F4): instant DJ cut / mute drop */
-    S1_FX_ECHO  = 8,  /* W9 (G4): dub echo send (371 ms feedback delay) */
+    S1_FX_LPF   = 0,  /* W1 (F3): Low-Pass Filter     (AMT / RES / DRV / MIX) */
+    S1_FX_HPF   = 1,  /* W2 (G3): High-Pass Filter    (AMT / SLP / AIR / MIX) */
+    S1_FX_CRUSH = 2,  /* W3 (A3): Bitcrush & Decimate (AMT / BIT / DEC / TON) */
+    S1_FX_DRIVE = 3,  /* W4 (B3): Warm Overdrive      (AMT / TON / ASY / MIX) */
+    S1_FX_GATE  = 4,  /* W5 (C4): BPM Rhythmic Gate   (AMT / DIV / DTY / SMH) */
+    S1_FX_TREM  = 5,  /* W6 (D4): BPM Auto-Pan/Trem   (AMT / DIV / PAN / SHP) */
+    S1_FX_MONO  = 6,  /* W7 (E4): Mono / Width        (AMT / BAS / BAL / SID) */
+    S1_FX_KILL  = 7,  /* W8 (F4): Band Kill / DJ Cut  (AMT / MOD / FRQ / MIX) */
+    S1_FX_ECHO  = 8,  /* W9 (G4): BPM Dub Echo Send   (SND / DIV / FBK / TON) */
     S1_FX_COUNT = 9
 } s1_fx_id_t;
 
 #define S1_FX_BIT(id) (1u << (uint32_t)(id))
 
+/* 4-parameter block for one stackable FX slot; p[0] == 0 means bypassed/disabled */
 typedef struct {
-    /* 1-pole LP/HP filter state (Q15 audio) */
-    int32_t lp_l, lp_r;
-    int32_t hp_l, hp_r;
-    int32_t dj_l, dj_r;
-    /* Bitcrush sample-and-hold state */
+    volatile uint8_t p[S1_FX_PARAMS];
+} s1_fx_slot_t;
+
+/* Dedicated per-channel Anti-Feedback parameters (K1..K4):
+ *   p[0] = AMT (0 = OFF, 1..255 = active)
+ *   p[1] = GAT (noise gate threshold)
+ *   p[2] = SHF (Bode/Hilbert frequency shift 0..12 Hz)
+ *   p[3] = HPF (low-cut rumble filter 60..300 Hz) */
+typedef struct {
+    volatile uint8_t p[S1_FX_PARAMS];
+} s1_afb_cfg_t;
+
+/* 2nd-order all-pass state for Hilbert 90-degree quadrature splitter */
+typedef struct {
+    int32_t x1, x2, y1, y2;
+} s1_ap2_t;
+
+typedef struct {
+    int32_t  hpf_l, hpf_r;
+    int32_t  env;             /* smoothed mono envelope (0..32767) */
+    int32_t  gate_gain;       /* smoothed Q15 gate gain (0..32768) */
+    s1_ap2_t a1, a2, b1, b2;  /* 4-stage Hilbert I/Q filter (mono sum for mic shift) */
+    int32_t  a_dly;           /* 1-sample alignment delay on branch A */
+    uint32_t osc_phase;       /* Q32 oscillator phase for +0..12 Hz shift */
+} s1_afb_state_t;
+
+typedef struct {
+    int32_t lp1_l, lp1_r, lp2_l, lp2_r;
+    int32_t hp1_l, hp1_r, hp2_l, hp2_r;
+    int32_t drv_lp_l, drv_lp_r;
+    int32_t crs_lp_l, crs_lp_r;
+    int32_t mono_lp_l, mono_lp_r;
+    int32_t kill_lp_l, kill_lp_r, kill_hp_l, kill_hp_r;
+    int32_t gate_env;         /* Q15 smooth gate gain */
     int16_t hold_l, hold_r;
     uint8_t hold_cnt;
 } s1_dsp_state_t;
@@ -65,18 +101,20 @@ typedef struct {
     /* Per-channel user strip parameters */
     volatile uint8_t  level;       /* 0..255 (default 200 ~0 dB) */
     volatile int8_t   pan;         /* -64 (L) .. 0 (C) .. +64 (R) */
-    volatile int8_t   filter;      /* -64 (LPF) .. 0 (OFF) .. +64 (HPF) */
-    volatile uint8_t  drive;       /* 0..255 warm saturation */
     volatile uint8_t  mute;        /* 0/1 */
     volatile uint8_t  solo;        /* 0/1 */
-    volatile uint16_t fx_latched;  /* latched white-key FX bitmask */
-    volatile uint16_t fx_momentary;/* momentary held white-key FX bitmask */
+
+    /* Dedicated Anti-Feedback stage (per channel) */
+    s1_afb_cfg_t      afb;
+    s1_afb_state_t    afb_st;
+
+    /* 9 stackable per-channel FX slots (p[0] == 0 -> off) */
+    s1_fx_slot_t      fx[S1_FX_COUNT];
+    s1_dsp_state_t    dsp;
 
     /* Live post-fader L/R peak meters (0..32767, decayed by s1_mixer_meter_tick) */
     volatile uint16_t peak_l;
     volatile uint16_t peak_r;
-
-    s1_dsp_state_t    dsp;
 } s1_mix_ch_t;
 
 typedef struct {
@@ -84,46 +122,63 @@ typedef struct {
 
     /* Master bus controls */
     volatile uint8_t  master_vol;   /* 0..255 (from physical MASTER pot) */
+    volatile uint8_t  master_trim;  /* 0..255 (default 200 ~0 dB, SELECT encoder) */
     volatile uint8_t  master_mute;  /* 0/1 */
     volatile uint8_t  dac_enabled;  /* 1 = output to CS4344, 0 = silence */
-    volatile int8_t   master_filter;/* -64 (LPF) .. 0 (OFF) .. +64 (HPF) */
-    volatile uint8_t  master_drive; /* 0..255 */
-    volatile int8_t   master_pan;   /* -64..+64 balance */
-    volatile uint16_t master_fx_latched;
-    volatile uint16_t master_fx_momentary;
+    volatile int8_t   master_pan;   /* -64..+64 balance (ALGORITHM encoder) */
+
+    /* Master BPM clock (synced to USB-MIDI Clock + rhythmic FX) */
+    volatile uint16_t bpm;          /* 40..240 BPM (default 120) */
+    volatile uint8_t  bpm_running;  /* 1 = MIDI clock playing */
+    uint32_t          beat_phase;   /* Q24 phase within one quarter note (wraps at 2^24) */
+
+    /* 9 stackable Master FX slots (p[0] == 0 -> off) */
+    s1_fx_slot_t      master_fx[S1_FX_COUNT];
+    s1_dsp_state_t    master_dsp;
 
     /* Master peak meters & clip indicator */
     volatile uint16_t master_peak_l;
     volatile uint16_t master_peak_r;
     volatile uint8_t  master_clip;
 
-    /* Shared LFO phase for GATE & TREM (incremented per output sample) */
-    uint32_t          lfo_phase;
-    s1_dsp_state_t    master_dsp;
-
-    /* Shared 371 ms dub echo delay buffer (16-bit mono sum -> stereo feedback return) */
+    /* Shared BPM-synced dub echo delay bus (mono 16-bit -> stereo tape-damped return) */
     int16_t           echo_buf[S1_ECHO_FRAMES];
     uint32_t          echo_pos;
+    int32_t           echo_lp;
 } s1_mixer_t;
 
 void s1_mixer_init(s1_mixer_t *m);
+void s1_mixer_reset_fx_slot(s1_fx_slot_t *slot, uint8_t fx_id);
+void s1_mixer_reset_afb(s1_afb_cfg_t *afb);
+void s1_mixer_reset_fx(s1_mixer_t *m, int8_t ch_or_master, uint8_t fx_id);
 void s1_mixer_reset_channel(s1_mixer_t *m, uint8_t idx);
 void s1_mixer_reset_master(s1_mixer_t *m);
 
 /* Configure/activate channel idx for a newly enumerated USB audio source (or active=0 to clear) */
 void s1_mixer_set_channel_source(s1_mixer_t *m, uint8_t idx, bool active, uint32_t src_rate);
 
+/* Returns pointer to the FX slot array for ch (0..3) or Master (ch < 0) */
+s1_fx_slot_t *s1_mixer_bus_fx(s1_mixer_t *m, int8_t ch_or_master);
+
+/* Bitmask of enabled FX (p[0] > 0) for ch (0..3) or Master (ch < 0) */
+uint16_t s1_mixer_bus_fx_mask(const s1_mixer_t *m, int8_t ch_or_master);
+
 /* Producer (USB ISR): decode raw UAC1 PCM packet (16/24-bit LE, 1..8 ch) into channel ring */
 void s1_mixer_push_pcm(s1_mixer_t *m, uint8_t idx, const uint8_t *p, uint32_t n,
                        uint8_t channels, uint8_t subframe);
 
-/* Consumer (ALNK0 DAC ISR): resample, process per-channel + master FX, mix into stereo Q23 buffer */
+/* Consumer (ALNK0 DAC ISR): resample, Anti-FB, stackable FX, mix into stereo Q23 buffer */
 void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames);
 
-/* Call periodically from UI loop (~20..30 Hz) to smoothly decay peak meters */
+/* Call periodically from UI loop (~30 Hz) to smoothly decay peak meters */
 void s1_mixer_meter_tick(s1_mixer_t *m);
 
-/* Human-readable short name for white-key FX 0..S1_FX_COUNT-1 */
+/* Human-readable full name (LPF/ECHO), 3-letter row tag (LPF/ECH), and K1-K4 param names */
 const char *s1_fx_name(uint8_t fx_id);
+const char *s1_fx_tag(uint8_t fx_id);
+const char *s1_fx_param_name(uint8_t fx_id, uint8_t param_idx);
+const char *s1_afb_param_name(uint8_t param_idx);
+void s1_fx_format_param(uint8_t fx_id, uint8_t param_idx, uint8_t val, char *out, size_t cap);
+void s1_afb_format_param(uint8_t param_idx, uint8_t val, char *out, size_t cap);
 
 #endif /* S1_MIXER_H */

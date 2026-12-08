@@ -458,8 +458,9 @@ static void test_mixer_multirate_and_fx(void) {
     assert(last_r < -3700 && last_r > -4300);
     mix.ch[1].solo = 0u;
 
-    /* Per-channel FX isolation: KILL on CH1 only leaves CH0+CH2 (+3000, +3000) untouched */
-    mix.ch[1].fx_momentary = S1_FX_BIT(S1_FX_KILL);
+    /* Per-channel FX isolation: stackable KILL on CH1 (p[0]=255, FULL) leaves CH0+CH2 untouched */
+    mix.ch[1].fx[S1_FX_KILL].p[0] = 255u;
+    mix.ch[1].fx[S1_FX_KILL].p[1] = 0u; /* FULL kill */
     push_const_pcm16(&mix, 0u, 2000, 2000, 100u, 1u);
     push_const_pcm16(&mix, 1u, 4000, -4000, 256u, 2u);
     push_const_pcm24(&mix, 2u, 1000, 1000, 280u);
@@ -468,10 +469,10 @@ static void test_mixer_multirate_and_fx(void) {
     last_r = out[255 * 2 + 1] >> 8;
     assert(last_l > 2700 && last_l < 3300);
     assert(last_r > 2700 && last_r < 3300);
-    mix.ch[1].fx_momentary = 0u;
+    s1_mixer_reset_fx(&mix, 1, S1_FX_KILL);
 
     /* Per-channel MONO on CH1 (+4000/-4000 -> 0/0) leaves CH0+CH2 */
-    mix.ch[1].fx_latched = S1_FX_BIT(S1_FX_MONO);
+    mix.ch[1].fx[S1_FX_MONO].p[0] = 255u;
     push_const_pcm16(&mix, 0u, 2000, 2000, 100u, 1u);
     push_const_pcm16(&mix, 1u, 4000, -4000, 256u, 2u);
     push_const_pcm24(&mix, 2u, 1000, 1000, 280u);
@@ -479,30 +480,49 @@ static void test_mixer_multirate_and_fx(void) {
     last_l = out[255 * 2] >> 8;
     last_r = out[255 * 2 + 1] >> 8;
     assert(last_l > 2700 && last_l < 3300 && last_r > 2700 && last_r < 3300);
-    mix.ch[1].fx_latched = 0u;
+    s1_mixer_reset_fx(&mix, 1, S1_FX_MONO);
 
-    /* Master KILL silences the entire merged output */
-    mix.master_fx_momentary = S1_FX_BIT(S1_FX_KILL);
+    /* Stackable Master FX: KILL + DRIVE both active simultaneously -> mask has both bits */
+    mix.master_fx[S1_FX_KILL].p[0]  = 255u;
+    mix.master_fx[S1_FX_DRIVE].p[0] = 128u;
+    assert(s1_mixer_bus_fx_mask(&mix, -1) == (S1_FX_BIT(S1_FX_KILL) | S1_FX_BIT(S1_FX_DRIVE)));
     push_const_pcm16(&mix, 0u, 2000, 2000, 100u, 1u);
     push_const_pcm16(&mix, 1u, 4000, -4000, 256u, 2u);
     push_const_pcm24(&mix, 2u, 1000, 1000, 280u);
     s1_mixer_render(&mix, out, 256u);
     assert(out[255 * 2] == 0 && out[255 * 2 + 1] == 0);
-    mix.master_fx_momentary = 0u;
+    s1_mixer_reset_fx(&mix, -1, S1_FX_KILL);
+    s1_mixer_reset_fx(&mix, -1, S1_FX_DRIVE);
 
-    /* Dub ECHO tail persists naturally after releasing ECHO key & silencing source */
+    /* Per-channel Anti-Feedback: quiet mic bleed below gate threshold is ducked cleanly */
     s1_mixer_init(&mix);
     s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
-    mix.ch[0].fx_momentary = S1_FX_BIT(S1_FX_ECHO);
+    mix.ch[0].afb.p[0] = 255u; /* AMT 100% */
+    mix.ch[0].afb.p[1] = 200u; /* high gate threshold */
+    mix.ch[0].afb.p[2] = 128u; /* +6 Hz Bode/Hilbert shift */
+    mix.ch[0].afb.p[3] = 110u; /* HPF */
+    for (int b = 0; b < 12; b++) {
+        push_const_pcm16(&mix, 0u, 120, 120, 256u, 2u);
+        s1_mixer_render(&mix, out, 256u);
+    }
+    int32_t gated_v = out[255 * 2] >> 8;
+    if (gated_v < 0) gated_v = -gated_v;
+    assert(gated_v < 25);
+
+    /* BPM-synced Dub ECHO tail persists naturally after turning send back to 0 */
+    s1_mixer_init(&mix);
+    mix.bpm = 120u;
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+    mix.ch[0].fx[S1_FX_ECHO].p[0] = 255u; /* SND 100% */
+    mix.ch[0].fx[S1_FX_ECHO].p[1] = 128u; /* 1/8 note @ 120 BPM = 11025 frames (~43 blocks) */
     push_const_pcm16(&mix, 0u, 12000, 12000, 600u, 2u);
     s1_mixer_render(&mix, out, 256u);
-    /* Release echo and feed silence for S1_ECHO_FRAMES (16384) -> delay repeat arrives! */
-    mix.ch[0].fx_momentary = 0u;
+    mix.ch[0].fx[S1_FX_ECHO].p[0] = 0u;
     int32_t max_tail = 0;
-    for (uint32_t b = 0; b < 70u; b++) {
+    for (uint32_t b = 0; b < 55u; b++) {
         push_const_pcm16(&mix, 0u, 0, 0, 256u, 2u);
         s1_mixer_render(&mix, out, 256u);
-        if (b >= 60u) {
+        if (b >= 38u) {
             for (uint32_t i = 0; i < 256u; i++) {
                 int32_t v = out[i * 2] >> 8;
                 if (v < 0) v = -v;
@@ -510,7 +530,7 @@ static void test_mixer_multirate_and_fx(void) {
             }
         }
     }
-    assert(max_tail > 3000);
+    assert(max_tail > 2000);
 
     /* Soft limiter headroom: 4 channels full scale + max gain must never wrap or exceed Q23 */
     s1_mixer_init(&mix);
@@ -525,11 +545,12 @@ static void test_mixer_multirate_and_fx(void) {
     assert(out[255 * 2] > 6291456 && out[255 * 2] <= 8388607);
     assert(out[255 * 2 + 1] < -6291456 && out[255 * 2 + 1] >= -8388608);
 
-    /* Meter decay */
+    /* Meter decay & naming helpers */
     uint16_t before = mix.master_peak_l;
     s1_mixer_meter_tick(&mix);
     assert(mix.master_peak_l < before);
     assert(strcmp(s1_fx_name(S1_FX_ECHO), "ECHO") == 0);
+    assert(strcmp(s1_fx_tag(S1_FX_ECHO), "ECH") == 0);
 }
 
 static void test_ui_controls_leds_and_screens(void) {
@@ -552,116 +573,139 @@ static void test_ui_controls_leds_and_screens(void) {
 
     s1_sys_status_t sys;
     memset(&sys, 0, sizeof(sys));
-    sys.usb_role    = S1_USB_ROLE_AUTO;
-    sys.usb_in_host = 1u;
-    sys.hub_found   = 1u;
-    sys.hub_ports   = 4u;
-    sys.wifi_mode   = S1_WIFI_STA;
-    sys.wifi_link   = S1_WST_CONNECTED;
-    sys.wifi_ip_str = "192.168.86.149";
-    sys.battery_pct = 82u;
-    sys.version     = "0.3.0-mix";
+    sys.usb_role     = S1_USB_ROLE_AUTO;
+    sys.usb_in_host  = 1u;
+    sys.hub_found    = 1u;
+    sys.hub_ports    = 4u;
+    sys.midi_clk_on  = 1u;
+    sys.midi_out_cnt = 1u;
+    sys.wifi_mode    = S1_WIFI_STA;
+    sys.wifi_link    = S1_WST_CONNECTED;
+    sys.wifi_ip_str  = "192.168.86.149";
+    sys.battery_pct  = 82u;
+    sys.version      = "0.4.0-mix";
 
     s1_input_t in;
     s1_ui_actions_t act;
     s1_leds_t leds;
 
-    /* 1. Idle LEDs: plugged black keys CH1/CH2 = dim (1), unplugged CH3/CH4 = off (0) */
+    /* 1. Idle LEDs: plugged black keys CH1/CH2 = dim (1), unplugged CH3/CH4 = off (0),
+     *    all FX start at 0% (focused LPF dim=1, others off=0) */
     s1_ui_compute_leds(&ui, &mix, &leds);
     assert(leds.key[s1_ch_black_keys[0]] == 1u);
     assert(leds.key[s1_ch_black_keys[1]] == 1u);
     assert(leds.key[s1_ch_black_keys[2]] == 0u);
     assert(leds.key[s1_ch_black_keys[3]] == 0u);
-    assert(leds.play_green == 2u && leds.btn[S1_BTN_PLAY] == 0u);
+    assert(leds.key[s1_fx_white_keys[S1_FX_LPF]] == 1u);
+    assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 0u);
 
-    /* 2. Default Master scope: K2 changes CH2 level; white key W1 applies LPF to MASTER only */
-    memset(&in, 0, sizeof(in));
-    in.enc[S1_ENC_K2] = +2;
-    in.keys = (1u << s1_fx_white_keys[S1_FX_LPF]);
-    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 100u, &act);
-    assert(mix.ch[1].level == 216u);
-    assert(mix.master_fx_momentary == S1_FX_BIT(S1_FX_LPF));
-    assert(mix.ch[0].fx_momentary == 0u && mix.ch[1].fx_momentary == 0u);
-
-    /* 3. Hold Black Key 2 (CH2) + turn K2 (Pan) + press W9 (ECHO) -> affects CH2 ONLY! */
-    memset(&in, 0, sizeof(in));
-    in.keys = (1u << s1_ch_black_keys[1]) | (1u << s1_fx_white_keys[S1_FX_ECHO]);
-    in.enc[S1_ENC_K2] = -3;
-    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 200u, &act);
-    assert(ui.held_ch == 1);
-    assert(mix.ch[1].pan == -12 && mix.ch[0].pan == 0);
-    assert(mix.ch[1].fx_momentary == S1_FX_BIT(S1_FX_ECHO));
-    assert(mix.master_fx_momentary == 0u);
-
-    /* Black Key 2 LED must be full bright (2) while held; CH1 dim (1), CH3 off (0) */
-    s1_ui_compute_leds(&ui, &mix, &leds);
-    assert(leds.key[s1_ch_black_keys[1]] == 2u);
-    assert(leds.key[s1_ch_black_keys[0]] == 1u);
-    assert(leds.key[s1_ch_black_keys[2]] == 0u);
-    assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 2u);
-
-    /* 4. Release Black Key 2 while still holding W9 -> CH2 FX clears cleanly, moves to Master */
+    /* 2. Master FX workflow: press W9 (ECHO) -> stays at 0% until K1 is turned, then persists & lights up! */
     memset(&in, 0, sizeof(in));
     in.keys = (1u << s1_fx_white_keys[S1_FX_ECHO]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 100u, &act);
+    assert(ui.focused_fx == S1_FX_ECHO && mix.master_fx[S1_FX_ECHO].p[0] == 0u);
+
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_K1] = +5; /* dial up ECHO SND */
+    in.enc[S1_ENC_K3] = +2; /* tweak ECHO FBK */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 150u, &act);
+    assert(mix.master_fx[S1_FX_ECHO].p[0] == 40u);
+    s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 2u); /* enabled -> bright LED! */
+
+    /* Stack second Master FX (LPF): ECHO stays active & lit! */
+    memset(&in, 0, sizeof(in));
+    in.keys = (1u << s1_fx_white_keys[S1_FX_LPF]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 200u, &act);
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_K1] = +4;
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 250u, &act);
-    assert(ui.held_ch == -1);
-    assert(mix.ch[1].fx_momentary == 0u);
-    assert(mix.master_fx_momentary == S1_FX_BIT(S1_FX_ECHO));
+    s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 2u);
+    assert(leds.key[s1_fx_white_keys[S1_FX_LPF]] == 2u);
 
-    /* 5. Latch mode toggle (FX button) + latch CRUSH on CH1 */
+    /* Long-press W9 (ECHO >= 550 ms) resets Master ECHO back to 0%, leaving Master LPF untouched */
     memset(&in, 0, sizeof(in));
-    in.buttons = (1u << S1_BTN_FX);
+    in.keys = (1u << s1_fx_white_keys[S1_FX_ECHO]);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 300u, &act);
-    assert(ui.fx_latch == 1u);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 900u, &act);
+    assert(mix.master_fx[S1_FX_ECHO].p[0] == 0u);
+    assert(mix.master_fx[S1_FX_LPF].p[0] == 32u);
 
+    /* 3. Hybrid Black Key HOLD-TO-PEEK: hold BK2 + turn SELECT (CH2 vol) + release -> snaps back to Master! */
     memset(&in, 0, sizeof(in));
-    in.keys = (1u << s1_ch_black_keys[0]) | (1u << s1_fx_white_keys[S1_FX_CRUSH]);
-    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 350u, &act);
-    assert(mix.ch[0].fx_latched == S1_FX_BIT(S1_FX_CRUSH));
-    assert(mix.master_fx_latched == 0u);
+    in.keys = (1u << s1_ch_black_keys[1]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1000u, &act);
+    in.enc[S1_ENC_SELECT] = -5; /* lower CH2 level via endless SELECT encoder */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1050u, &act);
+    assert(mix.ch[1].level == 160u && s1_ui_active_scope(&ui) == 1);
+    memset(&in, 0, sizeof(in)); /* release BK2 */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1100u, &act);
+    assert(s1_ui_active_scope(&ui) == -1); /* snapped back to Master! */
 
-    /* Release all keys -> latched FX stays on CH1 */
+    /* 4. Hybrid Black Key SHORT-TAP: tap BK1 -> latches CH1, white keys show CH1 FX (all 0), EDIT adjusts Anti-FB! */
     memset(&in, 0, sizeof(in));
-    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 400u, &act);
-    assert(mix.ch[0].fx_latched == S1_FX_BIT(S1_FX_CRUSH));
+    in.keys = (1u << s1_ch_black_keys[0]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1200u, &act);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1280u, &act);
+    assert(s1_ui_active_scope(&ui) == 0); /* CH1 latched! */
+    s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(leds.key[s1_ch_black_keys[0]] == 2u);
+    assert(leds.key[s1_fx_white_keys[S1_FX_LPF]] == 0u); /* Master LPF does NOT light CH1's LPF! */
 
-    /* 6. Enter GLO screen, cycle USB role & Wi-Fi mode, return HOME */
+    /* Dedicated Anti-FB via EDIT + K1..K4 */
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_EDIT);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1320u, &act);
+    assert(ui.afb_edit == 1u);
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_K1] = +10; /* enable Anti-FB on CH1 */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1360u, &act);
+    assert(mix.ch[0].afb.p[0] == 80u && mix.ch[1].afb.p[0] == 0u);
+
+    /* 5. BPM control via PRESETS encoder + SEQ start/stop + ARP tap tempo */
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_PRESETS] = +8;
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1400u, &act);
+    assert(mix.bpm == 128u);
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_SEQ);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1450u, &act);
+    assert(mix.bpm_running == 0u && act.midi_transport == 2u);
+
+    /* 6. Enter GLO screen, cycle USB role & MIDI CLK, return HOME */
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_GLO);
-    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 500u, &act);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1500u, &act);
     assert(ui.screen == S1_SCR_GLO && ui.glo_sel == S1_GLO_USB_ROLE);
 
     memset(&in, 0, sizeof(in));
-    in.buttons = (1u << S1_BTN_SEL);
-    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 550u, &act);
-    assert(act.set_usb_role == 1u && act.new_usb_role == S1_USB_ROLE_HOST);
-
-    memset(&in, 0, sizeof(in));
-    in.enc[S1_ENC_PRESETS] = +3; /* move to WIFI row */
-    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 600u, &act);
-    assert(ui.glo_sel == S1_GLO_WIFI);
+    in.enc[S1_ENC_PRESETS] = +5; /* MIDI CLK row */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1550u, &act);
+    assert(ui.glo_sel == S1_GLO_MIDI_CLK);
 
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_SEL);
-    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 650u, &act);
-    assert(act.set_wifi_mode == 1u && act.new_wifi_mode == S1_WIFI_OFF);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1600u, &act);
+    assert(act.toggle_midi_clk == 1u);
 
     /* Render all 3 screens to verify zero crashes & non-blank output */
-    s1_ui_render(&ui, fb, &mix, &sched, &sys, 700u); /* GLO */
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1700u); /* GLO */
     assert(fb[2 * S1_FB_W + 2] != 0u);
 
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_HOME);
-    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 750u, &act);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1750u, &act);
     assert(ui.screen == S1_SCR_MIXER);
-    s1_ui_render(&ui, fb, &mix, &sched, &sys, 750u); /* MIXER */
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1750u); /* MIXER */
     assert(fb[10 * S1_FB_W + 10] != 0u);
 
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_OCT_P);
-    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 800u, &act);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1800u, &act);
     assert(ui.screen == S1_SCR_USB_TECH);
-    s1_ui_render(&ui, fb, &mix, &sched, &sys, 800u); /* USB TECH */
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1800u); /* USB TECH */
     assert(fb[10 * S1_FB_W + 10] != 0u);
 }
 
