@@ -6,13 +6,13 @@ self-powered USB hub becomes one mixer channel (FM-1 knobs = channel levels,
 TFT = meters, 3.5 mm jack = stereo mix out).
 
 > [!IMPORTANT]
-> **Status: Phase 0 PASSED (2026-12-08).** The feasibility spike proved that an
-> FM-1 can enumerate multiple UAC1 audio devices behind a 4-port USB-C 3.2 hub
-> and capture **100% gapless concurrent audio** (`240,000 / 240,000` packets
-> over 120 s, `0` errors) using SOF-paced `BULK-EMU` (while spec `ISO` is
-> capped by the AC7911B SIE at 1 IN per ms frame = `100/N` %). Mixing + DAC
-> output is Phase 1. See [docs/DESIGN.md](docs/DESIGN.md) and
-> [docs/TESTING.md](docs/TESTING.md).
+> **Status: Phase 1 LIVE (`0.3.0-mix`, 2026-12-08).** Standalone 4-channel
+> drift-locked USB audio mixer running on FM-1 hardware (`100%` gapless
+> concurrent capture on 2 UAC1 devices behind a 4-port hub, `ISR 96..103 us`,
+> `0` overruns) with live stereo mix out on the 3.5 mm CS4344 DAC, per-channel
+> and master FX, VizardFM-shared connectivity icons + GLO settings screen, and
+> automatic USB Host / PC Device fallback. See [docs/DESIGN.md](docs/DESIGN.md)
+> and [docs/TESTING.md](docs/TESTING.md).
 
 SUM-1 reuses the bare-metal stack from
 [VizardFM](../vizard) (felucca-bsp board support, the UAC1 descriptor parser and
@@ -64,17 +64,30 @@ and RAM-staged Wi-Fi OTA via `scripts/s1_debug.py`. SUM-1 always boots in
 **USB Device** mode first and stays there if a computer configures it within
 1.5 s, so you can always reflash it (or go back to VizardFM / stock) over USB.
 
-## Spike controls
+## Mixer controls (`0.3.0-mix`)
 
-| Button | Action |
-| --- | --- |
-| `HOME` | Toggle USB Host (spike) and USB Device (flash) mode |
-| `SEL` | Switch poll strategy: `BULK-EMU` (default) or `ISO` |
-| `GLO` | Bus reset and re-enumerate all devices |
+Everything is direct and tactile with minimal menu diving. **By default, knobs
+and white-key FX target the merged Master mix** (with `KNOB 1–4` giving direct
+fader control over `CH1–CH4`). **Holding down any of the first 4 black keys**
+temporarily targets only that input channel:
 
-The host screen shows, per channel: hub port, USB address, format,
-**delivered audio %** (100% = gapless), packets/s, errors/s, timeouts, and L/R
-peak meters.
+| Control | Default (Master scope) | While holding Black Key 1–4 (`F#3, G#3, A#3, C#4`) |
+| --- | --- | --- |
+| **Black Keys 1–4** | Unplugged: LED off · Plugged: faint glow | Full bright glow — selects `CH1–CH4` as active scope |
+| **White Keys 1–9** (`F3`–`G4`) | Master FX (`LPF`, `HPF`, `CRUSH`, `DRIVE`, `GATE`, `TREM`, `MONO`, `KILL`, `ECHO`) | Same 9 FX applied **only** to the held channel |
+| **KNOB 1–4** | Direct channel levels (`CH1–CH4`) | `CH N` Level · Pan · DJ Filter (`LPF/HPF`) · Drive |
+| **PRESETS / ALGO / SELECT** | Master DJ Filter · Master Drive · Master Balance | *(navigates GLO when on Settings screen)* |
+| **MASTER pot** | Master 3.5 mm output volume | Master 3.5 mm output volume |
+| **PLAY** | Mute / unmute Master (green = active, red = muted) | Mute / unmute `CH N` |
+| **SEL** | Clear all active channel solos | Solo / unsolo `CH N` |
+| **REC** | Reset Master FX / filter / drive / pan | Reset `CH N` to defaults |
+| **FX** | Toggle **Momentary** (default) vs **Latch** white-key FX | Toggle **Momentary** vs **Latch** FX |
+| **OCT- / OCT+** | Toggle Home Mixer ↔ USB Tech Monitor (Phase 0 view) | — |
+| **GLO / HOME** | Open shared VizardFM **Settings** (`USB ROLE`, `POLL`, `RESCAN`, `WIFI`, `DAC OUT`, `FX MODE`) / Return Home | — |
+
+USB role defaults to **`AUTO (HOST)`**: FM-1 automatically enters USB Host mode
+on standalone power, and automatically falls back to USB Device mode whenever
+plugged into a PC so you can reflash firmware over USB at any time.
 
 **To run the test on hardware, follow [docs/TESTING.md](docs/TESTING.md)**
 (checklist, how to read the results, troubleshooting, and a results log template).
