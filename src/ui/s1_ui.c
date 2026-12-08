@@ -535,12 +535,15 @@ static void render_top_status_bar(const s1_ui_t *ui, uint16_t *fb, const s1_sche
         }
     }
 
-    /* Divider + 2 page indicator squares (Mixer vs USB Tech) */
+    /* Divider + active channel count badge (0/4 .. 4/4) */
     s1_fill(fb, 198, 4, 2, 14, s1_rgb(52, 70, 76));
-    uint16_t dot_on  = s1_rgb(225, 245, 240);
-    uint16_t dot_off = s1_rgb(46, 62, 66);
-    s1_fill(fb, 206, 7, 8, 8, (ui->screen == S1_SCR_MIXER)    ? dot_on : dot_off);
-    s1_fill(fb, 222, 7, 8, 8, (ui->screen == S1_SCR_USB_TECH) ? dot_on : dot_off);
+    {
+        char ccnt[8];
+        uint8_t n = (sched->n > S1_MAX_CH) ? (uint8_t)S1_MAX_CH : sched->n;
+        snprintf(ccnt, sizeof(ccnt), "%u/%u", (unsigned)n, (unsigned)S1_MAX_CH);
+        s1_fill(fb, 204, 4, 31, 13, (n > 0u) ? s1_rgb(18, 52, 46) : s1_rgb(20, 28, 32));
+        s1_text(fb, 211, 7, ccnt, (n > 0u) ? col_green : col_off, 1);
+    }
 }
 
 static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t *mix,
