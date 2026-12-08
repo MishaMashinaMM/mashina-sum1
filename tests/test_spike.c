@@ -9,6 +9,7 @@
 #include "mix/s1_stream.h"
 #include "mix/s1_mixer.h"
 #include "ui/s1_text.h"
+#include "ui/s1_ui.h"
 #include "debug/s1_wifi_cfg.h"
 #include "debug/s1_diag.h"
 #include "debug/s1_rpc.h"
@@ -531,6 +532,139 @@ static void test_mixer_multirate_and_fx(void) {
     assert(strcmp(s1_fx_name(S1_FX_ECHO), "ECHO") == 0);
 }
 
+static void test_ui_controls_leds_and_screens(void) {
+    static s1_mixer_t mix;
+    static s1_sched_t sched;
+    static s1_ui_t ui;
+    static uint16_t fb[S1_FB_W * S1_FB_H];
+
+    s1_mixer_init(&mix);
+    s1_sched_init(&sched, S1_POLL_BULK_EMU);
+    s1_ui_init(&ui);
+
+    /* Attach CH1 (idx 0) and CH2 (idx 1), leave CH3 & CH4 unplugged */
+    s1_ch_cfg_t c0 = mk_cfg(2u, 16000u, 1u, 2u);
+    s1_ch_cfg_t c1 = mk_cfg(3u, 44100u, 2u, 2u);
+    s1_sched_add(&sched, &c0);
+    s1_sched_add(&sched, &c1);
+    s1_mixer_set_channel_source(&mix, 0u, true, 16000u);
+    s1_mixer_set_channel_source(&mix, 1u, true, 44100u);
+
+    s1_sys_status_t sys;
+    memset(&sys, 0, sizeof(sys));
+    sys.usb_role    = S1_USB_ROLE_AUTO;
+    sys.usb_in_host = 1u;
+    sys.hub_found   = 1u;
+    sys.hub_ports   = 4u;
+    sys.wifi_mode   = S1_WIFI_STA;
+    sys.wifi_link   = S1_WST_CONNECTED;
+    sys.wifi_ip_str = "192.168.86.149";
+    sys.battery_pct = 82u;
+    sys.version     = "0.3.0-mix";
+
+    s1_input_t in;
+    s1_ui_actions_t act;
+    s1_leds_t leds;
+
+    /* 1. Idle LEDs: plugged black keys CH1/CH2 = dim (1), unplugged CH3/CH4 = off (0) */
+    s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(leds.key[s1_ch_black_keys[0]] == 1u);
+    assert(leds.key[s1_ch_black_keys[1]] == 1u);
+    assert(leds.key[s1_ch_black_keys[2]] == 0u);
+    assert(leds.key[s1_ch_black_keys[3]] == 0u);
+    assert(leds.play_green == 2u && leds.btn[S1_BTN_PLAY] == 0u);
+
+    /* 2. Default Master scope: K2 changes CH2 level; white key W1 applies LPF to MASTER only */
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_K2] = +2;
+    in.keys = (1u << s1_fx_white_keys[S1_FX_LPF]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 100u, &act);
+    assert(mix.ch[1].level == 216u);
+    assert(mix.master_fx_momentary == S1_FX_BIT(S1_FX_LPF));
+    assert(mix.ch[0].fx_momentary == 0u && mix.ch[1].fx_momentary == 0u);
+
+    /* 3. Hold Black Key 2 (CH2) + turn K2 (Pan) + press W9 (ECHO) -> affects CH2 ONLY! */
+    memset(&in, 0, sizeof(in));
+    in.keys = (1u << s1_ch_black_keys[1]) | (1u << s1_fx_white_keys[S1_FX_ECHO]);
+    in.enc[S1_ENC_K2] = -3;
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 200u, &act);
+    assert(ui.held_ch == 1);
+    assert(mix.ch[1].pan == -12 && mix.ch[0].pan == 0);
+    assert(mix.ch[1].fx_momentary == S1_FX_BIT(S1_FX_ECHO));
+    assert(mix.master_fx_momentary == 0u);
+
+    /* Black Key 2 LED must be full bright (2) while held; CH1 dim (1), CH3 off (0) */
+    s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(leds.key[s1_ch_black_keys[1]] == 2u);
+    assert(leds.key[s1_ch_black_keys[0]] == 1u);
+    assert(leds.key[s1_ch_black_keys[2]] == 0u);
+    assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 2u);
+
+    /* 4. Release Black Key 2 while still holding W9 -> CH2 FX clears cleanly, moves to Master */
+    memset(&in, 0, sizeof(in));
+    in.keys = (1u << s1_fx_white_keys[S1_FX_ECHO]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 250u, &act);
+    assert(ui.held_ch == -1);
+    assert(mix.ch[1].fx_momentary == 0u);
+    assert(mix.master_fx_momentary == S1_FX_BIT(S1_FX_ECHO));
+
+    /* 5. Latch mode toggle (FX button) + latch CRUSH on CH1 */
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_FX);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 300u, &act);
+    assert(ui.fx_latch == 1u);
+
+    memset(&in, 0, sizeof(in));
+    in.keys = (1u << s1_ch_black_keys[0]) | (1u << s1_fx_white_keys[S1_FX_CRUSH]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 350u, &act);
+    assert(mix.ch[0].fx_latched == S1_FX_BIT(S1_FX_CRUSH));
+    assert(mix.master_fx_latched == 0u);
+
+    /* Release all keys -> latched FX stays on CH1 */
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 400u, &act);
+    assert(mix.ch[0].fx_latched == S1_FX_BIT(S1_FX_CRUSH));
+
+    /* 6. Enter GLO screen, cycle USB role & Wi-Fi mode, return HOME */
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_GLO);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 500u, &act);
+    assert(ui.screen == S1_SCR_GLO && ui.glo_sel == S1_GLO_USB_ROLE);
+
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_SEL);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 550u, &act);
+    assert(act.set_usb_role == 1u && act.new_usb_role == S1_USB_ROLE_HOST);
+
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_PRESETS] = +3; /* move to WIFI row */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 600u, &act);
+    assert(ui.glo_sel == S1_GLO_WIFI);
+
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_SEL);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 650u, &act);
+    assert(act.set_wifi_mode == 1u && act.new_wifi_mode == S1_WIFI_OFF);
+
+    /* Render all 3 screens to verify zero crashes & non-blank output */
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 700u); /* GLO */
+    assert(fb[2 * S1_FB_W + 2] != 0u);
+
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_HOME);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 750u, &act);
+    assert(ui.screen == S1_SCR_MIXER);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 750u); /* MIXER */
+    assert(fb[10 * S1_FB_W + 10] != 0u);
+
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_OCT_P);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 800u, &act);
+    assert(ui.screen == S1_SCR_USB_TECH);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 800u); /* USB TECH */
+    assert(fb[10 * S1_FB_W + 10] != 0u);
+}
+
 int main(void) {
     test_fm1_descriptor();
     test_scheduler_round_robin();
@@ -541,6 +675,7 @@ int main(void) {
     test_wifi_cfg_and_mdns();
     test_diag_rpc_and_ota();
     test_mixer_multirate_and_fx();
-    printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX)\n");
+    test_ui_controls_leds_and_screens();
+    printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX, UI/GLO/LEDs)\n");
     return 0;
 }

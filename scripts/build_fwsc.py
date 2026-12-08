@@ -32,6 +32,7 @@ C_SRCS = [
     "src/mix/s1_stream.c",
     "src/mix/s1_mixer.c",
     "src/ui/s1_text.c",
+    "src/ui/s1_ui.c",
     "src/debug/s1_diag.c",
     "src/debug/s1_rpc.c",
     "src/platform/fm1/sum1_fm1.c",

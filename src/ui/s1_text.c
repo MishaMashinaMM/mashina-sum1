@@ -32,6 +32,25 @@ void s1_fill(uint16_t *fb, int x, int y, int w, int h, uint16_t c) {
     }
 }
 
+void s1_rect(uint16_t *fb, int x, int y, int w, int h, uint16_t c) {
+    if (w <= 0 || h <= 0) return;
+    s1_fill(fb, x, y, w, 1, c);
+    s1_fill(fb, x, y + h - 1, w, 1, c);
+    s1_fill(fb, x, y, 1, h, c);
+    s1_fill(fb, x + w - 1, y, 1, h, c);
+}
+
+void s1_icon_2x(uint16_t *fb, int ox, int oy, const uint8_t *rows, int w, int h, uint16_t col) {
+    for (int r = 0; r < h; r++) {
+        uint8_t bits = rows[r];
+        for (int c = 0; c < w; c++) {
+            if (bits & (1u << (w - 1 - c))) {
+                s1_fill(fb, ox + c * 2, oy + r * 2, 2, 2, col);
+            }
+        }
+    }
+}
+
 void s1_text(uint16_t *fb, int x, int y, const char *s, uint16_t c, int scale) {
     if (!s) return;
     if (scale < 1) scale = 1;
@@ -56,4 +75,28 @@ void s1_bar(uint16_t *fb, int x, int y, int w, int h, uint16_t value, uint16_t o
     if (fill > w) fill = w;
     s1_fill(fb, x, y, fill, h, on);
     s1_fill(fb, x + fill, y, w - fill, h, off);
+}
+
+void s1_meter(uint16_t *fb, int x, int y, int w, int h, uint16_t value, uint16_t bg) {
+    if (w <= 0 || h <= 0) return;
+    /* Quasi-log lift so quiet audio is clearly visible while peaks still hit red cleanly */
+    uint32_t v = value;
+    uint32_t lifted = (v < 8192u) ? (v * 2u) : (16384u + ((v - 8192u) * 2u) / 3u);
+    if (lifted > 32767u) lifted = 32767u;
+    int fill = (int)((lifted * (uint32_t)w) / 32767u);
+    if (v > 96u && fill < 2) fill = 2;
+    if (fill > w) fill = w;
+
+    int amber_x = (w * 70) / 100;
+    int red_x   = (w * 90) / 100;
+    uint16_t c_grn = s1_rgb(56, 232, 136);
+    uint16_t c_amb = s1_rgb(255, 184, 68);
+    uint16_t c_red = s1_rgb(255, 76, 76);
+
+    s1_fill(fb, x, y, w, h, bg);
+    for (int dx = 0; dx < fill; dx += 4) {
+        int sw = (dx + 3 <= fill) ? 3 : (fill - dx);
+        uint16_t c = (dx >= red_x) ? c_red : (dx >= amber_x ? c_amb : c_grn);
+        s1_fill(fb, x + dx, y, sw, h, c);
+    }
 }

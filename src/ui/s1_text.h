@@ -13,8 +13,12 @@ static inline uint16_t s1_rgb(uint8_t r, uint8_t g, uint8_t b) {
 }
 
 void s1_fill(uint16_t *fb, int x, int y, int w, int h, uint16_t c);
+void s1_rect(uint16_t *fb, int x, int y, int w, int h, uint16_t c);
 void s1_text(uint16_t *fb, int x, int y, const char *s, uint16_t c, int scale);
+void s1_icon_2x(uint16_t *fb, int ox, int oy, const uint8_t *rows, int w, int h, uint16_t col);
 /* Horizontal level bar: value 0..32767 into a w-pixel bar */
 void s1_bar(uint16_t *fb, int x, int y, int w, int h, uint16_t value, uint16_t on, uint16_t off);
+/* Segmented studio audio meter (green -> amber -> red) for value 0..32767 */
+void s1_meter(uint16_t *fb, int x, int y, int w, int h, uint16_t value, uint16_t bg);
 
 #endif /* S1_TEXT_H */
