@@ -590,13 +590,13 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_leds_t leds;
 
     /* 1. Idle LEDs: plugged black keys CH1/CH2 = dim (1), unplugged CH3/CH4 = off (0),
-     *    all FX start at 0% (focused LPF dim=1, others off=0) */
+     *    all FX start at 0% -> ALL white keys off (0) until an FX is enabled! */
     s1_ui_compute_leds(&ui, &mix, &leds);
     assert(leds.key[s1_ch_black_keys[0]] == 1u);
     assert(leds.key[s1_ch_black_keys[1]] == 1u);
     assert(leds.key[s1_ch_black_keys[2]] == 0u);
     assert(leds.key[s1_ch_black_keys[3]] == 0u);
-    assert(leds.key[s1_fx_white_keys[S1_FX_LPF]] == 1u);
+    assert(leds.key[s1_fx_white_keys[S1_FX_LPF]] == 0u);
     assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 0u);
 
     /* 2. Master FX workflow: press W9 (ECHO) -> stays at 0% until K1 is turned, then persists & lights up! */
@@ -664,9 +664,9 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1360u, &act);
     assert(mix.ch[0].afb.p[0] == 80u && mix.ch[1].afb.p[0] == 0u);
 
-    /* 5. BPM control via PRESETS encoder + SEQ start/stop + ARP tap tempo */
+    /* 5. BPM control via PRESETS encoder (+1 single step, accelerated on fast turns) + SEQ start/stop */
     memset(&in, 0, sizeof(in));
-    in.enc[S1_ENC_PRESETS] = +8;
+    in.enc[S1_ENC_PRESETS] = +4; /* fast turn -> +8 BPM */
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1400u, &act);
     assert(mix.bpm == 128u);
     memset(&in, 0, sizeof(in));

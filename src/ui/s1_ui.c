@@ -365,12 +365,14 @@ void s1_ui_process_input(s1_ui_t *ui,
     }
 
     /* ---- Encoders ----
-     *   PRESETS   = Master BPM (40..240)
+     *   PRESETS   = Master BPM (40..240, accelerated on fast turns)
      *   SELECT    = Active scope Level (CH N level or Master Trim)
      *   ALGORITHM = Active scope Pan / Master Balance
      *   K1..K4    = 4 parameters of focused FX (or Anti-FB when EDIT active) */
     if (in->enc[S1_ENC_PRESETS] != 0) {
-        int nb = clamp_i((int)mix->bpm + (int)in->enc[S1_ENC_PRESETS], (int)S1_BPM_MIN, (int)S1_BPM_MAX);
+        int d = (int)in->enc[S1_ENC_PRESETS];
+        int step = (d >= 2 || d <= -2) ? (d * 2) : d;
+        int nb = clamp_i((int)mix->bpm + step, (int)S1_BPM_MIN, (int)S1_BPM_MAX);
         mix->bpm = (uint16_t)nb;
         char msg[40];
         snprintf(msg, sizeof(msg), "BPM: %d", nb);
@@ -505,37 +507,30 @@ void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, s1_leds_t *led
         }
     }
 
-    /* First 9 White Keys = Enabled stackable FX on active scope (selected/held CH or Master):
+    /* First 9 White Keys = Strictly enabled stackable FX on active scope (selected/held CH or Master):
      * - enabled (p[0] > 0): 2 (full bright)
-     * - focused for K1..K4 editing at 0%: 1 (faint dim cue)
-     * - disabled & unfocused: 0 (off) */
+     * - disabled (p[0] == 0): 0 (off) */
     uint16_t active_fx = s1_mixer_bus_fx_mask(mix, scope);
     for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
         uint8_t k = s1_fx_white_keys[fx];
-        if (active_fx & S1_FX_BIT(fx)) {
-            leds->key[k] = 2u;
-        } else if (!ui->afb_edit && ui->focused_fx == fx) {
-            leds->key[k] = 1u;
-        } else {
-            leds->key[k] = 0u;
-        }
+        leds->key[k] = (active_fx & S1_FX_BIT(fx)) ? 2u : 0u;
     }
 }
 
-/* Draw the subtle 9-FX status row (3-letter tags aligned across all channels & Master) */
+/* Draw the subtle 9-FX status row (3-letter tags aligned across all channels & Master).
+ * Only enabled FX (p[0] > 0) highlight brightly; disabled FX stay faded (with a
+ * thin subtle underline on the active bus's focused K1-K4 FX slot). */
 static void render_fx_tag_row(uint16_t *fb, int y, uint16_t fx_mask, bool bus_active,
                               bool is_focused_bus, uint8_t focused_fx, bool afb_edit) {
     uint16_t c_on   = s1_rgb(255, 192, 76);
-    uint16_t c_foc  = s1_rgb(136, 196, 206);
     uint16_t c_off  = bus_active ? s1_rgb(44, 58, 66) : s1_rgb(24, 30, 34);
-    uint16_t c_line = s1_rgb(40, 220, 175);
+    uint16_t c_line = s1_rgb(56, 118, 120);
 
     for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
         int tx = 14 + (int)fx * 24;
         bool on  = (fx_mask & S1_FX_BIT(fx)) != 0u;
         bool foc = is_focused_bus && !afb_edit && (focused_fx == fx);
-        uint16_t col = on ? c_on : (foc ? c_foc : c_off);
-        s1_text(fb, tx, y, s1_fx_tag(fx), col, 1);
+        s1_text(fb, tx, y, s1_fx_tag(fx), on ? c_on : c_off, 1);
         if (foc) {
             s1_fill(fb, tx, y + 8, 17, 1, on ? c_on : c_line);
         }

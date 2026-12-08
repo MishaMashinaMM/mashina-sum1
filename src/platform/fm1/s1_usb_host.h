@@ -195,6 +195,11 @@ static int s1h_ctl(uint8_t addr, uint8_t rt, uint8_t rq, uint16_t val, uint16_t 
 }
 
 static void s1h_midi_queue_rt(uint8_t rt_byte) {
+    if (rt_byte == 0xFAu) {
+        /* Align beat 1 downbeat: fire first 0xF8 clock tick immediately after Start */
+        s1h.clk_acc = 49999u;
+        g_s1_mixer.beat_phase = 0u;
+    }
     uint8_t nxt = (uint8_t)((s1h.rt_w + 1u) & 7u);
     if (nxt != s1h.rt_r) {
         s1h.rt_q[s1h.rt_w] = rt_byte;
@@ -406,8 +411,9 @@ static void s1h_midi_tx_next_target(uint8_t start_idx, uint8_t rt_byte) {
 
 /* Poll/advance safe USB-MIDI clock TX ONLY in idle bus gaps between audio sweeps */
 static bool s1h_midi_isr_service(void) {
-    /* 1. Generate 24 PPQN MIDI Clock (0xF8) from master BPM at 10 kHz tick rate */
-    if (s1h.midi_clk_on && g_s1_mixer.bpm_running && s1h.midi_out_n > 0u) {
+    /* 1. Generate continuous 24 PPQN MIDI Clock (0xF8) whenever MIDI CLK is ON,
+     *    so connected synths/loopers track BPM live even while transport is stopped. */
+    if (s1h.midi_clk_on && s1h.midi_out_n > 0u) {
         uint16_t bpm = g_s1_mixer.bpm;
         if (bpm < S1_BPM_MIN) bpm = S1_BPM_MIN;
         if (bpm > S1_BPM_MAX) bpm = S1_BPM_MAX;
