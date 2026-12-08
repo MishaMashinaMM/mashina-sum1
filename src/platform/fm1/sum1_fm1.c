@@ -1,21 +1,14 @@
 /* SPDX-License-Identifier: MPL-2.0
- * SUM-1 bare-metal M-VAVE FM-1 target: multi-input USB Host spike + Wi-Fi debugger/OTA.
+ * SUM-1 bare-metal M-VAVE FM-1 target: 4-channel standalone USB Audio Mixer
+ * with CS4344 3.5 mm DAC output, per-channel/master FX, VizardFM-shared
+ * connectivity icons & GLO settings screen, and bare-metal Wi-Fi debug/OTA.
  *
- * Phase 0 goal: prove the FM-1 can enumerate several UAC1 audio devices behind
- * a self-powered USB hub and pull gapless ISO audio from all of them at once.
- * The TFT shows per-channel packets/s, delivered-audio %, errors, and L/R peak
- * meters for each poll strategy (ISO vs bulk-emulated IN).
- *
- * Wireless debugger: joins the user's saved VizardFM 2.4 GHz Wi-Fi network
- * (read-only from flash 0x097000, or compile-time S1_WIFI_SSID/PASS, or SoftAP
- * fallback "SUM1-DBG" / 192.168.4.1) and exposes UDP port 5891 + mDNS sum1.local
- * for remote control, timed quiet-window captures, USB/SIE diagnostics, and
- * RAM-staged Wi-Fi OTA reflashing.
- *
- * Safety: boots in USB Device mode first (M-UPGRADE OTA over USB-MIDI stays
- * available). If a PC configures the FM-1 within 1.5 s it stays in Device/flash
- * mode; otherwise it switches to Host. HOME toggles Host <-> Device at any time,
- * and the 2-failed-boot guard drops to UBOOT rescue, as in VizardFM.
+ * USB Dual-Role (AUTO default):
+ *   - Boots with a brief 1.5 s PC Device check (M-UPGRADE over USB-MIDI works immediately).
+ *   - Automatically enters USB Host mode and enumerates up to 4 UAC1 audio devices
+ *     behind a self-powered USB hub using SOF-paced BULK-EMU polling.
+ *   - While idle in Host mode, periodically probes for a PC host (VizardFM DRP) so
+ *     plugging into a PC automatically falls back to USB Device mode for reflashing.
  */
 #include <stdint.h>
 #include <stdbool.h>
@@ -25,6 +18,7 @@
 
 /* ---- felucca-bsp compile-time configuration ---- */
 #define HALF_FRAMES              256u
+#define S1_AUDIO_HALF_WORDS      (HALF_FRAMES * 2u)
 #define FELUCCA_USB_MANUFACTURER "SUM-1"
 #define FELUCCA_USB_PRODUCT      "SUM-1 FM-1"
 #ifndef FELUCCA_ID
@@ -60,6 +54,7 @@ static uint32_t g_flash_jedec;
 #include "fm1_guard.h"
 #include "fm1_timer.h"
 #include "fm1_input.h"
+#include "fm1_adc.h"
 #include "fm1_lcd.h"
 #include "fm1_audio.h"
 #include "fm1_flash.h"
@@ -78,17 +73,22 @@ static uint32_t g_flash_jedec;
 #include "wifi/wifi_ap_dhcp.c"
 #include "wifi/wifi_ip.c"
 
+#include "../../mix/s1_mixer.h"
+#include "../../ui/s1_text.h"
+#include "../../ui/s1_ui.h"
 #include "../../debug/s1_diag.h"
 #include "../../debug/s1_rpc.h"
 
+s1_mixer_t       g_s1_mixer;
+static s1_ui_t   g_s1_ui;
 static s1_diag_t g_s1_diag;
 static s1_rpc_t  g_s1_rpc;
 static uint8_t   g_ota_ram_buf[S1_OTA_MAX_SLOTS * S1_OTA_SECTOR_SIZE] __attribute__((aligned(4)));
+static int32_t   g_alnk_buf[2u * S1_AUDIO_HALF_WORDS] __attribute__((aligned(16)));
 
 #include "s1_usb_host.h"
-#include "../../ui/s1_text.h"
 
-#define S1_VERSION "0.2.0-dbg"
+#define S1_VERSION "0.3.0-mix"
 
 extern uint32_t _data_start[], _data_end[], _data_load[], _bss_start[], _bss_end[];
 extern uint32_t _rt_start[], _rt_end[], _rt_load[];
@@ -108,12 +108,14 @@ static s1_deferred_act_t g_defer_act;
 static uint32_t          g_defer_at_ms;
 static uint32_t          g_quiet_arm_ms;
 
-#include "s1_wifi_fm1.h"
+/* Battery EMA + Master pot ADC cache (same scale as VizardFM) */
+static int32_t  g_batt_ema_x16;
+static uint8_t  g_batt_pct = 85u;
+static uint32_t g_last_batt_ms;
+static int32_t  g_cached_pot = 800; /* ~200/255 (~0 dB) until first ADC read */
+static uint8_t  g_pot_valid;
 
-/* FM-1 physical button IDs (felucca-bsp PANEL_DEFAULT): 3 = SEL, 7 = GLO, 8 = HOME */
-#define S1_BTN_SEL  (1u << 3)
-#define S1_BTN_GLO  (1u << 7)
-#define S1_BTN_HOME (1u << 8)
+#include "s1_wifi_fm1.h"
 
 /* ---------------- RAM-resident Wi-Fi OTA commit (zero XIP fetches) ---------------- */
 static RAMFN void s1_ota_commit_ram(const uint8_t *buf, const uint32_t *offs, uint32_t num_slots) {
@@ -135,8 +137,20 @@ static RAMFN void s1_ota_commit_ram(const uint8_t *buf, const uint32_t *offs, ui
 }
 
 /* ---------------- ISRs ---------------- */
-void fm1_alnk0_irq(void) { /* audio DMA unused in the spike */ }
+/* ALNK0 CS4344 I2S DAC ISR (prio 3, 44.1 kHz / 256 frames = ~5.8 ms) */
+void fm1_alnk0_irq(void) {
+    uint8_t p = fm1_audio_pending();
+    fm1_audio_ack_aux(p);
+    if (p & FM1_AUDIO_HALF) {
+        uint32_t half = fm1_audio_free_half();
+        int32_t *dst = g_alnk_buf + half * S1_AUDIO_HALF_WORDS;
+        s1_mixer_render(&g_s1_mixer, dst, HALF_FRAMES);
+        fm1_audio_ack_half();
+    }
+}
+extern void isr_alnk0(void);
 
+/* TIMER5 10 kHz ISR (prio 4, preempts ALNK0; lock-free SPSC producer for USB audio) */
 void fm1_timer5_irq(void) {
     static uint32_t sub, last, acc;
     static uint8_t  init;
@@ -166,6 +180,79 @@ void fm1_timer5_irq(void) {
     }
 }
 extern void isr_timer5(void);
+
+/* ---------------- ADC (Battery % & Master Volume Pot) ---------------- */
+static void s1_update_adc(uint32_t now_ms) {
+    int32_t m = fm1_adc_read(FM1_ADC_MASTER);
+    if (m >= 0) {
+        g_cached_pot = m;
+        g_pot_valid  = 1u;
+    }
+
+    if ((now_ms - g_last_batt_ms) < 100u && g_batt_ema_x16 != 0) return;
+    g_last_batt_ms = now_ms;
+    int32_t b = fm1_adc_read(FM1_ADC_BATT);
+    if (b <= 0) return;
+    int32_t b16 = b * 16;
+    if (g_batt_ema_x16 == 0) {
+        g_batt_ema_x16 = b16;
+    } else {
+        g_batt_ema_x16 += (b16 - g_batt_ema_x16) / 16;
+    }
+    /* Verified M-VAVE FM-1 battery divider ADC scale (stock / VizardFM):
+     * 500 (~3.35 V empty) .. 620 (~4.20 V full), +-2% hysteresis */
+    int32_t raw = (g_batt_ema_x16 + 8) / 16;
+    int32_t pct;
+    if (raw <= 500)      pct = 0;
+    else if (raw >= 620) pct = 100;
+    else                 pct = ((raw - 500) * 100) / 120;
+
+    int32_t diff = pct - (int32_t)g_batt_pct;
+    if (g_batt_ema_x16 == b16 || pct == 0 || pct == 100 || diff >= 2 || diff <= -2) {
+        g_batt_pct = (uint8_t)pct;
+    }
+}
+
+/* ---------------- Matrix LEDs (FM1_KEYMAP) ---------------- */
+static void s1_set_led_id(uint32_t id, uint8_t level) {
+    for (uint32_t p = 0; p < FM1_NCOL; p++) {
+        for (uint32_t r = 1; r < 5u; r++) {
+            if (FM1_KEYMAP[r][p] == (int8_t)id) {
+                uint8_t bit = (uint8_t)(1u << r);
+                if (level >= 2u) {
+                    fm1_led[p]     |= bit;
+                    fm1_led_dim[p] &= (uint8_t)~bit;
+                } else if (level == 1u) {
+                    fm1_led[p]     &= (uint8_t)~bit;
+                    fm1_led_dim[p] |= bit;
+                } else {
+                    fm1_led[p]     &= (uint8_t)~bit;
+                    fm1_led_dim[p] &= (uint8_t)~bit;
+                }
+            }
+        }
+    }
+}
+
+static void s1_apply_leds(const s1_leds_t *leds) {
+    for (uint32_t b = 0; b < S1_BTN_COUNT; b++) {
+        s1_set_led_id(b, leds->btn[b]);
+    }
+    /* PLAY green LED sits at col 8, row PA5 (bit 1) */
+    if (leds->play_green >= 2u) {
+        fm1_led[8]     |= (1u << 1);
+        fm1_led_dim[8] &= (uint8_t)~(1u << 1);
+    } else if (leds->play_green == 1u) {
+        fm1_led[8]     &= (uint8_t)~(1u << 1);
+        fm1_led_dim[8] |= (1u << 1);
+    } else {
+        fm1_led[8]     &= (uint8_t)~(1u << 1);
+        fm1_led_dim[8] &= (uint8_t)~(1u << 1);
+    }
+    for (uint32_t k = 0; k < S1_KEY_COUNT; k++) {
+        s1_set_led_id(14u + k, leds->key[k]);
+    }
+}
 
 /* ---------------- M-UPGRADE OTA hooks (keeps the FM-1 reflashable over USB) ---------------- */
 static uint32_t ota_now_ms(void) { return fm1_ms; }
@@ -218,7 +305,7 @@ static void rpc_rescan(void *ctx) {
 }
 static void rpc_set_host(void *ctx, uint8_t on) {
     (void)ctx;
-    s1h_switch(on);
+    s1h_set_role(on ? S1_USB_ROLE_AUTO : S1_USB_ROLE_DEVICE);
     s1_diag_log(&g_s1_diag, fm1_ms, "RPC HOST=%u", (unsigned)on);
 }
 static void rpc_reset_stats(void *ctx) {
@@ -230,7 +317,6 @@ static void rpc_start_cap(void *ctx, s1_poll_mode_t mode, uint16_t dur_s, uint8_
     if (s1h_sched.mode != mode) s1h_set_mode(mode);
     s1_cap_start(&g_s1_diag, &s1h_sched, mode, dur_s, quiet, fm1_ms);
     if (quiet) {
-        /* Delay entering RF quiet mode by 60 ms so the UDP OK reply leaves the MAC first */
         g_quiet_arm_ms = fm1_ms + 60u;
         if (!g_quiet_arm_ms) g_quiet_arm_ms = 1u;
     } else {
@@ -271,9 +357,10 @@ static void rpc_defer_act(void *ctx, s1_deferred_act_t act) {
 }
 
 /* ---------------- Display ---------------- */
-static void s1_flush(void) {
+static void s1_flush_bands(bool poll_wifi) {
     for (uint16_t row = 0; row < S1_FB_H; row = (uint16_t)(row + 60u)) {
         fm1_lcd_blit(0, row, S1_FB_W, 60u, g_fb + (size_t)row * S1_FB_W, (uint32_t)S1_FB_W * 60u);
+        if (poll_wifi) s1_wifi_poll();
     }
 }
 
@@ -286,12 +373,12 @@ static void s1_fault(const fm1_crash_t *c) {
     s1_fill(g_fb, 0, 0, S1_FB_W, S1_FB_H, s1_rgb(128, 0, 0));
     s1_text(g_fb, 12, 10, "SUM-1 FAULT", 0xFFFFu, 2);
     if (c) {
-        snprintf(line, sizeof(line), "VEC %u", (unsigned)c->vec);       s1_text(g_fb, 12, 50, line, 0xFFFFu, 1);
-        snprintf(line, sizeof(line), "PC  %08x", (unsigned)c->pc);      s1_text(g_fb, 12, 62, line, 0xFFFFu, 1);
+        snprintf(line, sizeof(line), "VEC %u", (unsigned)c->vec);         s1_text(g_fb, 12, 50, line, 0xFFFFu, 1);
+        snprintf(line, sizeof(line), "PC  %08x", (unsigned)c->pc);        s1_text(g_fb, 12, 62, line, 0xFFFFu, 1);
         snprintf(line, sizeof(line), "UP  %u MS", (unsigned)c->uptime_ms); s1_text(g_fb, 12, 74, line, 0xFFFFu, 1);
     }
     s1_text(g_fb, 12, 210, "REBOOTING...", 0xFFFFu, 1);
-    s1_flush();
+    s1_flush_bands(false);
     for (uint32_t i = 0; i < 30u; i++) {
         fm1_wdt_feed();
         fm1_delay_ms(100);
@@ -300,78 +387,29 @@ static void s1_fault(const fm1_crash_t *c) {
 }
 static void fm1_fault(const fm1_crash_t *c) { s1_fault(c); }
 
-static void fmt_rate(char *out, size_t cap, uint32_t hz) {
-    snprintf(out, cap, "%u.%uK", (unsigned)(hz / 1000u), (unsigned)((hz % 1000u) / 100u));
-}
+static void s1_fill_sys_status(s1_sys_status_t *sys) {
+    memset(sys, 0, sizeof(*sys));
+    sys->usb_role     = s1h.role;
+    sys->usb_in_host  = s1h.on;
+    sys->usb_dev_conn = (uint8_t)(!s1h.on && usb.config != 0u);
+    sys->usb_vbus     = (uint8_t)(usb.config != 0u);
+    sys->hub_found    = s1h.hub_found;
+    sys->hub_ports    = s1h.hub_ports;
+    sys->probed       = s1h.probed;
+    sys->usb_run      = s1h.run;
+    sys->usb_err      = s1h.last_err;
 
-static void s1_draw_device_screen(void) {
-    uint16_t bg = s1_rgb(10, 14, 20), fg = 0xFFFFu, acc = s1_rgb(255, 184, 77);
-    uint16_t dim = s1_rgb(120, 140, 150), grn = s1_rgb(40, 220, 175);
-    char line[48];
-    s1_fill(g_fb, 0, 0, S1_FB_W, S1_FB_H, bg);
-    s1_text(g_fb, 12, 14, "SUM-1", acc, 4);
-    s1_text(g_fb, 12, 54, "FM-1 USB MIXER  " S1_VERSION, dim, 1);
-    s1_text(g_fb, 12, 80, "USB DEVICE / FLASH MODE", fg, 1);
-    s1_text(g_fb, 12, 96, usb.config ? "PC CONNECTED" : "WAITING FOR PC...", usb.config ? grn : dim, 1);
-    snprintf(line, sizeof(line), "WIFI: %s", s1_wifi_status_str());
-    s1_text(g_fb, 12, 118, line, (g_s1w.sta_up || g_s1w.ap_up) ? grn : acc, 1);
-    s1_text(g_fb, 12, 144, "REFLASH VIA USB OR WIFI OTA\n(SCRIPTS/S1_DEBUG.PY)", dim, 1);
-    s1_text(g_fb, 12, 214, "HOME: START USB HOST MODE", acc, 1);
-}
+    sys->wifi_mode    = s1_wifi_get_mode();
+    sys->wifi_link    = s1_wifi_get_link();
+    sys->wifi_clients = s1_wifi_client_count();
+    sys->wifi_rssi    = g_s1w.rssi;
+    sys->wifi_ip_str  = s1_wifi_status_str();
+    sys->wifi_err_str = s1_wifi_status_str();
 
-static void s1_draw_host_screen(void) {
-    uint16_t bg = s1_rgb(8, 12, 16), fg = s1_rgb(235, 248, 244), acc = s1_rgb(40, 220, 175);
-    uint16_t amber = s1_rgb(255, 184, 77), dim = s1_rgb(120, 140, 150), red = s1_rgb(240, 70, 60);
-    char line[48];
-    s1_sched_t *s = &s1h_sched;
-
-    s1_fill(g_fb, 0, 0, S1_FB_W, S1_FB_H, bg);
-    s1_text(g_fb, 6, 4, "SUM-1 HOST SPIKE", amber, 2);
-    snprintf(line, sizeof(line), "POLL: %s  HUB: %uP  CH: %u", s1_poll_mode_name(s->mode),
-             (unsigned)(s1h.hub_found ? s1h.hub_ports : 0u), (unsigned)s->n);
-    s1_text(g_fb, 6, 23, line, fg, 1);
-    if (!s1h.run) {
-        snprintf(line, sizeof(line), "STATUS: %s", s1h.tried ? s1h.last_err : (fm1_usb_line() ? "ENUMERATING..." : "WAITING HUB/DEV"));
-    } else {
-        snprintf(line, sizeof(line), "STATUS: STREAMING (%u PROBED, %u SKIP)", (unsigned)s1h.probed, (unsigned)s1h.rejected);
-    }
-    s1_text(g_fb, 6, 33, line, s1h.run ? acc : amber, 1);
-    snprintf(line, sizeof(line), "BUS %u%%  TXN/S %u  ISR %uUS",
-             (unsigned)s1_bus_load_pct(s), (unsigned)s->txns_per_s, (unsigned)g_s1_diag.isr_max_us);
-    s1_text(g_fb, 6, 43, line, dim, 1);
-    if (g_s1_diag.cap.state == S1_CAP_RUNNING) {
-        snprintf(line, sizeof(line), "CAP: %s %u/%uS%s",
-                 s1_poll_mode_name(g_s1_diag.cap.mode),
-                 (unsigned)g_s1_diag.cap.recorded_s, (unsigned)g_s1_diag.cap.duration_s,
-                 g_s1_diag.cap.quiet ? " QUIET" : "");
-        s1_text(g_fb, 6, 53, line, amber, 1);
-    } else {
-        snprintf(line, sizeof(line), "WIFI: %s", s1_wifi_status_str());
-        s1_text(g_fb, 6, 53, line, (g_s1w.sta_up || g_s1w.ap_up) ? acc : dim, 1);
-    }
-
-    for (uint8_t i = 0; i < S1_MAX_CH; i++) {
-        int y = 66 + (int)i * 36;
-        if (i >= s->n) {
-            snprintf(line, sizeof(line), "CH%u  ---", (unsigned)(i + 1u));
-            s1_text(g_fb, 6, y, line, dim, 1);
-            continue;
-        }
-        const s1_ch_cfg_t *c = &s->cfg[i];
-        const s1_ch_stats_t *st = &s->st[i];
-        char rate[12];
-        fmt_rate(rate, sizeof(rate), c->rate);
-        uint32_t dp = s1_delivery_pct(s, i);
-        snprintf(line, sizeof(line), "CH%u P%u A%u %s %uX%u  %u%%", (unsigned)(i + 1u), (unsigned)c->hub_port,
-                 (unsigned)c->addr, rate, (unsigned)c->channels, (unsigned)(c->subframe * 8u), (unsigned)dp);
-        s1_text(g_fb, 6, y, line, (dp >= 98u) ? acc : ((dp >= 50u) ? amber : red), 1);
-        snprintf(line, sizeof(line), "PKT/S %u  ERR/S %u  TO %u", (unsigned)st->pkts_per_s,
-                 (unsigned)st->errs_per_s, (unsigned)st->timeouts);
-        s1_text(g_fb, 6, y + 10, line, fg, 1);
-        s1_bar(g_fb, 6, y + 21, 228, 4, st->peak_l, acc, s1_rgb(30, 40, 46));
-        s1_bar(g_fb, 6, y + 27, 228, 4, st->peak_r, acc, s1_rgb(30, 40, 46));
-    }
-    s1_text(g_fb, 6, 214, "SEL:POLL MODE GLO:RESCAN HOME:PC", amber, 1);
+    sys->battery_pct  = g_batt_pct;
+    sys->isr_max_us   = g_s1_diag.isr_max_us;
+    sys->isr_overruns = g_s1_diag.isr_overruns;
+    sys->version      = S1_VERSION;
 }
 
 static void s1_run_deferred_action(void) {
@@ -394,7 +432,7 @@ static void s1_run_deferred_action(void) {
         s1_fill(g_fb, 0, 0, S1_FB_W, S1_FB_H, s1_rgb(8, 24, 32));
         s1_text(g_fb, 12, 80, "WIFI OTA FLASHING", s1_rgb(40, 220, 175), 2);
         s1_text(g_fb, 12, 114, "DO NOT POWER OFF...", 0xFFFFu, 1);
-        s1_flush();
+        s1_flush_bands(false);
         s1w_radio_gate_off();
         s1h_detach();
         fm1_usb_off();
@@ -423,15 +461,23 @@ static void s1_main(void) {
     fm1_lcd_backlight(1);
     g_display_ready = true;
     fm1_input_init();
+    fm1_adc_init();
     usb_start();
 
-    fm1_timer5_start(isr_timer5, 4);
-    fm1_guard_lock_top();
-    fm1_irq_enable_all();
-
+    s1_mixer_init(&g_s1_mixer);
+    s1_ui_init(&g_s1_ui);
     s1_diag_init(&g_s1_diag);
     s1_sched_init(&s1h_sched, S1_POLL_BULK_EMU);
     snprintf(s1h.last_err, sizeof(s1h.last_err), "-");
+
+    /* Start ALNK0 CS4344 44.1 kHz DAC DMA (prio 3) + TIMER5 10 kHz USB/Input ISR (prio 4)
+     * BEFORE locking the top-of-RAM vector table. */
+    (void)fm1_audio_init_checked(g_alnk_buf,
+                                 (uint32_t)(sizeof(g_alnk_buf) / sizeof(g_alnk_buf[0])),
+                                 S1_AUDIO_HALF_WORDS, FM1_AUDIO_RATE, isr_alnk0, 3);
+    fm1_timer5_start(isr_timer5, 4);
+    fm1_guard_lock_top();
+    fm1_irq_enable_all();
 
     static const s1_rpc_ops_t k_rpc_ops = {
         .now_ms      = rpc_now_ms,
@@ -449,7 +495,10 @@ static void s1_main(void) {
     s1_wifi_init(&g_s1_rpc);
     s1_diag_log(&g_s1_diag, fm1_ms, "BOOT %s FL=%06x", S1_VERSION, (unsigned)g_flash_jedec);
 
-    /* Give a PC up to 1.5 s to configure us; otherwise become the USB Host */
+    /* Default to AUTO (USB Host with automatic PC Device fallback):
+     * give an already-attached PC up to 1.5 s to configure us on power-on;
+     * otherwise enter USB Host mode immediately. */
+    s1h.role = S1_USB_ROLE_AUTO;
     uint32_t t0 = fm1_ms;
     while ((uint32_t)(fm1_ms - t0) < 1500u) {
         fm1_wdt_feed();
@@ -458,13 +507,23 @@ static void s1_main(void) {
         if (usb.config != 0u) break;
         fm1_delay_ms(5);
     }
-    if (usb.config == 0u) s1h_switch(1);
+    if (usb.config != 0u) {
+        s1h.auto_dev = 1u;
+        snprintf(s1h.last_err, sizeof(s1h.last_err), "PC DEVICE");
+        s1_diag_log(&g_s1_diag, fm1_ms, "BOOT -> PC DEVICE");
+    } else {
+        s1h_switch(1u);
+    }
 
-    uint32_t last_ui = 0u, last_btn = 0u;
+    uint32_t last_ctrl_ms  = 0u;
+    uint32_t last_draw_ms  = 0u;
+    uint32_t last_stats_ms = 0u;
+
     for (;;) {
         uint32_t now = fm1_ms;
         fm1_wdt_feed();
         s1h_task(now);
+
         if (!s1h_active()) {
             usb_retry(now);
             mi_r = mi_w;
@@ -480,6 +539,7 @@ static void s1_main(void) {
                 if (g_flash_ok) ota_session();
             }
         }
+
         if (!g_boots_ok && now > 2000u) {
             g_boots_ok = 1u;
             g_boot_guard.pending = 0;
@@ -505,26 +565,56 @@ static void s1_main(void) {
             s1_run_deferred_action();
         }
 
-        uint32_t btn = fm1_in.buttons;
-        uint32_t pressed = btn & ~last_btn;
-        last_btn = btn;
-        if (pressed & S1_BTN_HOME) s1h_switch(s1h_active() ? 0u : 1u);
-        if (s1h_active()) {
-            if (pressed & S1_BTN_SEL) {
-                s1h_set_mode((s1h_sched.mode == S1_POLL_ISO) ? S1_POLL_BULK_EMU : S1_POLL_ISO);
+        /* 30 Hz control, ADC, meter decay, and matrix LED update */
+        if ((uint32_t)(now - last_ctrl_ms) >= 33u) {
+            last_ctrl_ms = now;
+            s1_update_adc(now);
+
+            s1_input_t in;
+            in.buttons          = (uint16_t)(fm1_in.buttons & 0x3FFFu);
+            in.keys             = fm1_in.notes & 0x07FFFFFFu;
+            in.master_pot       = (uint8_t)(g_cached_pot >> 2);
+            in.master_pot_valid = g_pot_valid;
+            for (uint32_t e = 0; e < S1_ENC_COUNT; e++) {
+                int32_t d = fm1_enc_take(e);
+                if (d > 127) d = 127;
+                if (d < -127) d = -127;
+                in.enc[e] = (int8_t)d;
             }
-            if (pressed & S1_BTN_GLO) s1h_rescan();
+
+            s1_sys_status_t sys;
+            s1_fill_sys_status(&sys);
+
+            s1_ui_actions_t act;
+            s1_ui_process_input(&g_s1_ui, &in, &g_s1_mixer, &s1h_sched, &sys, now, &act);
+
+            if (act.set_usb_role)   s1h_set_role(act.new_usb_role);
+            if (act.set_poll_mode)  s1h_set_mode(act.new_poll_mode);
+            if (act.trigger_rescan) s1h_rescan();
+            if (act.set_wifi_mode)  s1_wifi_set_mode(act.new_wifi_mode);
+
+            s1_leds_t leds;
+            s1_ui_compute_leds(&g_s1_ui, &g_s1_mixer, &leds);
+            s1_apply_leds(&leds);
+
+            s1_mixer_meter_tick(&g_s1_mixer);
         }
 
-        if ((uint32_t)(now - last_ui) >= 250u) {
-            last_ui = now;
+        /* 4 Hz USB scheduler stats window rollover */
+        if ((uint32_t)(now - last_stats_ms) >= 250u) {
+            last_stats_ms = now;
             if (s1h_active()) {
                 s1_stats_tick(&s1h_sched, now);
-                s1_draw_host_screen();
-            } else {
-                s1_draw_device_screen();
             }
-            s1_flush();
+        }
+
+        /* ~15 Hz TFT screen render & banded SPI flush (interleaved with Wi-Fi poll) */
+        if ((uint32_t)(now - last_draw_ms) >= 66u) {
+            last_draw_ms = now;
+            s1_sys_status_t sys;
+            s1_fill_sys_status(&sys);
+            s1_ui_render(&g_s1_ui, g_fb, &g_s1_mixer, &s1h_sched, &sys, now);
+            s1_flush_bands(true);
         }
     }
 }
