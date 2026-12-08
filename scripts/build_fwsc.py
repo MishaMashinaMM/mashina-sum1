@@ -170,6 +170,30 @@ def wrap_ota_loader(image: bytes) -> bytes:
     return jlfs_hdr(crc16_ccitt_zero(body), 0x20, len(body), 0x41, LOADER_NAME) + body
 
 
+def detect_version() -> str:
+    """Resolve release version (without leading 'v') from env or latest git tag."""
+    for env_key in ("SUM1_VERSION", "GITHUB_REF_NAME", "GITEA_REF_NAME"):
+        val = os.environ.get(env_key, "").strip()
+        if env_key == "SUM1_VERSION" and val:
+            val = val[1:] if val.startswith("v") else val
+            if re.match(r"^[0-9A-Za-z._-]{1,12}$", val):
+                return val
+        elif re.match(r"^v[0-9][0-9A-Za-z._-]{0,11}$", val):
+            return val[1:]
+    try:
+        out = subprocess.check_output(
+            ["git", "-c", "safe.directory=*", "describe", "--tags", "--abbrev=0"],
+            cwd=str(ROOT), stderr=subprocess.DEVNULL, text=True,
+        ).strip()
+        if out.startswith("v"):
+            out = out[1:]
+        if re.match(r"^[0-9A-Za-z._-]{1,12}$", out):
+            return out
+    except Exception:
+        pass
+    return "0.4.0"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Build flashable SUM-1 .fwsc for M-VAVE FM-1")
     ap.add_argument("--toolchain", default=os.environ.get("JIELI_TOOLCHAIN", "/opt/jieli/toolchain"))
@@ -215,7 +239,8 @@ def main() -> int:
     ota_path.write_bytes(wrap_ota_loader(ldr_bin.read_bytes()))
     print(f"      ota.bin: {ota_path.stat().st_size} bytes")
 
-    print("[2/3] Compiling SUM-1 FM-1 firmware (sum1.bin)...")
+    version = detect_version()
+    print(f"[2/3] Compiling SUM-1 FM-1 firmware v{version} (sum1.bin)...")
     asm_objs = []
     for name in ("crt0.S", "fm1_vec.S", "fm1_isr.S"):
         obj = app_dir / f"{Path(name).stem}.o"
@@ -230,6 +255,7 @@ def main() -> int:
     c_flags = [
         *cc_base, "-std=c11", "-Wall", "-Wno-unused-function",
         "-DFM1_TARGET_FM1_BAREMETAL=1",
+        f'-DS1_VERSION="{version}"',
         f'-DFELUCCA_ID="{args.product}"',
         f"-I{app_dir}",
         "-Isrc/platform/fm1/freestanding",

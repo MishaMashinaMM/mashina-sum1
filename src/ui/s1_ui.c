@@ -920,7 +920,15 @@ static void render_glo_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t 
     s1_fill(fb, 2, 2, 236, 20, s1_rgb(18, 48, 44));
     s1_text(fb, 10, 8, "SUM", fg, 1);
     s1_text(fb, 28, 8, "-1", amber, 1);
-    s1_text(fb, 46, 8, "SETTINGS", acc, 1);
+    {
+        const char *ver = (sys->version && sys->version[0]) ? sys->version : "0.4.0";
+        char vtag[16];
+        snprintf(vtag, sizeof(vtag), (ver[0] == 'v' || ver[0] == 'V') ? "%.12s" : "v%.12s", ver);
+        s1_text(fb, 44, 8, vtag, acc, 1);
+        int hdr_x = 44 + (int)(strlen(vtag) + 1u) * 6;
+        if (hdr_x > 118) hdr_x = 118;
+        s1_text(fb, hdr_x, 8, "SETTINGS", cyan, 1);
+    }
 
     char bat[16];
     snprintf(bat, sizeof(bat), "BAT %u%%", (unsigned)sys->battery_pct);

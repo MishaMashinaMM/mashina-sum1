@@ -88,7 +88,9 @@ static int32_t   g_alnk_buf[2u * S1_AUDIO_HALF_WORDS] __attribute__((aligned(16)
 
 #include "s1_usb_host.h"
 
-#define S1_VERSION "0.4.0-mix"
+#ifndef S1_VERSION
+#define S1_VERSION "0.4.0"
+#endif
 
 extern uint32_t _data_start[], _data_end[], _data_load[], _bss_start[], _bss_end[];
 extern uint32_t _rt_start[], _rt_end[], _rt_load[];
