@@ -7,6 +7,7 @@
 
 #include "usb/uac_host_desc.h"
 #include "mix/s1_stream.h"
+#include "mix/s1_mixer.h"
 #include "ui/s1_text.h"
 #include "debug/s1_wifi_cfg.h"
 #include "debug/s1_diag.h"
@@ -361,6 +362,175 @@ static void test_diag_rpc_and_ota(void) {
     assert(mc.act == S1_ACT_OTA_COMMIT);
 }
 
+static void push_const_pcm16(s1_mixer_t *m, uint8_t ch, int16_t l, int16_t r,
+                             uint32_t frames, uint8_t nch) {
+    uint8_t buf[256];
+    uint32_t step = (uint32_t)nch * 2u;
+    uint32_t max_f = (uint32_t)sizeof(buf) / step;
+    while (frames > 0u) {
+        uint32_t chunk = (frames > max_f) ? max_f : frames;
+        for (uint32_t i = 0; i < chunk; i++) {
+            buf[i * step]     = (uint8_t)(l & 0xFF);
+            buf[i * step + 1] = (uint8_t)((l >> 8) & 0xFF);
+            if (nch >= 2u) {
+                buf[i * step + 2] = (uint8_t)(r & 0xFF);
+                buf[i * step + 3] = (uint8_t)((r >> 8) & 0xFF);
+            }
+        }
+        s1_mixer_push_pcm(m, ch, buf, chunk * step, nch, 2u);
+        frames -= chunk;
+    }
+}
+
+static void push_const_pcm24(s1_mixer_t *m, uint8_t ch, int16_t l, int16_t r, uint32_t frames) {
+    uint8_t buf[288];
+    uint32_t max_f = (uint32_t)sizeof(buf) / 6u;
+    while (frames > 0u) {
+        uint32_t chunk = (frames > max_f) ? max_f : frames;
+        for (uint32_t i = 0; i < chunk; i++) {
+            buf[i * 6u]     = 0u;
+            buf[i * 6u + 1] = (uint8_t)(l & 0xFF);
+            buf[i * 6u + 2] = (uint8_t)((l >> 8) & 0xFF);
+            buf[i * 6u + 3] = 0u;
+            buf[i * 6u + 4] = (uint8_t)(r & 0xFF);
+            buf[i * 6u + 5] = (uint8_t)((r >> 8) & 0xFF);
+        }
+        s1_mixer_push_pcm(m, ch, buf, chunk * 6u, 2u, 3u);
+        frames -= chunk;
+    }
+}
+
+static void test_mixer_multirate_and_fx(void) {
+    static s1_mixer_t mix;
+    static int32_t out[256 * 2];
+    s1_mixer_init(&mix);
+
+    /* Multi-rate setup: CH0 = 16 kHz mono 16-bit, CH1 = 44.1 kHz stereo 16-bit, CH2 = 48 kHz stereo 24-bit */
+    s1_mixer_set_channel_source(&mix, 0u, true, 16000u);
+    s1_mixer_set_channel_source(&mix, 1u, true, 44100u);
+    s1_mixer_set_channel_source(&mix, 2u, true, 48000u);
+
+    /* Prime and run 200 ms of steady multi-rate streaming (1000 ms-rate pushes vs 44.1 kHz DAC halves) */
+    uint32_t dac_acc = 0u;
+    uint32_t f16_acc = 0u, f44_acc = 0u, f48_acc = 0u;
+    for (uint32_t ms = 0; ms < 200u; ms++) {
+        f16_acc += 16000u;
+        uint32_t n16 = f16_acc / 1000u; f16_acc %= 1000u;
+        push_const_pcm16(&mix, 0u, 2000, 2000, n16, 1u);
+
+        f44_acc += 44100u;
+        uint32_t n44 = f44_acc / 1000u; f44_acc %= 1000u;
+        push_const_pcm16(&mix, 1u, 4000, -4000, n44, 2u);
+
+        f48_acc += 48000u;
+        uint32_t n48 = f48_acc / 1000u; f48_acc %= 1000u;
+        push_const_pcm24(&mix, 2u, 1000, 1000, n48);
+
+        dac_acc += 44100u;
+        while (dac_acc >= 256u * 1000u) {
+            dac_acc -= 256u * 1000u;
+            s1_mixer_render(&mix, out, 256u);
+        }
+    }
+    /* All three channels must be primed with zero underruns and zero overruns */
+    for (uint8_t ch = 0; ch < 3u; ch++) {
+        assert(mix.ch[ch].primed == 1u);
+        assert(mix.ch[ch].underruns == 0u);
+        assert(mix.ch[ch].overruns == 0u);
+    }
+    /* Expected sum at unity (level=200, master=200): L = 2000+4000+1000 = 7000, R = 2000-4000+1000 = -1000 (Q23 = *256) */
+    int32_t last_l = out[255 * 2] >> 8;
+    int32_t last_r = out[255 * 2 + 1] >> 8;
+    assert(last_l > 6500 && last_l < 7500);
+    assert(last_r < -800 && last_r > -1200);
+    assert(mix.ch[0].peak_l > 1800 && mix.ch[1].peak_l > 3600 && mix.master_peak_l > 6500);
+
+    /* Solo isolation: solo CH1 -> only CH1 (+4000, -4000) reaches master */
+    mix.ch[1].solo = 1u;
+    push_const_pcm16(&mix, 0u, 2000, 2000, 100u, 1u);
+    push_const_pcm16(&mix, 1u, 4000, -4000, 256u, 2u);
+    push_const_pcm24(&mix, 2u, 1000, 1000, 280u);
+    s1_mixer_render(&mix, out, 256u);
+    last_l = out[255 * 2] >> 8;
+    last_r = out[255 * 2 + 1] >> 8;
+    assert(last_l > 3700 && last_l < 4300);
+    assert(last_r < -3700 && last_r > -4300);
+    mix.ch[1].solo = 0u;
+
+    /* Per-channel FX isolation: KILL on CH1 only leaves CH0+CH2 (+3000, +3000) untouched */
+    mix.ch[1].fx_momentary = S1_FX_BIT(S1_FX_KILL);
+    push_const_pcm16(&mix, 0u, 2000, 2000, 100u, 1u);
+    push_const_pcm16(&mix, 1u, 4000, -4000, 256u, 2u);
+    push_const_pcm24(&mix, 2u, 1000, 1000, 280u);
+    s1_mixer_render(&mix, out, 256u);
+    last_l = out[255 * 2] >> 8;
+    last_r = out[255 * 2 + 1] >> 8;
+    assert(last_l > 2700 && last_l < 3300);
+    assert(last_r > 2700 && last_r < 3300);
+    mix.ch[1].fx_momentary = 0u;
+
+    /* Per-channel MONO on CH1 (+4000/-4000 -> 0/0) leaves CH0+CH2 */
+    mix.ch[1].fx_latched = S1_FX_BIT(S1_FX_MONO);
+    push_const_pcm16(&mix, 0u, 2000, 2000, 100u, 1u);
+    push_const_pcm16(&mix, 1u, 4000, -4000, 256u, 2u);
+    push_const_pcm24(&mix, 2u, 1000, 1000, 280u);
+    s1_mixer_render(&mix, out, 256u);
+    last_l = out[255 * 2] >> 8;
+    last_r = out[255 * 2 + 1] >> 8;
+    assert(last_l > 2700 && last_l < 3300 && last_r > 2700 && last_r < 3300);
+    mix.ch[1].fx_latched = 0u;
+
+    /* Master KILL silences the entire merged output */
+    mix.master_fx_momentary = S1_FX_BIT(S1_FX_KILL);
+    push_const_pcm16(&mix, 0u, 2000, 2000, 100u, 1u);
+    push_const_pcm16(&mix, 1u, 4000, -4000, 256u, 2u);
+    push_const_pcm24(&mix, 2u, 1000, 1000, 280u);
+    s1_mixer_render(&mix, out, 256u);
+    assert(out[255 * 2] == 0 && out[255 * 2 + 1] == 0);
+    mix.master_fx_momentary = 0u;
+
+    /* Dub ECHO tail persists naturally after releasing ECHO key & silencing source */
+    s1_mixer_init(&mix);
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+    mix.ch[0].fx_momentary = S1_FX_BIT(S1_FX_ECHO);
+    push_const_pcm16(&mix, 0u, 12000, 12000, 600u, 2u);
+    s1_mixer_render(&mix, out, 256u);
+    /* Release echo and feed silence for S1_ECHO_FRAMES (16384) -> delay repeat arrives! */
+    mix.ch[0].fx_momentary = 0u;
+    int32_t max_tail = 0;
+    for (uint32_t b = 0; b < 70u; b++) {
+        push_const_pcm16(&mix, 0u, 0, 0, 256u, 2u);
+        s1_mixer_render(&mix, out, 256u);
+        if (b >= 60u) {
+            for (uint32_t i = 0; i < 256u; i++) {
+                int32_t v = out[i * 2] >> 8;
+                if (v < 0) v = -v;
+                if (v > max_tail) max_tail = v;
+            }
+        }
+    }
+    assert(max_tail > 3000);
+
+    /* Soft limiter headroom: 4 channels full scale + max gain must never wrap or exceed Q23 */
+    s1_mixer_init(&mix);
+    mix.master_vol = 255u;
+    for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+        s1_mixer_set_channel_source(&mix, ch, true, 44100u);
+        mix.ch[ch].level = 255u;
+        push_const_pcm16(&mix, ch, 30000, -30000, 600u, 2u);
+    }
+    s1_mixer_render(&mix, out, 256u);
+    assert(mix.master_clip > 0u);
+    assert(out[255 * 2] > 6291456 && out[255 * 2] <= 8388607);
+    assert(out[255 * 2 + 1] < -6291456 && out[255 * 2 + 1] >= -8388608);
+
+    /* Meter decay */
+    uint16_t before = mix.master_peak_l;
+    s1_mixer_meter_tick(&mix);
+    assert(mix.master_peak_l < before);
+    assert(strcmp(s1_fx_name(S1_FX_ECHO), "ECHO") == 0);
+}
+
 int main(void) {
     test_fm1_descriptor();
     test_scheduler_round_robin();
@@ -370,6 +540,7 @@ int main(void) {
     test_text_render();
     test_wifi_cfg_and_mdns();
     test_diag_rpc_and_ota();
-    printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA)\n");
+    test_mixer_multirate_and_fx();
+    printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX)\n");
     return 0;
 }

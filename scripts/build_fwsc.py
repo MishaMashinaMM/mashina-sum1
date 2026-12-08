@@ -30,6 +30,7 @@ CHIP_KEY = "0x980F"
 C_SRCS = [
     "src/platform/fm1/s1_libc.c",
     "src/mix/s1_stream.c",
+    "src/mix/s1_mixer.c",
     "src/ui/s1_text.c",
     "src/debug/s1_diag.c",
     "src/debug/s1_rpc.c",
