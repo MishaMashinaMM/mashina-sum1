@@ -22,6 +22,7 @@
 
 #include "../../debug/s1_wifi_cfg.h"
 #include "../../debug/s1_rpc.h"
+#include "../../ui/s1_ui.h"
 
 #define S1_WIFI_TX_MAX        1536u
 #define S1_WIFI_RX_MAX        1536u
@@ -61,6 +62,7 @@ typedef enum {
 } s1w_sta_phase_t;
 
 static struct {
+    s1_wifi_mode_t      mode;
     bool                rf_up;
     bool                radio_up;
     bool                mac_ready;
@@ -828,11 +830,61 @@ static void s1_wifi_init(s1_rpc_t *rpc) {
     }
 
     if (g_s1w.has_sta_creds) {
+        g_s1w.mode = S1_WIFI_STA;
         s1w_sta_start();
     } else {
+        g_s1w.mode = S1_WIFI_SOFTAP;
         g_s1w.ap_want = true;
         snprintf(g_s1w.status, sizeof(g_s1w.status), "AP STARTING");
     }
+}
+
+static void s1_wifi_set_mode(s1_wifi_mode_t m) {
+    if (g_s1w.mode == m) return;
+    /* Tear down current AP / STA cleanly */
+    if (g_s1w.radio_up) wifi_sta_clear_hw_keys();
+    g_s1w.ap_want      = false;
+    g_s1w.ap_up        = false;
+    g_s1w.sta_want     = false;
+    g_s1w.sta_up       = false;
+    g_s1w.sta_phase    = S1W_STA_NONE;
+    g_s1w.sta_retry_at = 0u;
+    g_s1w.ip           = 0u;
+    g_s1w.mode         = m;
+
+    if (m == S1_WIFI_OFF) {
+        s1w_radio_gate_off();
+        snprintf(g_s1w.status, sizeof(g_s1w.status), "OFF");
+    } else if (m == S1_WIFI_SOFTAP) {
+        g_s1w.ap_want = true;
+        snprintf(g_s1w.status, sizeof(g_s1w.status), "AP STARTING");
+    } else {
+        if (g_s1w.has_sta_creds) {
+            s1w_sta_start();
+        } else {
+            s1w_radio_gate_off();
+            g_s1w.sta_phase = S1W_STA_FAILED;
+            snprintf(g_s1w.status, sizeof(g_s1w.status), "ERR: NO STA CREDS");
+        }
+    }
+}
+
+static s1_wifi_mode_t s1_wifi_get_mode(void) { return g_s1w.mode; }
+
+static s1_wifi_link_t s1_wifi_get_link(void) {
+    if (g_s1w.mode == S1_WIFI_OFF) return S1_WST_OFF;
+    if (g_s1w.mode == S1_WIFI_SOFTAP) return g_s1w.ap_up ? S1_WST_AP_ACTIVE : S1_WST_JOINING;
+    if (g_s1w.sta_up || g_s1w.sta_phase == S1W_STA_CONNECTED) return S1_WST_CONNECTED;
+    if (g_s1w.sta_phase == S1W_STA_FAILED) return S1_WST_FAILED;
+    return S1_WST_JOINING;
+}
+
+static uint8_t s1_wifi_client_count(void) {
+    uint8_t n = 0u;
+    for (uint32_t i = 0; i < WIFI_AP_CLIENTS; i++) {
+        if (g_s1w.keyed[i]) n++;
+    }
+    return n;
 }
 
 static void s1_wifi_set_quiet(bool quiet) {
@@ -857,7 +909,7 @@ static void s1_wifi_poll(void) {
     uint32_t now = fm1_ms;
 
     /* Retry STA periodically if it dropped or failed */
-    if (g_s1w.has_sta_creds && g_s1w.sta_phase == S1W_STA_FAILED &&
+    if (g_s1w.mode == S1_WIFI_STA && g_s1w.has_sta_creds && g_s1w.sta_phase == S1W_STA_FAILED &&
         g_s1w.sta_retry_at && (int32_t)(now - g_s1w.sta_retry_at) >= 0) {
         g_s1w.sta_retry_at = 0u;
         s1w_sta_start();

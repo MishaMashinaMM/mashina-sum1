@@ -19,6 +19,10 @@
 
 #include "../../usb/uac_host_desc.h"
 #include "../../mix/s1_stream.h"
+#include "../../mix/s1_mixer.h"
+#include "../../ui/s1_ui.h"
+
+extern s1_mixer_t g_s1_mixer;
 
 enum {
     S1H_S_DEVCTL     = 15,
@@ -30,14 +34,21 @@ enum {
 #define S1H_ROOT_TRIES      5u
 #define S1H_TXN_TIMEOUT_TK  30u   /* 30 x 100 us TIMER5 ticks = 3 ms per pending request */
 #define S1H_RX_CAP          448u
+#define S1H_DRP_IDLE_MS     2500u /* idle Host interval before probing for a PC host */
+#define S1H_DRP_PROBE_MS    400u  /* initial Device pull-up probe window */
+#define S1H_DRP_EXTEND_MS   2000u /* max probe window if PC begins enumeration */
+#define S1H_DEV_LOST_MS     2500u /* auto-return to Host after PC disconnects/suspends */
 
 static uint8_t s1h_rx[S1H_RX_CAP] __attribute__((aligned(4)));
 static uint8_t s1h_cfg[2048];
 
 static struct {
+    s1_usb_role_t role;
     uint8_t  want, on;
     volatile uint8_t run;     /* TIMER5 owns the SIE while set */
     volatile uint8_t fault;
+    uint8_t  drp_probing;     /* temporarily in Device mode probing for a PC host */
+    uint8_t  auto_dev;        /* PC enumerated us while in S1_USB_ROLE_AUTO */
     uint8_t  next_addr, answered, tried, seen, line_idle;
     uint8_t  hub_addr, hub_mps, hub_ports, hub_found;
     uint8_t  probed, rejected;   /* devices seen on hub ports / non-audio devices skipped */
@@ -64,10 +75,18 @@ static struct {
     } tr[8];
 
     uint32_t t_ms, retry_ms;
+    uint32_t drp_next_ms, drp_start_ms, drp_end_ms, drp_resets0, drp_setups0;
+    uint32_t dev_lost_ms;
     char     last_err[24];
 } s1h;
 
 static s1_sched_t s1h_sched;
+
+static void s1h_mixer_clear_all(void) {
+    for (uint8_t i = 0; i < S1_MAX_CH; i++) {
+        s1_mixer_set_channel_source(&g_s1_mixer, i, false, S1_DAC_RATE);
+    }
+}
 
 static void s1h_wait(uint32_t ms) {
     uint32_t t = fm1_ms;
@@ -205,7 +224,10 @@ static void s1h_add_channel(const vuh_dev_t *dev, uint8_t addr, uint8_t port) {
     c.mps      = dev->uac_mps;
     c.rate     = dev->uac_rate ? dev->uac_rate : 44100u;
     c.hub_port = port;
-    (void)s1_sched_add(&s1h_sched, &c);
+    if (s1_sched_add(&s1h_sched, &c)) {
+        uint8_t idx = (uint8_t)(s1h_sched.n - 1u);
+        s1_mixer_set_channel_source(&g_s1_mixer, idx, true, c.rate);
+    }
 }
 
 /* Reset + enumerate one hub port; adds the device as a channel if it streams audio */
@@ -324,6 +346,10 @@ static void s1h_isr_poll(void) {
             if (n > S1H_RX_CAP) n = S1H_RX_CAP;
             fm1_usb_rx_sync();
             s1_on_packet(&s1h_sched, idx, s1h_rx, n, fm1_ms);
+            if (n > 0u) {
+                const s1_ch_cfg_t *mc = &s1h_sched.cfg[idx];
+                s1_mixer_push_pcm(&g_s1_mixer, idx, s1h_rx, n, mc->channels, mc->subframe);
+            }
             sie_wr(S_RXCSR1, 0x10u);                             /* FlushFIFO */
             uint8_t c_fl = (uint8_t)sie_rd(S_RXCSR1);
             sie_wr(S_RXCSR1, 0x00u);                             /* explicit clear RxPktRdy */
@@ -410,6 +436,7 @@ static void s1h_host_up(void) {
 
 static void s1h_enumerate_all(void) {
     s1_poll_mode_t mode = s1h_sched.mode;
+    s1h_mixer_clear_all();
     s1_sched_init(&s1h_sched, mode);
     s1_diag_clear_enum(&g_s1_diag);
     s1h.hub_found = 0u;
@@ -455,24 +482,64 @@ static void s1h_enumerate_all(void) {
     }
 }
 
-static void s1h_switch(uint32_t on) { if (!usb.detached) s1h.want = on ? 1u : 0u; }
+static void s1h_switch(uint32_t on) {
+    if (!usb.detached) {
+        s1h.want = on ? 1u : 0u;
+        if (on) s1h.auto_dev = 0u;
+    }
+}
+
+static void s1h_set_role(s1_usb_role_t role) {
+    s1h.role = role;
+    s1h.auto_dev = 0u;
+    if (role == S1_USB_ROLE_DEVICE) {
+        s1h_switch(0u);
+    } else {
+        s1h_switch(1u);
+    }
+}
+
 static uint32_t s1h_active(void) { return s1h.on; }
 
 static void s1h_detach(void) {
-    s1h.run  = 0u;
-    s1h.want = 0u;
-    s1h.on   = 0u;
+    s1h.run         = 0u;
+    s1h.want        = 0u;
+    s1h.on          = 0u;
+    s1h.drp_probing = 0u;
+    s1h.auto_dev    = 0u;
+    s1h_mixer_clear_all();
     RING_PUBLISH();
 }
 
-/* Force a full bus reset + re-enumeration (GLO button) */
+static void s1h_drp_restore_host(void) {
+    usb.up        = 0u;
+    usb.config    = 0u;
+    usb.suspended = 0u;
+    RING_PUBLISH();
+    fm1_usb_off();
+    s1h.drp_probing = 0u;
+    s1h.on          = 1u;
+    RING_PUBLISH();
+    s1h_host_up();
+    uint32_t now_after = fm1_ms;
+    s1h.t_ms        = now_after - 20u;
+    s1h.retry_ms    = now_after;
+    s1h.drp_next_ms = now_after + S1H_DRP_IDLE_MS;
+}
+
+/* Force a full bus reset + re-enumeration (GLO button or RPC) */
 static void s1h_rescan(void) {
-    if (!s1h.on) return;
+    if (!s1h.on) {
+        if (s1h.role != S1_USB_ROLE_DEVICE) s1h_switch(1u);
+        return;
+    }
     s1h.run = 0u;
     RING_PUBLISH();
+    s1h_mixer_clear_all();
     s1h_host_up();
     s1h.tried = 0u;
     s1h.retry_ms = fm1_ms + 300u;
+    s1h.drp_next_ms = fm1_ms + S1H_DRP_IDLE_MS;
 }
 
 static void s1h_set_mode(s1_poll_mode_t m) {
@@ -497,12 +564,66 @@ static void s1h_set_mode(s1_poll_mode_t m) {
 
 static void s1h_task(uint32_t now) {
     if (usb.detached) return;
+
+    /* Active Idle-Host -> PC Device Dual-Role Auto-Probe window */
+    if (s1h.drp_probing) {
+        if (!s1h.want || s1h.role == S1_USB_ROLE_DEVICE) {
+            s1h.drp_probing = 0u;
+            s1h.on          = 0u;
+            RING_PUBLISH();
+            return;
+        }
+        if (s1h.role == S1_USB_ROLE_HOST) {
+            s1h_drp_restore_host();
+            return;
+        }
+        if (usb.config != 0u) {
+            /* PC host enumerated SUM-1! Stay in Device mode so user can flash firmware over USB */
+            s1h.drp_probing = 0u;
+            s1h.want        = 0u;
+            s1h.on          = 0u;
+            s1h.auto_dev    = 1u;
+            s1h.dev_lost_ms = 0u;
+            RING_PUBLISH();
+            snprintf(s1h.last_err, sizeof(s1h.last_err), "PC DEVICE");
+            s1_diag_log(&g_s1_diag, now, "USB DRP -> PC DEVICE");
+            return;
+        }
+        if (usb.resets != s1h.drp_resets0 || usb.setups != s1h.drp_setups0) {
+            uint32_t max_end  = s1h.drp_start_ms + S1H_DRP_EXTEND_MS;
+            uint32_t want_end = now + 500u;
+            if ((int32_t)(want_end - max_end) > 0) want_end = max_end;
+            if ((int32_t)(want_end - s1h.drp_end_ms) > 0) s1h.drp_end_ms = want_end;
+        }
+        if (!usb.up || (int32_t)(now - s1h.drp_end_ms) >= 0) {
+            s1h_drp_restore_host();
+        }
+        return;
+    }
+
+    /* If we entered PC Device mode via AUTO, automatically return to Host when PC unplugs */
+    if (s1h.auto_dev && s1h.role == S1_USB_ROLE_AUTO && !s1h.on) {
+        if (usb.up && usb.config != 0u && !usb.suspended) {
+            s1h.dev_lost_ms = 0u;
+        } else {
+            if (s1h.dev_lost_ms == 0u) {
+                s1h.dev_lost_ms = now ? now : 1u;
+            } else if ((uint32_t)(now - s1h.dev_lost_ms) >= S1H_DEV_LOST_MS) {
+                s1h.auto_dev    = 0u;
+                s1h.dev_lost_ms = 0u;
+                s1h.want        = 1u;
+                s1_diag_log(&g_s1_diag, now, "USB DRP -> BACK TO HOST");
+            }
+        }
+    }
+
     if (s1h.want != s1h.on) {
         usb.up = 0u;
         RING_PUBLISH();
         usb.config = 0u;
         usb.suspended = 0u;
         s1h.run = 0u;
+        s1h_mixer_clear_all();
         if (s1h.want) {
 #if FELUCCA_OTA
             so_r = so_w;
@@ -515,7 +636,9 @@ static void s1h_task(uint32_t now) {
             RING_PUBLISH();
             s1h_host_up();
             s1h.tried = 0u;
-            s1h.retry_ms = now;
+            uint32_t now_after = fm1_ms;
+            s1h.retry_ms    = now_after;
+            s1h.drp_next_ms = now_after + S1H_DRP_IDLE_MS;
         } else {
             s1h.on = 0u;
             RING_PUBLISH();
@@ -527,9 +650,13 @@ static void s1h_task(uint32_t now) {
     if (!s1h.on) return;
     if (s1h.fault) {
         s1h.fault = 0u;
+        s1h_mixer_clear_all();
+        s1_sched_init(&s1h_sched, s1h_sched.mode);
         s1h_host_up();
         s1h.tried = 0u;
-        s1h.retry_ms = now + 500u;
+        uint32_t now_after = fm1_ms;
+        s1h.retry_ms    = now_after + 500u;
+        s1h.drp_next_ms = now_after + S1H_DRP_IDLE_MS;
         snprintf(s1h.last_err, sizeof(s1h.last_err), "LINK LOST");
         s1_diag_log(&g_s1_diag, now, "USB HOST LINK LOST");
         return;
@@ -550,10 +677,34 @@ static void s1h_task(uint32_t now) {
     if (!fm1_usb_line()) {
         s1h.seen = 0u;
         if (s1h.line_idle < 5u) s1h.line_idle++;
-        if (s1h.line_idle >= 5u) s1h.tried = 0u;                 /* unplugged: allow a fresh try */
+        if (s1h.line_idle >= 5u) {
+            s1h.tried = 0u;                                      /* unplugged: allow a fresh try */
+            if (s1h.role == S1_USB_ROLE_AUTO && (int32_t)(now - s1h.drp_next_ms) >= 0) {
+                /* Idle Host bus: briefly present Device D+ pull-up so a PC host can enumerate us */
+                usb.up        = 0u;
+                usb.config    = 0u;
+                usb.suspended = 0u;
+                RING_PUBLISH();
+                s1h.on = 0u;
+                RING_PUBLISH();
+                fm1_usb_off();
+                s1h.drp_resets0 = usb.resets;
+                s1h.drp_setups0 = usb.setups;
+                s1h.drp_probing = 1u;
+                RING_PUBLISH();
+                usb_start();
+                uint32_t now_after = fm1_ms;
+                s1h.drp_start_ms = now_after;
+                s1h.drp_end_ms   = now_after + S1H_DRP_PROBE_MS;
+                if (!usb.up) {
+                    s1h_drp_restore_host();
+                }
+            }
+        }
         return;
     }
-    s1h.line_idle = 0u;
+    s1h.line_idle   = 0u;
+    s1h.drp_next_ms = now + S1H_DRP_IDLE_MS;
     if (s1h.tried) return;                                       /* wait for replug or GLO rescan */
     if (s1h.seen < 5u) { s1h.seen++; return; }                   /* ~100 ms debounce */
     s1h.seen = 0u;
