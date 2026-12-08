@@ -54,6 +54,9 @@ typedef struct {
     uint8_t  host_ep;   /* local host TX endpoint (1..3) */
     uint8_t  errs;      /* consecutive TX errors (>=3 -> auto-disabled/quarantined) */
     uint8_t  disabled;  /* 1 = safely quarantined so incompatible devices never stall audio */
+    uint8_t  logged_ok;
+    uint8_t  logged_err;
+    uint8_t  last_csr;
     uint32_t sent;
 } s1h_midi_out_t;
 
@@ -417,20 +420,26 @@ static bool s1h_midi_isr_service(void) {
         s1h.clk_acc = 0u;
     }
 
-    /* 2. Complete an in-flight 4-byte MIDI OUT transfer */
+    /* 2. Complete an in-flight 4-byte MIDI OUT transfer (per felucca-bsp usb_host.c) */
     if (s1h.midi_tx_pend) {
         s1h_midi_out_t *m = &s1h.midi_out[s1h.midi_tx_idx];
         sie_wr(S_INDEX, m->host_ep);
         uint32_t csr = sie_rd(S_TXCSR1);
-        if (!(csr & 0x01u)) {
-            if (csr & 0xA4u) { /* NAKTimeout | Error | RxStall */
-                sie_wr(S_TXCSR1, 0x08u); /* FlushFIFO */
-                sie_wr(S_TXCSR1, 0u);
-                if (++m->errs >= 3u) m->disabled = 1u;
-            } else {
-                m->errs = 0u;
-                m->sent++;
-            }
+        m->last_csr = (uint8_t)csr;
+        if (csr & 0x20u) { /* RxStall -> quarantine cleanly */
+            sie_wr(S_TXCSR1, 0x08u);
+            sie_wr(S_TXCSR1, 0u);
+            m->errs = 3u;
+            m->disabled = 1u;
+            s1h_midi_tx_next_target((uint8_t)(s1h.midi_tx_idx + 1u), s1h.midi_tx_byte);
+        } else if (csr & 0x84u) { /* Error (0x04) / NAKTimeout (0x80) */
+            sie_wr(S_TXCSR1, 0x08u);
+            sie_wr(S_TXCSR1, 0u);
+            if (++m->errs >= 3u) m->disabled = 1u;
+            s1h_midi_tx_next_target((uint8_t)(s1h.midi_tx_idx + 1u), s1h.midi_tx_byte);
+        } else if (!(csr & 0x03u)) { /* TxPktRdy & FIFONotEmpty both clear -> ACKed! */
+            m->errs = 0u;
+            m->sent++;
             s1h_midi_tx_next_target((uint8_t)(s1h.midi_tx_idx + 1u), s1h.midi_tx_byte);
         } else if (++s1h.midi_tx_ticks >= 25u) {
             /* 2.5 ms timeout: abort cleanly and quarantine after 3 failures */
@@ -554,8 +563,8 @@ static void s1h_start_streaming(void) {
         sie_wr(S_INDEX, hep);
         fm1_usb_ep_txbuf(hep, s1h_midi_tx[i]);
         sie_wr(S_TXMAXP, 0xFFu);
-        sie_wr(S_TXCSR1, 0x48u); /* ClrDataTog | FlushFIFO */
-        sie_wr(S_TXCSR2, 0u);
+        sie_wr(S_TXCSR1, 0x48u); /* ClrDataTog | FlushFIFO (once at start) */
+        sie_wr(S_TXCSR2, 0x20u); /* MODE: TX half of bidirectional host endpoint! */
         ep_mask |= (1u << hep);
     }
     sie_wr(S_INDEX, 4u);
@@ -835,6 +844,20 @@ static void s1h_task(uint32_t now) {
                         (unsigned)s1h.tr[ti].csr_in, (unsigned)s1h.tr[ti].csr_fl,
                         (unsigned)s1h.tr[ti].csr_z, (unsigned)s1h.tr[ti].csr_req,
                         (unsigned)s1h.tr[ti].s0);
+        }
+        for (uint8_t i = 0; i < s1h.midi_out_n; i++) {
+            s1h_midi_out_t *m = &s1h.midi_out[i];
+            if (!m->logged_ok && m->sent >= 24u) {
+                m->logged_ok = 1u;
+                s1_diag_log(&g_s1_diag, now, "MIDI TX OK A%u EP%u sent=%u csr=%02x",
+                            (unsigned)m->addr, (unsigned)m->ep,
+                            (unsigned)m->sent, (unsigned)m->last_csr);
+            } else if (!m->logged_err && m->disabled) {
+                m->logged_err = 1u;
+                s1_diag_log(&g_s1_diag, now, "MIDI TX QUAR A%u EP%u csr=%02x sent=%u",
+                            (unsigned)m->addr, (unsigned)m->ep,
+                            (unsigned)m->last_csr, (unsigned)m->sent);
+            }
         }
         return;
     }
