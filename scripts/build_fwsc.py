@@ -24,7 +24,7 @@ OUT = ROOT / "build" / "fm1"
 APP_XIP = 0x02000120
 LOADER_LOAD = 0x01C0A800
 LOADER_NAME = b"usb_hid_ota.bin"
-PRODUCT_ID = "FM-1_5891"
+PRODUCT_ID = "FM-1_8915"
 CHIP_KEY = "0x980F"
 
 C_SRCS = [

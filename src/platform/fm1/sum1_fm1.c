@@ -22,7 +22,7 @@
 #define FELUCCA_USB_MANUFACTURER "SUM-1"
 #define FELUCCA_USB_PRODUCT      "SUM-1 FM-1"
 #ifndef FELUCCA_ID
-#define FELUCCA_ID               "FM-1_5891"   /* same identity as stock/VizardFM so any FM-1 flasher works */
+#define FELUCCA_ID               "FM-1_8915"   /* SUM-1 FM-1 firmware identity */
 #endif
 #define FELUCCA_OTA              1
 #define FELUCCA_SX_IN            2048u
@@ -88,7 +88,7 @@ static int32_t   g_alnk_buf[2u * S1_AUDIO_HALF_WORDS] __attribute__((aligned(16)
 
 #include "s1_usb_host.h"
 
-#define S1_VERSION "0.3.0-mix"
+#define S1_VERSION "0.4.0-mix"
 
 extern uint32_t _data_start[], _data_end[], _data_load[], _bss_start[], _bss_end[];
 extern uint32_t _rt_start[], _rt_end[], _rt_load[];
@@ -397,6 +397,8 @@ static void s1_fill_sys_status(s1_sys_status_t *sys) {
     sys->hub_ports    = s1h.hub_ports;
     sys->probed       = s1h.probed;
     sys->usb_run      = s1h.run;
+    sys->midi_clk_on  = s1h.midi_clk_on;
+    sys->midi_out_cnt = s1h_midi_active_count();
     sys->usb_err      = s1h.last_err;
 
     sys->wifi_mode    = s1_wifi_get_mode();
@@ -495,10 +497,9 @@ static void s1_main(void) {
     s1_wifi_init(&g_s1_rpc);
     s1_diag_log(&g_s1_diag, fm1_ms, "BOOT %s FL=%06x", S1_VERSION, (unsigned)g_flash_jedec);
 
-    /* Default to AUTO (USB Host with automatic PC Device fallback):
-     * give an already-attached PC up to 1.5 s to configure us on power-on;
-     * otherwise enter USB Host mode immediately. */
-    s1h.role = S1_USB_ROLE_AUTO;
+    /* Default to AUTO (USB Host with automatic PC Device fallback) and MIDI Clock ON */
+    s1h.role        = S1_USB_ROLE_AUTO;
+    s1h.midi_clk_on = 1u;
     uint32_t t0 = fm1_ms;
     while ((uint32_t)(fm1_ms - t0) < 1500u) {
         fm1_wdt_feed();
@@ -588,10 +589,13 @@ static void s1_main(void) {
             s1_ui_actions_t act;
             s1_ui_process_input(&g_s1_ui, &in, &g_s1_mixer, &s1h_sched, &sys, now, &act);
 
-            if (act.set_usb_role)   s1h_set_role(act.new_usb_role);
-            if (act.set_poll_mode)  s1h_set_mode(act.new_poll_mode);
-            if (act.trigger_rescan) s1h_rescan();
-            if (act.set_wifi_mode)  s1_wifi_set_mode(act.new_wifi_mode);
+            if (act.set_usb_role)    s1h_set_role(act.new_usb_role);
+            if (act.set_poll_mode)   s1h_set_mode(act.new_poll_mode);
+            if (act.trigger_rescan)  s1h_rescan();
+            if (act.set_wifi_mode)   s1_wifi_set_mode(act.new_wifi_mode);
+            if (act.toggle_midi_clk) s1h.midi_clk_on = s1h.midi_clk_on ? 0u : 1u;
+            if (act.midi_transport == 1u)      s1h_midi_queue_rt(0xFAu); /* MIDI Start */
+            else if (act.midi_transport == 2u) s1h_midi_queue_rt(0xFCu); /* MIDI Stop */
 
             s1_leds_t leds;
             s1_ui_compute_leds(&g_s1_ui, &g_s1_mixer, &leds);
