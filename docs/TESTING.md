@@ -8,15 +8,21 @@ USB audio devices on a hub at the same time?** Background is in
 ## What you need
 
 - [ ] The FM-1 that will run SUM-1.
-- [ ] A **self-powered** USB hub. With the Belkin AVC018, plug a **USB-C PD
-      charger** into the hub (the FM-1 does not supply 5 V, so the hub stays off
-      without it). Fallback: a powered USB 2.0 hub through a USB-C to USB-A OTG
-      adapter.
+- [ ] A **USB hub + dumb 5 V upstream VBUS injection** (FM-1 does not output
+      5 V and has passive 5.1 kΩ `Rd` CC pull-downs, so commercial USB 2.0 hubs
+      gate `D+` on upstream 5 V VBUS and USB-C PD hubs wait for a PD `DR_Swap`).
+      Verified working setup: a dumb **5 V OTG power-injection Y-splitter**
+      (with `D+`/`D-` isolated from the power bank/charger — tape over the two
+      center pins of the power USB-A plug if a splitter shares data lines) +
+      passive `USB-A(M) -> USB-C(F)` (56 kΩ `Rp`) adapter into a 4-port USB-C
+      hub (hub's own PD-IN left unplugged).
 - [ ] At least **two USB audio input devices** that show up as an audio input on
-      a computer (for example a second FM-1 running stock firmware, or VizardFM
-      in USB Device mode). Have each one playing sound so the meters move.
+      a computer (for example a second FM-1 running stock/Sloop firmware, or a
+      USB webcam/headset/mic with a UAC1 Full-Speed mic interface). Have each
+      one producing sound so the meters move.
 - [ ] A computer with the WL82 Docker image (`vizard-wl82:local`) to build, and
-      Chrome/Edge or `fm1_install.py` to flash.
+      `scripts/fm1_flash.py` (zero-dependency Linux ALSA RawMIDI), `fm1_install.py`,
+      or Chrome/Edge to flash once over USB (subsequent updates can use Wi-Fi OTA).
 
 ## 1. Build
 
@@ -36,6 +42,25 @@ It uses the standard `FM-1_5891` identity.
 
 After flashing, SUM-1 shows **USB DEVICE / FLASH MODE** while it's still
 connected to the computer. That's expected.
+
+### Wireless debugger & Wi-Fi OTA (`scripts/s1_debug.py`)
+
+Once flashed once over USB, SUM-1 joins your saved 2.4 GHz Wi-Fi network
+automatically (reading VizardFM's saved credentials from flash `0x097000`, or
+falling back to SoftAP `SUM1-DBG` / `192.168.4.1`) and shows its IP on the TFT
+(`WIFI: <ip>`). It listens on UDP port `5891` and advertises `sum1.local`:
+
+```sh
+scripts/s1_debug.py discover
+scripts/s1_debug.py status --watch
+scripts/s1_debug.py diag --raw
+scripts/s1_debug.py logs --follow
+scripts/s1_debug.py run --mode both --duration 120 --quiet --hub "Belkin AVC018"
+scripts/s1_debug.py ota build/fm1/sum1.fwsc   # reflash over Wi-Fi without unplugging from the hub
+```
+
+`--quiet` pauses the Wi-Fi MAC during the capture window so radio traffic cannot
+skew USB timing, then resumes and prints a ready-to-paste results log block.
 
 ## 3. Connect the hub
 
@@ -94,8 +119,8 @@ The channel line turns green at 98%+, amber at 50-97%, red below 50%.
 
 | `STATUS` | Likely cause | Try |
 | --- | --- | --- |
-| `WAITING HUB/DEV` | Hub not powered, or nothing on the USB lines | Check the PD charger; try the powered USB 2.0 hub + OTG adapter |
-| `NO ANSWER` | Hub/device not responding to the FM-1 as host | Same as above; reseat cables; press `GLO` |
+| `WAITING HUB/DEV` | Hub not powered, or upstream VBUS is 0 V / USB-C PD hub waiting for `DR_Swap` | Verify 5 V reaches the hub's upstream VBUS (via a dumb 5 V OTG Y-splitter + `USB-A(M)->USB-C(F)` for USB-C hubs) |
+| `NO ANSWER` | Hub/device not responding, or battery pack `D+`/`D-` charging divider holding both lines HIGH (`SE1`, `ln=3` in `s1_debug.py diag`) | Check `scripts/s1_debug.py diag`; if `ln=3`, isolate the two center (`D-`/`D+`) pins on the splitter's power plug |
 | `HUB: NO AUDIO DEVS` | Hub found, but no port has a usable audio device | Check devices work as audio inputs on a computer; `SKIPPED` = not UAC1 / not full speed |
 | `NO UAC1 AUDIO` | Single device plugged in directly isn't a UAC1 audio source | Use a different device |
 | `LINK LOST` | Hub or device disconnected while streaming | Reconnect; it re-enumerates automatically |
@@ -104,6 +129,51 @@ The channel line turns green at 98%+, amber at 50-97%, red below 50%.
 To get back to the computer at any time: press `HOME` (USB Device mode) and
 plug into the computer, or power-cycle while connected. Flash VizardFM or stock
 firmware the usual way.
+
+## Recorded results
+
+### 2026-12-08 — Phase 0 Pass (2 devices behind UGREEN 4-port USB-C 3.2 hub)
+
+Hardware path:
+`FM-1 (A, SUM-1 0.2.0-dbg)` → `Micro-USB OTG Y-splitter` (5 V battery pack on `USB-A(M)` with `D-`/`D+` center pins taped off) → `USB-A(M) -> USB-C(F)` adapter → `UGREEN 4-port USB-C 3.2 hub` (95 W PD port unplugged) → Port 3: USB webcam (`16.0 kHz 1x16` UAC1 mic inside 1,117 B composite descriptor) + Port 4: FM-1 (B, Sloop `44.1 kHz 2x16`).
+
+**Test A — 2-minute soak (`BULK-EMU`, SOF-paced, live Wi-Fi):**
+
+```
+Date: 2026-12-08
+Firmware: sum1 0.2.0-dbg
+Hub: UGREEN 4P USB-C 3.2 + 5V Y-splitter (D+/D- isolated)
+Test: A     Mode: BULK-EMU (quiet=0, 120s)
+
+Header: HUB: 4P   CH: 2   STATUS: STREAMING   BUS LOAD: 17%   TXN/S: 2000   ISR_MAX: 100us (ovr=0)
+
+CH | Device         | Port | Format     | Deliv % (min-max) | PKT/S | ERR/S | TO | Meters move?
+1  | Webcam (A4)    | P3   | 16.0K 1x16 | 99% (99-100%)     | 1000  | 0     | 0  | yes (3052/3052)
+2  | FM-1 B (A5)    | P4   | 44.1K 2x16 | 100% (100-100%)   | 1000  | 0     | 0  | yes (2248/2231)
+3  |                |      |            |                   |       |       |    |
+4  |                |      |            |                   |       |       |    |
+
+Notes: total_txns=240000 elapsed_ms=120000 (0 errors, 0 timeouts, 0 ISR overruns with live Wi-Fi).
+```
+
+**Test B — Side-by-side comparison (`ISO` spec mode, 15 s):**
+
+```
+Date: 2026-12-08
+Firmware: sum1 0.2.0-dbg
+Hub: UGREEN 4P USB-C 3.2 + 5V Y-splitter (D+/D- isolated)
+Test: B     Mode: ISO (quiet=0, 15s)
+
+Header: HUB: 4P   CH: 2   STATUS: STREAMING   BUS LOAD: 17%   TXN/S: 1000   ISR_MAX: 100us (ovr=0)
+
+CH | Device         | Port | Format     | Deliv % (min-max) | PKT/S | ERR/S | TO | Meters move?
+1  | Webcam (A4)    | P3   | 16.0K 1x16 | 49% (49-50%)      | 500   | 0     | 0  | yes (3625/3625)
+2  | FM-1 B (A5)    | P4   | 44.1K 2x16 | 51% (51-51%)      | 500   | 0     | 0  | yes (3715/4018)
+3  |                |      |            |                   |       |       |    |
+4  |                |      |            |                   |       |       |    |
+
+Notes: total_txns=15000 elapsed_ms=15000. Confirms AC7911B SIE limits spec ISO to 1 IN/ms; SOF-paced BULK-EMU fixes it completely.
+```
 
 ## Results log
 

@@ -54,12 +54,15 @@ typedef struct {
     uint32_t frames;     /* PCM frames decoded */
     uint32_t bytes;
     uint32_t errs;       /* all error kinds */
+    uint32_t noresp;     /* S1_ERR_NORESP count */
+    uint32_t data_errs;  /* S1_ERR_DATA count */
     uint32_t stalls;
     uint32_t timeouts;
     uint32_t pkts_per_s; /* last 1 s window */
+    uint32_t empty_per_s;
     uint32_t frames_per_s;
     uint32_t errs_per_s;
-    uint32_t win_pkts, win_frames, win_errs;
+    uint32_t win_pkts, win_empty, win_frames, win_errs;
     uint16_t peak_l, peak_r; /* 0..32767, decays in s1_stats_tick */
     uint32_t last_ok_ms;
 } s1_ch_stats_t;

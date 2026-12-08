@@ -31,6 +31,8 @@ C_SRCS = [
     "src/platform/fm1/s1_libc.c",
     "src/mix/s1_stream.c",
     "src/ui/s1_text.c",
+    "src/debug/s1_diag.c",
+    "src/debug/s1_rpc.c",
     "src/platform/fm1/sum1_fm1.c",
 ]
 
@@ -172,6 +174,8 @@ def main() -> int:
     ap.add_argument("--bsp", default=os.environ.get("FELUCCA_BSP", "/opt/felucca-bsp"))
     ap.add_argument("--sdk", default=os.environ.get("WL82_SDK_DIR", os.environ.get("AC79_SDK", "/opt/wl82_sdk")))
     ap.add_argument("--product", default=PRODUCT_ID)
+    ap.add_argument("--wifi-ssid", default=os.environ.get("S1_WIFI_SSID", ""))
+    ap.add_argument("--wifi-pass", default=os.environ.get("S1_WIFI_PASS", ""))
     args = ap.parse_args()
 
     tc, bsp, sdk = Path(args.toolchain).resolve(), Path(args.bsp).resolve(), Path(args.sdk).resolve()
@@ -216,14 +220,24 @@ def main() -> int:
         run([str(clang), "-target", "pi32v2", "-c", str(bsp / "chip" / name), "-o", str(obj)])
         asm_objs.append(str(obj))
 
+    # Provide ble_rf_tables.h expected by felucca-bsp's fm1_ble_rf.h
+    rf_tbl_src = bsp / "chip" / "ble_rf_tables_v15.h"
+    if rf_tbl_src.exists():
+        shutil.copy2(rf_tbl_src, app_dir / "ble_rf_tables.h")
+
     c_flags = [
         *cc_base, "-std=c11", "-Wall", "-Wno-unused-function",
         "-DFM1_TARGET_FM1_BAREMETAL=1",
         f'-DFELUCCA_ID="{args.product}"',
+        f"-I{app_dir}",
         "-Isrc/platform/fm1/freestanding",
+        "-Isrc/platform/fm1/wifi",
         "-Isrc",
         *bsp_inc,
     ]
+    if args.wifi_ssid:
+        c_flags.append(f'-DS1_WIFI_SSID="{args.wifi_ssid}"')
+        c_flags.append(f'-DS1_WIFI_PASS="{args.wifi_pass}"')
     c_objs = []
     for rel in C_SRCS:
         obj = app_dir / (rel.replace("/", "_") + ".o")

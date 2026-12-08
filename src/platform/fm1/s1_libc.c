@@ -64,13 +64,19 @@ static void put_ch(char *buf, size_t cap, size_t *pos, char c) {
     (*pos)++;
 }
 
-static void put_uint(char *buf, size_t cap, size_t *pos, unsigned int v) {
-    char tmp[12];
+static void put_uint_base(char *buf, size_t cap, size_t *pos, unsigned int v,
+                          unsigned int base, int upper, int width, char pad) {
+    char tmp[16];
     size_t n = 0;
+    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
     do {
-        tmp[n++] = (char)('0' + (v % 10u));
-        v /= 10u;
+        tmp[n++] = digits[v % base];
+        v /= base;
     } while (v);
+    while ((int)n < width) {
+        put_ch(buf, cap, pos, pad);
+        width--;
+    }
     while (n) put_ch(buf, cap, pos, tmp[--n]);
 }
 
@@ -86,7 +92,17 @@ int vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap) {
             continue;
         }
         fmt++;
+        char pad = ' ';
+        int width = 0;
         int prec = -1;
+        if (*fmt == '0') {
+            pad = '0';
+            fmt++;
+        }
+        while (*fmt >= '0' && *fmt <= '9') {
+            width = width * 10 + (*fmt - '0');
+            fmt++;
+        }
         if (*fmt == '.') {
             fmt++;
             prec = 0;
@@ -100,6 +116,9 @@ int vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap) {
         case '%':
             put_ch(buf, cap, &pos, '%');
             break;
+        case 'c':
+            put_ch(buf, cap, &pos, (char)va_arg(ap, int));
+            break;
         case 's': {
             const char *s = va_arg(ap, const char *);
             if (!s) s = "";
@@ -111,16 +130,23 @@ int vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap) {
             break;
         }
         case 'u':
-            put_uint(buf, cap, &pos, va_arg(ap, unsigned int));
+            put_uint_base(buf, cap, &pos, va_arg(ap, unsigned int), 10u, 0, width, pad);
+            break;
+        case 'x':
+            put_uint_base(buf, cap, &pos, va_arg(ap, unsigned int), 16u, 0, width, pad);
+            break;
+        case 'X':
+            put_uint_base(buf, cap, &pos, va_arg(ap, unsigned int), 16u, 1, width, pad);
             break;
         case 'd':
         case 'i': {
             int v = va_arg(ap, int);
             if (v < 0) {
                 put_ch(buf, cap, &pos, '-');
-                put_uint(buf, cap, &pos, (unsigned int)(-(v + 1)) + 1u);
+                if (width > 0) width--;
+                put_uint_base(buf, cap, &pos, (unsigned int)(-(v + 1)) + 1u, 10u, 0, width, pad);
             } else {
-                put_uint(buf, cap, &pos, (unsigned int)v);
+                put_uint_base(buf, cap, &pos, (unsigned int)v, 10u, 0, width, pad);
             }
             break;
         }

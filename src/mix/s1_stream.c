@@ -87,7 +87,9 @@ void s1_on_error(s1_sched_t *s, uint8_t idx, s1_err_t kind) {
     s1_ch_stats_t *st = &s->st[idx];
     s->txns++;
     st->errs++;
-    if (kind == S1_ERR_STALL) st->stalls++;
+    if (kind == S1_ERR_NORESP)       st->noresp++;
+    else if (kind == S1_ERR_DATA)    st->data_errs++;
+    else if (kind == S1_ERR_STALL)   st->stalls++;
     else if (kind == S1_ERR_TIMEOUT) st->timeouts++;
 }
 
@@ -97,9 +99,11 @@ void s1_stats_tick(s1_sched_t *s, uint32_t now_ms) {
         for (uint8_t i = 0; i < s->n; i++) {
             s1_ch_stats_t *st = &s->st[i];
             st->pkts_per_s   = (uint32_t)(((uint32_t)(st->pkts - st->win_pkts) * 1000u) / el);
+            st->empty_per_s  = (uint32_t)(((uint32_t)(st->empty - st->win_empty) * 1000u) / el);
             st->frames_per_s = (uint32_t)(((uint32_t)(st->frames - st->win_frames) * 1000u) / el);
             st->errs_per_s   = (uint32_t)(((uint32_t)(st->errs - st->win_errs) * 1000u) / el);
             st->win_pkts   = st->pkts;
+            st->win_empty  = st->empty;
             st->win_frames = st->frames;
             st->win_errs   = st->errs;
         }

@@ -6,10 +6,13 @@ self-powered USB hub becomes one mixer channel (FM-1 knobs = channel levels,
 TFT = meters, 3.5 mm jack = stereo mix out).
 
 > [!IMPORTANT]
-> **Status: Phase 0 (feasibility spike).** The current firmware does **not** mix
-> or output audio yet. It enumerates every UAC1 device behind a hub and measures
-> whether the FM-1 can pull gapless audio from all of them at the same time.
-> See [docs/DESIGN.md](docs/DESIGN.md) for the plan and the open questions.
+> **Status: Phase 0 PASSED (2026-12-08).** The feasibility spike proved that an
+> FM-1 can enumerate multiple UAC1 audio devices behind a 4-port USB-C 3.2 hub
+> and capture **100% gapless concurrent audio** (`240,000 / 240,000` packets
+> over 120 s, `0` errors) using SOF-paced `BULK-EMU` (while spec `ISO` is
+> capped by the AC7911B SIE at 1 IN per ms frame = `100/N` %). Mixing + DAC
+> output is Phase 1. See [docs/DESIGN.md](docs/DESIGN.md) and
+> [docs/TESTING.md](docs/TESTING.md).
 
 SUM-1 reuses the bare-metal stack from
 [VizardFM](../vizard) (felucca-bsp board support, the UAC1 descriptor parser and
@@ -24,10 +27,12 @@ the USB host enumeration code) under the same MPL-2.0 license.
                               └──────────────────> input device 3 ...
 ```
 
-- **The hub must be self-powered.** The FM-1 does not output 5 V on its USB-C
-  port. With the Belkin AVC018, plug a USB-C PD charger into the hub; without
-  it the hub stays unpowered. A powered USB 2.0 hub through a USB-C to USB-A
-  OTG adapter is the fallback.
+- **The hub needs 5 V on its upstream VBUS** (the FM-1 outputs 0 V and has
+  passive 5.1 kΩ `Rd` CC pull-downs, so USB-C PD hubs wait for a PD `DR_Swap`
+  and compliant USB 2.0 hubs gate `D+` on upstream 5 V). Use a dumb **5 V OTG
+  power-injection Y-splitter** (with `D+`/`D-` isolated from the power source)
+  plus a passive `USB-A(M) -> USB-C(F)` (`56 kΩ Rp`) adapter for USB-C hubs
+  (leaving the hub's own PD-IN port unplugged).
 - **Inputs** must be USB Audio Class 1 devices that send audio to a host
   (they show up as an audio input on a computer) and work at full speed.
   Other FM-1s qualify. Phones and UAC2-only interfaces will not work.
@@ -51,10 +56,13 @@ docker run --rm -u $(id -u):$(id -g) -v $PWD:/work -w /work vizard-wl82:local ma
 ## Flash
 
 `sum1.fwsc` uses the standard FM-1 package identity (`FM-1_5891`), so any FM-1
-flasher works: the VizardFM web flasher, `build/fm1/fm1_install.py`, or
-The Firmware Hub. SUM-1 always boots in **USB Device** mode first and stays
-there if a computer configures it within 1.5 s, so you can always reflash it
-(or go back to VizardFM / stock) by plugging it into a computer.
+flasher works: `scripts/fm1_flash.py` (zero-dependency Linux ALSA RawMIDI),
+`build/fm1/fm1_install.py`, the VizardFM web flasher, or The Firmware Hub.
+Once flashed once over USB, SUM-1 joins your saved VizardFM Wi-Fi network
+(`0x097000`, or SoftAP `SUM1-DBG` / `192.168.4.1`) and supports remote testing
+and RAM-staged Wi-Fi OTA via `scripts/s1_debug.py`. SUM-1 always boots in
+**USB Device** mode first and stays there if a computer configures it within
+1.5 s, so you can always reflash it (or go back to VizardFM / stock) over USB.
 
 ## Spike controls
 
