@@ -46,6 +46,7 @@ typedef struct {
     uint16_t mps;        /* wMaxPacketSize */
     uint32_t rate;       /* Hz */
     uint8_t  hub_port;   /* 0 = root, 1..7 = hub port */
+    uint64_t dev_id;     /* 64-bit USB fingerprint (+ port tiebreak on collision) */
 } s1_ch_cfg_t;
 
 typedef struct {

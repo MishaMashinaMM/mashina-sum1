@@ -74,6 +74,7 @@ static uint32_t g_flash_jedec;
 #include "wifi/wifi_ip.c"
 
 #include "../../mix/s1_mixer.h"
+#include "../../store/s1_store.h"
 #include "../../ui/s1_text.h"
 #include "../../ui/s1_ui.h"
 #include "../../debug/s1_diag.h"
@@ -83,8 +84,13 @@ s1_mixer_t       g_s1_mixer;
 static s1_ui_t   g_s1_ui;
 static s1_diag_t g_s1_diag;
 static s1_rpc_t  g_s1_rpc;
+static s1_store_t g_s1_store;
+static uint8_t   g_auto_save_on = 1u;
 static uint8_t   g_ota_ram_buf[S1_OTA_MAX_SLOTS * S1_OTA_SECTOR_SIZE] __attribute__((aligned(4)));
 static int32_t   g_alnk_buf[2u * S1_AUDIO_HALF_WORDS] __attribute__((aligned(16)));
+
+static void s1_on_usb_ch_added(uint8_t ch, uint64_t dev_id);
+static void s1_on_usb_ch_removing(uint8_t ch, uint64_t dev_id);
 
 #include "s1_usb_host.h"
 
@@ -332,6 +338,72 @@ static int rpc_flash_read(void *ctx, uint32_t off, void *dst, uint32_t n) {
     (void)ctx;
     return fl_read(off, dst, n);
 }
+
+typedef struct {
+    bool usb_was_run;
+} s1_flash_ctx_t;
+static s1_flash_ctx_t g_flash_ctx;
+
+static int store_fl_read(uint32_t off, uint8_t *dst, uint32_t len, void *ctx) {
+    (void)ctx;
+    return g_flash_ok ? fl_read(off, dst, len) : -1;
+}
+static int store_fl_erase4k(uint32_t off, void *ctx) {
+    (void)ctx;
+    uint32_t took = 0u;
+    return g_flash_ok ? fl_erase4k(off, &took) : -1;
+}
+static int store_fl_write(uint32_t off, const uint8_t *src, uint32_t len, void *ctx) {
+    (void)ctx;
+    return g_flash_ok ? fl_write(off, src, len) : -1;
+}
+static void store_before_write(void *ctx) {
+    ((s1_flash_ctx_t *)ctx)->usb_was_run = s1h_bus_lock();
+}
+static void store_after_write(void *ctx) {
+    s1h_bus_unlock(((s1_flash_ctx_t *)ctx)->usb_was_run);
+}
+static void store_before_erase(void *ctx) {
+    (void)ctx;
+    /* Silence DAC DMA ring before IRQ-off NOR sector erase (~8-17 ms) */
+    memset(g_alnk_buf, 0, sizeof(g_alnk_buf));
+    __asm__ volatile("csync" ::: "memory");
+}
+
+static void s1_on_usb_ch_added(uint8_t ch, uint64_t dev_id) {
+    bool loaded = s1_store_apply_channel(&g_s1_store, &g_s1_mixer, ch, dev_id);
+    s1_store_sync_clean(&g_s1_store, &g_s1_mixer, &s1h_sched);
+    if (loaded) {
+        s1_diag_log(&g_s1_diag, fm1_ms, "CH%u RESTORED %08lx",
+                    (unsigned)(ch + 1u), (unsigned long)(dev_id & 0xFFFFFFFFu));
+    }
+}
+
+static void s1_on_usb_ch_removing(uint8_t ch, uint64_t dev_id) {
+    if (dev_id == 0ULL) return;
+    if (g_s1_store.dirty) {
+        s1_store_capture_channel(&g_s1_store, &g_s1_mixer, ch, dev_id);
+        g_s1_store.profile_dirty = 1u;
+        g_s1_store.last_edit_ms  = fm1_ms;
+    }
+}
+
+static int s1_commit_store(uint32_t now_ms) {
+    if (!g_flash_ok) return -1;
+    s1_store_capture_all(&g_s1_store, &g_s1_mixer, &s1h_sched);
+    int rc = s1_store_save(&g_s1_store);
+    if (rc == 0) {
+        g_s1_store.last_save_ms = now_ms;
+        s1_store_mark_clean(&g_s1_store, &g_s1_mixer, &s1h_sched);
+        s1_diag_log(&g_s1_diag, now_ms, "FLASH SAVED #%lu S%u.%u",
+                    (unsigned long)g_s1_store.blob.seq,
+                    (unsigned)g_s1_store.active_sec,
+                    (unsigned)g_s1_store.active_slot);
+    } else {
+        s1_diag_log(&g_s1_diag, now_ms, "FLASH SAVE ERR %d", rc);
+    }
+    return rc;
+}
 static void rpc_get_hw(void *ctx, s1_hw_info_t *out) {
     (void)ctx;
     out->host_on     = s1h.on;
@@ -403,6 +475,7 @@ static void s1_fill_sys_status(s1_sys_status_t *sys) {
     sys->usb_run      = s1h.run;
     sys->midi_clk_on  = s1h.midi_clk_on;
     sys->midi_out_cnt = s1h_midi_active_count();
+    sys->auto_save_on = g_auto_save_on;
     sys->usb_err      = s1h.last_err;
 
     sys->wifi_mode    = s1_wifi_get_mode();
@@ -475,6 +548,21 @@ static void s1_main(void) {
     s1_ui_init(&g_s1_ui);
     s1_diag_init(&g_s1_diag);
     s1_sched_init(&s1h_sched, S1_POLL_BULK_EMU);
+
+    static const s1_store_io_t k_store_io = {
+        .read         = store_fl_read,
+        .erase4k      = store_fl_erase4k,
+        .write        = store_fl_write,
+        .before_write = store_before_write,
+        .after_write  = store_after_write,
+        .before_erase = store_before_erase,
+        .ctx          = &g_flash_ctx,
+    };
+    s1_store_init(&g_s1_store, &k_store_io);
+    if (g_flash_ok && s1_store_load(&g_s1_store)) {
+        s1_store_apply_master(&g_s1_store, &g_s1_mixer);
+    }
+    s1_store_mark_clean(&g_s1_store, &g_s1_mixer, &s1h_sched);
     snprintf(s1h.last_err, sizeof(s1h.last_err), "-");
 
     /* Start ALNK0 CS4344 44.1 kHz DAC DMA (prio 3) + TIMER5 10 kHz USB/Input ISR (prio 4)
@@ -501,6 +589,13 @@ static void s1_main(void) {
                 g_ota_ram_buf, S1_OTA_MAX_SLOTS, &k_rpc_ops, NULL);
     s1_wifi_init(&g_s1_rpc);
     s1_diag_log(&g_s1_diag, fm1_ms, "BOOT %s FL=%06x", S1_VERSION, (unsigned)g_flash_jedec);
+    if (g_s1_store.has_valid) {
+        s1_diag_log(&g_s1_diag, fm1_ms, "STORE #%lu S%u.%u BPM=%u",
+                    (unsigned long)g_s1_store.blob.seq,
+                    (unsigned)g_s1_store.active_sec,
+                    (unsigned)g_s1_store.active_slot,
+                    (unsigned)g_s1_mixer.bpm);
+    }
 
     /* Default to AUTO (USB Host with automatic PC Device fallback) and MIDI Clock ON */
     s1h.role        = S1_USB_ROLE_AUTO;
@@ -592,15 +687,36 @@ static void s1_main(void) {
             s1_fill_sys_status(&sys);
 
             s1_ui_actions_t act;
+            uint8_t was_pot_init = g_s1_ui.master_pot_init;
             s1_ui_process_input(&g_s1_ui, &in, &g_s1_mixer, &s1h_sched, &sys, now, &act);
+            if (!was_pot_init && g_s1_ui.master_pot_init) {
+                /* Initial sync to physical MASTER pot hardware position is not an edit */
+                s1_store_sync_clean(&g_s1_store, &g_s1_mixer, &s1h_sched);
+            }
 
-            if (act.set_usb_role)    s1h_set_role(act.new_usb_role);
-            if (act.set_poll_mode)   s1h_set_mode(act.new_poll_mode);
-            if (act.trigger_rescan)  s1h_rescan();
-            if (act.set_wifi_mode)   s1_wifi_set_mode(act.new_wifi_mode);
-            if (act.toggle_midi_clk) s1h.midi_clk_on = s1h.midi_clk_on ? 0u : 1u;
+            if (act.set_usb_role)     s1h_set_role(act.new_usb_role);
+            if (act.set_poll_mode)    s1h_set_mode(act.new_poll_mode);
+            if (act.trigger_rescan)   s1h_rescan();
+            if (act.set_wifi_mode)    s1_wifi_set_mode(act.new_wifi_mode);
+            if (act.toggle_midi_clk)  s1h.midi_clk_on = s1h.midi_clk_on ? 0u : 1u;
+            if (act.toggle_auto_save) g_auto_save_on = g_auto_save_on ? 0u : 1u;
             if (act.midi_transport == 1u)      s1h_midi_queue_rt(0xFAu); /* MIDI Start */
             else if (act.midi_transport == 2u) s1h_midi_queue_rt(0xFCu); /* MIDI Stop */
+
+            if (act.trigger_save) {
+                if (!g_flash_ok) {
+                    s1_ui_hud(&g_s1_ui, "NO FLASH!", now);
+                } else if (s1_commit_store(now) != 0) {
+                    s1_ui_hud(&g_s1_ui, "SAVE ERR!", now);
+                }
+            } else if (g_flash_ok &&
+                       s1_store_poll_dirty(&g_s1_store, &g_s1_mixer, &s1h_sched,
+                                           now, g_auto_save_on != 0u)) {
+                if (s1_commit_store(now) == 0) {
+                    s1_ui_hud(&g_s1_ui, "AUTO SAVED", now);
+                }
+            }
+            g_s1_ui.save_dirty = g_s1_store.dirty;
 
             s1_leds_t leds;
             s1_ui_compute_leds(&g_s1_ui, &g_s1_mixer, &leds);

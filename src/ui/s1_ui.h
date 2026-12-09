@@ -88,7 +88,8 @@ enum {
     S1_GLO_WIFI       = 3,
     S1_GLO_DAC_OUT    = 4,
     S1_GLO_MIDI_CLK   = 5,
-    S1_GLO_COUNT      = 6
+    S1_GLO_AUTO_SAVE  = 6,
+    S1_GLO_COUNT      = 7
 };
 
 /* Snapshot of hardware/system status passed into UI render & LED calculation */
@@ -103,6 +104,7 @@ typedef struct {
     uint8_t        usb_run;
     uint8_t        midi_clk_on;      /* 1 = USB-MIDI BPM clock enabled */
     uint8_t        midi_out_cnt;     /* number of MIDI-clock-capable devices attached */
+    uint8_t        auto_save_on;     /* 1 = debounced 5s auto-save to flash enabled */
     const char    *usb_err;
 
     s1_wifi_mode_t wifi_mode;
@@ -139,6 +141,8 @@ typedef struct {
     s1_wifi_mode_t new_wifi_mode;
     uint8_t        toggle_midi_clk;
     uint8_t        midi_transport;   /* 0=none, 1=START (0xFA), 2=STOP (0xFC) */
+    uint8_t        trigger_save;     /* 1 = manual flash save requested (SAVE button) */
+    uint8_t        toggle_auto_save; /* 1 = toggle GLO -> AUTO SAVE */
 } s1_ui_actions_t;
 
 /* LED brightness levels: 0=off, 1=faint dim, 2=full bright */
@@ -185,7 +189,8 @@ typedef struct {
     uint8_t     last_master_pot;
     uint8_t     master_pot_init;
 
-    /* Transient HUD banner (1.5 s) */
+    /* Transient HUD banner (1.5 s) + persistence indicator */
+    uint8_t     save_dirty;
     char        hud_msg[40];
     uint32_t    hud_until_ms;
 } s1_ui_t;

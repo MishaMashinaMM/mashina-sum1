@@ -132,6 +132,9 @@ static s1_sched_t s1h_sched;
 
 static void s1h_mixer_clear_all(void) {
     for (uint8_t i = 0; i < S1_MAX_CH; i++) {
+        if (s1h_sched.occupied[i]) {
+            s1_on_usb_ch_removing(i, s1h_sched.cfg[i].dev_id);
+        }
         s1_mixer_set_channel_source(&g_s1_mixer, i, false, S1_DAC_RATE);
     }
 }
@@ -340,7 +343,9 @@ static void s1h_add_midi_out(const vuh_dev_t *dev, uint8_t addr, uint8_t port) {
 
 static void s1h_remove_channel(uint8_t idx) {
     if (idx >= S1_MAX_CH || !s1h_sched.occupied[idx]) return;
-    uint8_t port = s1h_sched.cfg[idx].hub_port;
+    uint8_t  port   = s1h_sched.cfg[idx].hub_port;
+    uint64_t dev_id = s1h_sched.cfg[idx].dev_id;
+    s1_on_usb_ch_removing(idx, dev_id);
     s1_sched_remove(&s1h_sched, idx);
     /* Deactivate channel source WITHOUT clearing user level/pan/FX/Anti-FB! */
     s1_mixer_set_channel_source(&g_s1_mixer, idx, false, S1_DAC_RATE);
@@ -348,8 +353,28 @@ static void s1h_remove_channel(uint8_t idx) {
     s1_diag_log(&g_s1_diag, fm1_ms, "CH%u REMOVED (P%u)", (unsigned)(idx + 1u), (unsigned)port);
 }
 
+static uint8_t s1h_get_str(uint8_t addr, uint8_t mps, uint8_t idx, uint8_t *out, uint8_t max_len) {
+    if (!idx || !out || max_len == 0u) return 0u;
+    uint8_t buf[64];
+    int r = s1h_ctl(addr, 0x80u, 6u, (uint16_t)(0x0300u | idx), 0x0409u, sizeof(buf), buf, mps);
+    if (r < 4 || buf[1] != 0x03u) {
+        r = s1h_ctl(addr, 0x80u, 6u, (uint16_t)(0x0300u | idx), 0u, sizeof(buf), buf, mps);
+    }
+    if (r < 4 || buf[1] != 0x03u) return 0u;
+    uint8_t blen = buf[0];
+    if (blen > (uint8_t)r) blen = (uint8_t)r;
+    if (blen <= 2u) return 0u;
+    uint8_t plen = (uint8_t)(blen - 2u);
+    if (plen > max_len) plen = max_len;
+    memcpy(out, buf + 2, plen);
+    return plen;
+}
+
 /* Enumerate one device at address 0 -> new address; returns 1 = audio ready, 2 = hub, 3 = midi-only, 0 = skip */
-static int s1h_probe_one(uint8_t depth, uint8_t port, vuh_dev_t *dev, uint8_t *addr_out, uint8_t *mps_out, uint8_t *cfgval_out) {
+static int s1h_probe_one(uint8_t depth, uint8_t port, vuh_dev_t *dev,
+                         uint8_t *addr_out, uint8_t *mps_out, uint8_t *cfgval_out,
+                         uint64_t *dev_id_out) {
+    if (dev_id_out) *dev_id_out = 0ULL;
     uint8_t d8[8];
     uint8_t addr = s1h.next_addr++;
     int r = s1h_ctl(0u, 0x80u, 6u, 0x0100u, 0u, 8u, d8, 8u);   /* GET_DESCRIPTOR(device, 8) */
@@ -401,10 +426,33 @@ static int s1h_probe_one(uint8_t depth, uint8_t port, vuh_dev_t *dev, uint8_t *a
     s1_diag_log(&g_s1_diag, fm1_ms, "P%u A%u UAC EP%u %uHz %ux%u",
                 (unsigned)port, (unsigned)addr, (unsigned)dev->uac_in_ep,
                 (unsigned)dev->uac_rate, (unsigned)dev->uac_channels, (unsigned)(dev->uac_subframe * 8u));
+    if (dev_id_out) {
+        uint8_t d18[18];
+        memset(d18, 0, sizeof(d18));
+        int dr = s1h_ctl(addr, 0x80u, 6u, 0x0100u, 0u, 18u, d18, mps);
+        uint16_t vid = 0u, pid = 0u, bcd = 0u;
+        uint8_t prod_buf[62], ser_buf[62];
+        uint8_t prod_len = 0u, ser_len = 0u;
+        if (dr >= 18) {
+            vid = (uint16_t)(d18[8]  | ((uint16_t)d18[9]  << 8));
+            pid = (uint16_t)(d18[10] | ((uint16_t)d18[11] << 8));
+            bcd = (uint16_t)(d18[12] | ((uint16_t)d18[13] << 8));
+            prod_len = s1h_get_str(addr, mps, d18[15], prod_buf, sizeof(prod_buf));
+            ser_len  = s1h_get_str(addr, mps, d18[16], ser_buf,  sizeof(ser_buf));
+        }
+        uint32_t rate = dev->uac_rate ? dev->uac_rate : 44100u;
+        uint8_t  chs  = dev->uac_channels ? dev->uac_channels : 2u;
+        uint8_t  subf = (dev->uac_subframe == 3u) ? 3u : 2u;
+        *dev_id_out = s1_usb_dev_fingerprint(vid, pid, bcd, rate, chs, subf,
+                                             prod_buf, prod_len, ser_buf, ser_len);
+        s1_diag_log(&g_s1_diag, fm1_ms, "P%u ID %04x:%04x %08lx%08lx",
+                    (unsigned)port, (unsigned)vid, (unsigned)pid,
+                    (unsigned long)(*dev_id_out >> 32), (unsigned long)(*dev_id_out & 0xFFFFFFFFu));
+    }
     return 1;
 }
 
-static int s1h_add_channel(const vuh_dev_t *dev, uint8_t addr, uint8_t port) {
+static int s1h_add_channel(const vuh_dev_t *dev, uint8_t addr, uint8_t port, uint64_t dev_id) {
     s1_ch_cfg_t c;
     c.addr     = addr;
     c.ep       = dev->uac_in_ep;
@@ -414,11 +462,32 @@ static int s1h_add_channel(const vuh_dev_t *dev, uint8_t addr, uint8_t port) {
     c.mps      = dev->uac_mps;
     c.rate     = dev->uac_rate ? dev->uac_rate : 44100u;
     c.hub_port = port;
+    c.dev_id   = dev_id;
     /* Option 1: 1:1 hub-port mapping (Port 1..4 -> CH1..CH4), preserving existing FX/levels */
     bool was_run = s1h_bus_lock();
     int slot = s1_sched_pick_slot(&s1h_sched, port);
-    if (slot >= 0 && s1_sched_set_slot(&s1h_sched, (uint8_t)slot, &c)) {
-        s1_mixer_set_channel_source(&g_s1_mixer, (uint8_t)slot, true, c.rate);
+    if (slot >= 0) {
+        uint64_t eff_id = dev_id;
+        if (eff_id != 0ULL) {
+            bool coll;
+            do {
+                coll = false;
+                for (uint8_t i = 0; i < S1_MAX_CH; i++) {
+                    if (i != (uint8_t)slot && s1h_sched.occupied[i] && s1h_sched.cfg[i].dev_id == eff_id) {
+                        coll = true;
+                        break;
+                    }
+                }
+                if (coll) eff_id = s1_usb_dev_port_tiebreak(eff_id, port);
+            } while (coll);
+        }
+        c.dev_id = eff_id;
+        if (s1_sched_set_slot(&s1h_sched, (uint8_t)slot, &c)) {
+            s1_on_usb_ch_added((uint8_t)slot, eff_id);
+            s1_mixer_set_channel_source(&g_s1_mixer, (uint8_t)slot, true, c.rate);
+        } else {
+            slot = -1;
+        }
     } else {
         slot = -1;
     }
@@ -479,14 +548,15 @@ static int s1h_hub_port(uint8_t p) {
         s1h.next_addr = (uint8_t)(S1H_FIRST_ADDR + p);                       /* unique address per port */
         vuh_dev_t dev;
         uint8_t daddr = 0u, dmps = 8u, dcfg = 1u;
-        int pr = s1h_probe_one(1u, p, &dev, &daddr, &dmps, &dcfg);
+        uint64_t dev_id = 0ULL;
+        int pr = s1h_probe_one(1u, p, &dev, &daddr, &dmps, &dcfg, &dev_id);
         if (pr == 1) {
             if (p < 8u) {
                 s1h.port_rej_mask    &= (uint8_t)~(1u << p);
                 s1h.port_retry_cnt[p] = 0u;
                 s1h.port_retry_ms[p]  = 0u;
             }
-            return s1h_add_channel(&dev, daddr, p);
+            return s1h_add_channel(&dev, daddr, p, dev_id);
         }
         if (pr == 3) {
             if (p < 8u) {
@@ -965,13 +1035,14 @@ static void s1h_enumerate_all(void) {
         s1h.answered  = 0u;
         vuh_dev_t dev;
         uint8_t addr = 0u, mps = 8u, cfgval = 1u;
-        int r = s1h_probe_one(0u, 0u, &dev, &addr, &mps, &cfgval);
+        uint64_t dev_id = 0ULL;
+        int r = s1h_probe_one(0u, 0u, &dev, &addr, &mps, &cfgval, &dev_id);
         if (r == 2) {
             s1h_hub_enumerate(addr, mps, cfgval);
             break;
         }
         if (r == 1) {
-            s1h_add_channel(&dev, addr, 0u);
+            s1h_add_channel(&dev, addr, 0u, dev_id);
             break;
         }
         if (s1h.answered) break;

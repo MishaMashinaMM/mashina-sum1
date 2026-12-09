@@ -98,6 +98,7 @@ See [Settings (GLO screen)](#settings-glo-screen).
 | **PRESETS** knob | Tempo (BPM) | Tempo (BPM) |
 | **SEQ** | Start / stop the tempo clock | Same |
 | **ARP** | Tap tempo (tap twice or more) | Same |
+| **SAVE** | Save BPM, Master, and connected USB device profiles to flash immediately | Same |
 | **OCT− / OCT+** | Home ↔ USB Tech | Same |
 | **GLO** | Settings screen | Same |
 | **HOME** | Leaves USB Tech / GLO; pressed on Home it returns to Master scope and Mix Levels | Same |
@@ -181,10 +182,30 @@ Anti-Feedback for that input.
   starts to glow). The other channels may pause for roughly a tenth of a second
   while the hub switches the new port on — this happens once, then audio is
   smooth again.
-- **Re-plugging into the same port** restores that channel's volume, pan, effects and
-  Anti-Feedback.
+- **Remembered devices:** if that USB audio device was saved before, SUM-1
+  recognizes it by its USB device ID and restores its volume, pan, mute, solo,
+  effects, and Anti-Feedback — even on a different hub port. New devices start
+  with clean defaults.
 - You don't need to press anything to rescan; the **RESCAN** item in GLO is only a
   manual fallback.
+
+## Saving settings and device memory
+
+- **What gets saved:** tempo (**BPM**), Master controls (**trim**, **balance**,
+  **mute**, **Master FX**), and up to **16 remembered USB devices** (each
+  device's **volume**, **pan**, **mute**, **solo**, **effects**, and
+  **Anti-Feedback**). Global setup options (**USB ROLE**, **USB POLL**,
+  **WIFI**, **DAC OUT**, **MIDI CLK**, **AUTO SAVE**) intentionally reset to
+  their boot defaults on power-up.
+- **Automatic save:** enabled by default (`AUTO SAVE: ON (5S)` in GLO). When you
+  change any saved setting, **SAVE** glows bright amber and writes cleanly to
+  flash **5 seconds** after your last adjustment.
+- **Manual save:** press **SAVE** at any time (from any screen) to write
+  immediately; the **SAVE** LED dims once everything is saved.
+- **Unrecognized vs. identical devices:** plugging in a different USB device
+  loads clean defaults rather than reusing another device's effects. If two
+  identical devices without unique USB serial numbers are plugged in at the
+  same time, SUM-1 keeps them separate using their hub port as a tie-breaker.
 
 ## Settings (GLO screen)
 
@@ -199,6 +220,7 @@ knob; change values with **SELECT** (knob or button), **OCT−/OCT+** or **K2**.
 | **WIFI** | `OFF` / `SOFTAP` / `STA` | Hotspot, join saved network, or off. Shows the IP address and firmware version. |
 | **DAC OUT** | `ON (3.5MM)` / `MUTED` | Master switch for the 3.5 mm output. |
 | **MIDI CLK** | `ON (24PPQN)` / `OFF` | Send tempo clock to MIDI devices. |
+| **AUTO SAVE** | `ON (5S)` / `OFF` | Automatically save BPM, Master, and device profiles 5 seconds after edits. |
 
 The header shows `SUM-1 v<version>` so you can always see which firmware is running.
 

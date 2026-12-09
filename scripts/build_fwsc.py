@@ -30,6 +30,7 @@ C_SRCS = [
     "src/platform/fm1/s1_libc.c",
     "src/mix/s1_stream.c",
     "src/mix/s1_mixer.c",
+    "src/store/s1_store.c",
     "src/ui/s1_text.c",
     "src/ui/s1_ui.c",
     "src/debug/s1_diag.c",

@@ -8,6 +8,7 @@
 #include "usb/uac_host_desc.h"
 #include "mix/s1_stream.h"
 #include "mix/s1_mixer.h"
+#include "store/s1_store.h"
 #include "ui/s1_text.h"
 #include "ui/s1_ui.h"
 #include "debug/s1_wifi_cfg.h"
@@ -904,9 +905,36 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1550u, &act);
     assert(ui.glo_sel == S1_GLO_MIDI_CLK);
 
+    /* SAVE button triggers manual save from any screen; LED brightens when dirty */
+    assert(leds.btn[S1_BTN_SAVE] == 1u);
+    ui.save_dirty = 1u;
+    s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(leds.btn[S1_BTN_SAVE] == 2u);
+
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_SAVE);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1590u, &act);
+    assert(act.trigger_save == 1u);
+
+    /* Advance to GLO -> AUTO SAVE row and toggle */
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_PRESETS] = +1;
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1595u, &act);
+    assert(ui.glo_sel == S1_GLO_AUTO_SAVE);
+
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_SEL);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1600u, &act);
+    assert(act.toggle_auto_save == 1u);
+
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_PRESETS] = -1;
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1610u, &act);
+    assert(ui.glo_sel == S1_GLO_MIDI_CLK);
+
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_SEL);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1620u, &act);
     assert(act.toggle_midi_clk == 1u);
 
     /* Render all 3 screens to verify zero crashes & non-blank output */
@@ -928,6 +956,226 @@ static void test_ui_controls_leds_and_screens(void) {
     assert(fb[10 * S1_FB_W + 10] != 0u);
 }
 
+typedef struct {
+    uint8_t  mem[2u * S1_STORE_SECTOR_SIZE];
+    uint32_t erase_calls;
+    uint32_t write_calls;
+    uint32_t before_erase_calls;
+    uint32_t lock_depth;
+} mock_flash_t;
+
+static int mock_fl_map(uint32_t off, uint32_t len, uint32_t *idx_out) {
+    if (off >= S1_STORE_SEC0 && (off - S1_STORE_SEC0) + len <= S1_STORE_SECTOR_SIZE) {
+        *idx_out = off - S1_STORE_SEC0;
+        return 0;
+    }
+    if (off >= S1_STORE_SEC1 && (off - S1_STORE_SEC1) + len <= S1_STORE_SECTOR_SIZE) {
+        *idx_out = S1_STORE_SECTOR_SIZE + (off - S1_STORE_SEC1);
+        return 0;
+    }
+    return -1;
+}
+
+static int mock_fl_read(uint32_t off, uint8_t *dst, uint32_t len, void *ctx) {
+    mock_flash_t *mf = (mock_flash_t *)ctx;
+    uint32_t idx = 0u;
+    if (mock_fl_map(off, len, &idx) != 0) return -1;
+    memcpy(dst, &mf->mem[idx], len);
+    return 0;
+}
+
+static int mock_fl_erase4k(uint32_t off, void *ctx) {
+    mock_flash_t *mf = (mock_flash_t *)ctx;
+    uint32_t idx = 0u;
+    if (mock_fl_map(off, S1_STORE_SECTOR_SIZE, &idx) != 0) return -1;
+    if ((idx % S1_STORE_SECTOR_SIZE) != 0u) return -1;
+    assert(mf->lock_depth == 1u);
+    memset(&mf->mem[idx], 0xFF, S1_STORE_SECTOR_SIZE);
+    mf->erase_calls++;
+    return 0;
+}
+
+static int mock_fl_write(uint32_t off, const uint8_t *src, uint32_t len, void *ctx) {
+    mock_flash_t *mf = (mock_flash_t *)ctx;
+    uint32_t idx = 0u;
+    if (mock_fl_map(off, len, &idx) != 0) return -1;
+    assert(mf->lock_depth == 1u);
+    for (uint32_t i = 0; i < len; i++) {
+        /* Genuine NOR flash can only clear 1 -> 0 bits without an erase */
+        mf->mem[idx + i] &= src[i];
+    }
+    mf->write_calls++;
+    return 0;
+}
+
+static void mock_fl_before_write(void *ctx) {
+    mock_flash_t *mf = (mock_flash_t *)ctx;
+    assert(mf->lock_depth == 0u);
+    mf->lock_depth++;
+}
+
+static void mock_fl_after_write(void *ctx) {
+    mock_flash_t *mf = (mock_flash_t *)ctx;
+    assert(mf->lock_depth == 1u);
+    mf->lock_depth--;
+}
+
+static void mock_fl_before_erase(void *ctx) {
+    mock_flash_t *mf = (mock_flash_t *)ctx;
+    mf->before_erase_calls++;
+}
+
+static void test_store_persistence_and_usb_profiles(void) {
+    mock_flash_t mf;
+    memset(mf.mem, 0xFF, sizeof(mf.mem));
+    mf.erase_calls = mf.write_calls = mf.before_erase_calls = mf.lock_depth = 0u;
+
+    s1_store_io_t io = {
+        .read         = mock_fl_read,
+        .erase4k      = mock_fl_erase4k,
+        .write        = mock_fl_write,
+        .before_write = mock_fl_before_write,
+        .after_write  = mock_fl_after_write,
+        .before_erase = mock_fl_before_erase,
+        .ctx          = &mf,
+    };
+
+    /* 1. Fingerprints & tie-breaker */
+    const uint8_t ser1[] = "SN-ALPHA";
+    const uint8_t ser2[] = "SN-BETA";
+    const uint8_t prod[] = "FM-1 Synth";
+    uint64_t id_a = s1_usb_dev_fingerprint(0x1234u, 0x5678u, 0x0100u, 44100u, 2u, 2u, prod, 10u, ser1, 8u);
+    uint64_t id_b = s1_usb_dev_fingerprint(0x1234u, 0x5678u, 0x0100u, 44100u, 2u, 2u, prod, 10u, ser2, 7u);
+    uint64_t id_c = s1_usb_dev_fingerprint(0x046Du, 0x0825u, 0x0012u, 16000u, 1u, 2u, NULL, 0u, NULL, 0u);
+    assert(id_a != 0ULL && id_b != 0ULL && id_c != 0ULL);
+    assert(id_a != id_b && id_a != id_c);
+    uint64_t id_dup1 = s1_usb_dev_port_tiebreak(id_c, 1u);
+    uint64_t id_dup2 = s1_usb_dev_port_tiebreak(id_c, 2u);
+    assert(id_dup1 != id_c && id_dup2 != id_c && id_dup1 != id_dup2);
+
+    /* 2. Fresh flash returns false */
+    s1_store_t st;
+    s1_mixer_t mix;
+    s1_sched_t sched;
+    s1_store_init(&st, &io);
+    s1_mixer_init(&mix);
+    s1_sched_init(&sched, S1_POLL_BULK_EMU);
+    assert(!s1_store_load(&st));
+
+    /* 2b. RAM-captured hot-unplug profile restores even before first flash save */
+    mix.ch[0].level = 142u;
+    s1_store_capture_channel(&st, &mix, 0u, id_c);
+    assert(s1_store_apply_channel(&st, &mix, 3u, id_c));
+    assert(mix.ch[3].level == 142u);
+    s1_store_init(&st, &io);
+    s1_mixer_init(&mix);
+
+    /* 3. Edit Master + 2 USB devices, save to slot 0 of SEC0 (no erase needed on erased flash) */
+    s1_ch_cfg_t c1 = { .addr = 2u, .ep = 1u, .interval = 1u, .channels = 2u, .subframe = 2u, .mps = 192u, .rate = 44100u, .hub_port = 1u, .dev_id = id_a };
+    s1_ch_cfg_t c2 = { .addr = 3u, .ep = 2u, .interval = 1u, .channels = 1u, .subframe = 2u, .mps = 64u,  .rate = 16000u, .hub_port = 2u, .dev_id = id_b };
+    assert(s1_sched_set_slot(&sched, 0u, &c1));
+    assert(s1_sched_set_slot(&sched, 1u, &c2));
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+    s1_mixer_set_channel_source(&mix, 1u, true, 16000u);
+
+    mix.bpm = 144u;
+    mix.bpm_running = 1u; /* transport state should NOT auto-run on next boot */
+    mix.dac_enabled = 0u; /* GLO setting should NOT persist */
+    mix.master_trim = 175u;
+    mix.master_mute = 1u;
+    mix.master_pan  = -24;
+    mix.master_fx[S1_FX_ECHO].p[0] = 90u;
+    mix.master_fx[S1_FX_ECHO].p[2] = 150u;
+
+    mix.ch[0].level = 123u;
+    mix.ch[0].pan   = 32;
+    mix.ch[0].afb.p[0] = 75u;
+    mix.ch[0].fx[S1_FX_LPF].p[0] = 160u;
+    mix.ch[1].level = 88u;
+    mix.ch[1].solo  = 1u;
+
+    s1_store_capture_all(&st, &mix, &sched);
+    assert(s1_store_save(&st) == 0);
+    assert(mf.lock_depth == 0u);
+    assert(mf.erase_calls == 0u);
+    assert(st.active_sec == 0u && st.active_slot == 0u && st.blob.seq == 1u);
+
+    /* 4. Reboot cleanly, verify Master restored, non-GLO invariant, and port-independent USB match */
+    s1_store_t st2;
+    s1_mixer_t mix2;
+    s1_store_init(&st2, &io);
+    s1_mixer_init(&mix2);
+    assert(s1_store_load(&st2));
+    s1_store_apply_master(&st2, &mix2);
+    assert(mix2.bpm == 144u);
+    assert(mix2.master_trim == 175u);
+    assert(mix2.master_mute == 1u);
+    assert(mix2.master_pan == -24);
+    assert(mix2.master_fx[S1_FX_ECHO].p[0] == 90u && mix2.master_fx[S1_FX_ECHO].p[2] == 150u);
+    assert(mix2.dac_enabled == 1u); /* GLO default preserved */
+    assert(mix2.bpm_running == 0u); /* Transport stopped at boot */
+
+    /* Attach device A on a DIFFERENT slot (CH3) -> profile follows device ID */
+    assert(s1_store_apply_channel(&st2, &mix2, 2u, id_a));
+    assert(mix2.ch[2].level == 123u && mix2.ch[2].pan == 32);
+    assert(mix2.ch[2].afb.p[0] == 75u && mix2.ch[2].fx[S1_FX_LPF].p[0] == 160u);
+
+    /* Attach unknown device C on CH3 -> cleanly resets to defaults */
+    assert(!s1_store_apply_channel(&st2, &mix2, 2u, id_c));
+    assert(mix2.ch[2].level == 200u && mix2.ch[2].pan == 0 && mix2.ch[2].afb.p[0] == 0u && mix2.ch[2].fx[S1_FX_LPF].p[0] == 0u);
+
+    /* 5. Append slots 1..3 in SEC0, slots 0..3 in SEC1 (already 0xFF), then roll over to SEC0 with 1 erase */
+    for (uint32_t k = 2u; k <= 4u; k++) {
+        mix2.bpm = (uint16_t)(100u + k);
+        s1_store_capture_all(&st2, &mix2, NULL);
+        assert(s1_store_save(&st2) == 0);
+        assert(mf.erase_calls == 0u);
+        assert(st2.active_sec == 0u && st2.active_slot == k - 1u);
+    }
+    for (uint32_t k = 5u; k <= 8u; k++) {
+        mix2.bpm = (uint16_t)(100u + k);
+        s1_store_capture_all(&st2, &mix2, NULL);
+        assert(s1_store_save(&st2) == 0);
+        assert(mf.erase_calls == 0u);
+        assert(st2.active_sec == 1u && st2.active_slot == k - 5u && st2.blob.seq == k);
+    }
+    mix2.bpm = 109u;
+    s1_store_capture_all(&st2, &mix2, NULL);
+    assert(s1_store_save(&st2) == 0);
+    assert(mf.erase_calls == 1u && mf.before_erase_calls == 1u);
+    assert(st2.active_sec == 0u && st2.active_slot == 0u && st2.blob.seq == 9u);
+
+    /* 6. Power-loss corruption of newest slot (SEC0 slot 0) falls back to seq=8 in SEC1 slot 3 */
+    mf.mem[16u] ^= 0x5Au;
+    s1_store_t st3;
+    s1_store_init(&st3, &io);
+    assert(s1_store_load(&st3));
+    assert(st3.blob.seq == 8u && st3.active_sec == 1u && st3.active_slot == 3u);
+    assert(st3.blob.bpm == 108u);
+
+    /* 7. 16-profile LRU eviction */
+    for (uint32_t i = 0u; i < 17u; i++) {
+        mix2.ch[0].level = (uint8_t)(50u + i);
+        s1_store_capture_channel(&st3, &mix2, 0u, 0xAAA000ULL + i);
+    }
+    assert(!s1_store_apply_channel(&st3, &mix2, 1u, 0xAAA000ULL));      /* oldest evicted */
+    assert(s1_store_apply_channel(&st3, &mix2, 1u, 0xAAA010ULL));       /* newest present */
+    assert(mix2.ch[1].level == 66u);
+
+    /* 8. 5 s debounced auto-save */
+    s1_sched_init(&sched, S1_POLL_BULK_EMU);
+    s1_store_mark_clean(&st3, &mix2, &sched);
+    assert(!s1_store_poll_dirty(&st3, &mix2, &sched, 1000u, true));
+    mix2.bpm = 132u;
+    assert(!s1_store_poll_dirty(&st3, &mix2, &sched, 2000u, true));
+    assert(st3.dirty == 1u);
+    assert(!s1_store_poll_dirty(&st3, &mix2, &sched, 6999u, true));
+    mix2.bpm = 133u; /* edit resets debounce window */
+    assert(!s1_store_poll_dirty(&st3, &mix2, &sched, 7500u, true));
+    assert(!s1_store_poll_dirty(&st3, &mix2, &sched, 11000u, false)); /* disabled when OFF */
+    assert(s1_store_poll_dirty(&st3, &mix2, &sched, 12500u, true));
+}
+
 int main(void) {
     test_fm1_descriptor();
     test_scheduler_round_robin();
@@ -940,6 +1188,7 @@ int main(void) {
     test_mixer_multirate_and_fx();
     test_mixer_fx_stress_and_headroom();
     test_ui_controls_leds_and_screens();
-    printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX, UI/GLO/LEDs)\n");
+    test_store_persistence_and_usb_profiles();
+    printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX, UI/GLO/LEDs, flash persistence)\n");
     return 0;
 }

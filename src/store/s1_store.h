@@ -1,0 +1,114 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * SUM-1 persistent settings store (SPI NOR flash ping-pong slots + 64-bit USB profiles).
+ *
+ * Uses two 4 KiB sectors in the FM-1 FL_GLOB region (0x0FD000 and 0x0FE000),
+ * far from Wi-Fi config (0x097000), MAC (0x0E9000), and code slots (0x004000..).
+ * Append-only 1024-byte slots (4 per sector, 8 total) avoid erasing on 3 of 4 saves;
+ * CRC-32 validation + monotonic sequence numbers protect against power loss mid-write.
+ */
+#ifndef S1_STORE_H
+#define S1_STORE_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include "../mix/s1_mixer.h"
+
+#define S1_STORE_MAGIC          0x46433153u  /* "S1CF" LE */
+#define S1_STORE_VERSION        1u
+#define S1_STORE_SLOT_SIZE      1024u
+#define S1_STORE_SECTOR_SIZE    4096u
+#define S1_STORE_SLOTS_PER_SEC  (S1_STORE_SECTOR_SIZE / S1_STORE_SLOT_SIZE)
+#define S1_STORE_SEC0           0x0FD000u
+#define S1_STORE_SEC1           0x0FE000u
+#define S1_STORE_MAX_PROFILES   16u
+#define S1_STORE_AUTOSAVE_MS    5000u
+
+/* 56-byte per-USB-device channel settings record (zero padding, 8-byte aligned) */
+typedef struct {
+    uint64_t dev_id;                        /* 64-bit device fingerprint (0 = empty) */
+    uint32_t seq;                           /* LRU recency counter (higher = newer) */
+    uint8_t  level;                         /* 0..255 */
+    int8_t   pan;                           /* -64..+64 */
+    uint8_t  mute;                          /* 0/1 */
+    uint8_t  solo;                          /* 0/1 */
+    uint8_t  afb[S1_FX_PARAMS];             /* Anti-Feedback K1..K4 */
+    uint8_t  fx[S1_FX_COUNT][S1_FX_PARAMS];/* 9 stackable FX slots K1..K4 */
+} s1_store_profile_t;
+
+/* 1024-byte flash commit slot (fits 4 per 4 KiB sector) */
+typedef struct {
+    uint32_t           magic;       /* S1_STORE_MAGIC */
+    uint16_t           version;     /* S1_STORE_VERSION */
+    uint16_t           size;        /* sizeof(s1_store_blob_t) == 1024 */
+    uint32_t           seq;         /* monotonic save sequence number */
+    uint16_t           bpm;         /* 40..240 */
+    uint8_t            master_vol;  /* 0..255 */
+    uint8_t            master_trim; /* 0..255 */
+    uint8_t            master_mute; /* 0/1 */
+    int8_t             master_pan;  /* -64..+64 */
+    uint8_t            reserved0[2];
+    uint8_t            master_fx[S1_FX_COUNT][S1_FX_PARAMS];
+    s1_store_profile_t profiles[S1_STORE_MAX_PROFILES]; /* offset 56, 896 bytes */
+    uint8_t            reserved1[68];
+    uint32_t           crc32;       /* IEEE CRC-32 of bytes [0..1019] */
+} s1_store_blob_t;
+
+typedef struct {
+    int  (*read)(uint32_t off, uint8_t *dst, uint32_t len, void *ctx);
+    int  (*erase4k)(uint32_t off, void *ctx);
+    int  (*write)(uint32_t off, const uint8_t *src, uint32_t len, void *ctx);
+    void (*before_write)(void *ctx);
+    void (*after_write)(void *ctx);
+    void (*before_erase)(void *ctx);
+    void *ctx;
+} s1_store_io_t;
+
+typedef struct {
+    s1_store_io_t   io;
+    s1_store_blob_t blob;
+    uint8_t         has_valid;         /* 1 if blob holds loaded or saved state */
+    uint8_t         active_sec;        /* 0 or 1 */
+    uint8_t         active_slot;       /* 0..3 within active_sec */
+    uint32_t        profile_lru_clock; /* monotonic LRU counter for profiles[] */
+    uint8_t         dirty;             /* 1 if live state differs from saved flash */
+    uint8_t         profile_dirty;     /* 1 if unplugged profile changed in RAM */
+    uint32_t        clean_sig;         /* CRC-32 signature of last saved live state */
+    uint32_t        prev_sig;          /* CRC-32 signature from previous poll */
+    uint32_t        last_edit_ms;      /* timestamp of last detected edit */
+    uint32_t        save_count;        /* commits performed in this boot */
+    uint32_t        last_save_ms;      /* timestamp of last save */
+} s1_store_t;
+
+/* Compute a stable 64-bit FNV-1a fingerprint (never returns 0) from USB descriptors
+ * and optional iProduct / iSerialNumber UTF-16LE or ASCII bytes. */
+uint64_t s1_usb_dev_fingerprint(uint16_t vid, uint16_t pid, uint16_t bcd_dev,
+                                uint32_t rate, uint8_t channels, uint8_t subframe,
+                                const uint8_t *prod_bytes, uint8_t prod_len,
+                                const uint8_t *ser_bytes, uint8_t ser_len);
+
+/* Derive a deterministic secondary 64-bit ID when two identical serial-less
+ * USB devices are attached at the same time on different hub ports. */
+uint64_t s1_usb_dev_port_tiebreak(uint64_t base_id, uint8_t hub_port);
+
+void     s1_store_init(s1_store_t *st, const s1_store_io_t *io);
+bool     s1_store_load(s1_store_t *st);
+
+void     s1_store_apply_master(const s1_store_t *st, s1_mixer_t *m);
+bool     s1_store_apply_channel(s1_store_t *st, s1_mixer_t *m, uint8_t ch, uint64_t dev_id);
+void     s1_store_capture_channel(s1_store_t *st, const s1_mixer_t *m, uint8_t ch, uint64_t dev_id);
+void     s1_store_capture_all(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched);
+
+void     s1_store_mark_clean(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched);
+void     s1_store_sync_clean(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched);
+
+/* Poll live mixer + scheduler state for user edits. Returns true when auto-save
+ * should fire now (auto_save_on && dirty && elapsed >= S1_STORE_AUTOSAVE_MS). */
+bool     s1_store_poll_dirty(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched,
+                             uint32_t now_ms, bool auto_save_on);
+
+/* Commit st->blob to the next ping-pong flash slot (erasing the alternate sector
+ * when needed). Returns 0 on success, < 0 on I/O or verify error. */
+int      s1_store_save(s1_store_t *st);
+
+#endif /* S1_STORE_H */

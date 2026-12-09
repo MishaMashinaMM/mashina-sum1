@@ -85,7 +85,7 @@ list of what to expect:
 | **Only "plain" USB audio devices** | Devices must be *USB Audio Class 1* and *full speed* (the kind that works on any computer without a driver). Most phones and many high-end audio interfaces will **not** work. | [User Guide](docs/USER_GUIDE.md#which-devices-work) |
 | **Output is the 3.5 mm jack only** | While acting as a USB host, the FM-1 can't also appear as a sound card on your computer. | [Design](docs/DESIGN.md#2-hardware-constraints) |
 | **Short hiccup when plugging in a device** | Connecting a new device pauses the *other* inputs for roughly a tenth of a second, once. Unplugging is seamless. | [Design](docs/DESIGN.md#44-hot-plug-and-port-to-channel-mapping) |
-| **Settings aren't saved** | Levels and effects reset to defaults on power-up. Presets are planned. | [Roadmap](docs/DESIGN.md#11-roadmap-and-open-questions) |
+| **Up to 16 remembered USB devices** | Master tempo/effects and per-device channel settings are saved across reboots and matched by USB device ID (the oldest profile rotates out after 16 distinct devices). | [User Guide](docs/USER_GUIDE.md#saving-settings-and-device-memory) |
 | **3–4 inputs at once not yet fully tested** | 2 simultaneous inputs are verified gap-free; the hardware budget allows 4. | [Testing](docs/TESTING.md) |
 | **Tempo sync is one-way and needs a setting** | SUM-1 sends the clock; the other device must be told to follow USB sync (e.g. Sloop: *GLO → SYSTEM → SYNC = USB*) and may show tempo with a small delay. Devices without MIDI are ignored automatically. | [User Guide](docs/USER_GUIDE.md#tempo-bpm-and-midi-clock) |
 
