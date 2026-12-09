@@ -136,20 +136,20 @@ static void s1h_wait(uint32_t ms) {
 }
 
 /* ---------------- main loop: EP0 control transfers (as VizardFM) ---------------- */
-static int s1h_csr0(uint32_t want_set, uint32_t want_clr) {
+static int s1h_csr0(uint32_t want_set, uint32_t want_clr, uint32_t timeout_ms) {
     uint32_t t = fm1_ms;
     for (;;) {
         uint32_t v = sie_rd(S_CSR0);
         if (v & 0x04u) { sie_wr(S_CSR0, 0); return -2; }  /* RxStall */
         if (v & 0x10u) { sie_wr(S_CSR0, 0); return -1; }  /* Error */
         if ((v & want_set) == want_set && !(v & want_clr)) return (int)v;
-        if ((uint32_t)(fm1_ms - t) > 500u) return -3;
+        if ((uint32_t)(fm1_ms - t) > timeout_ms) { sie_wr(S_CSR0, 0); return -3; }
         fm1_wdt_feed();
     }
 }
 
-static int s1h_ctl(uint8_t addr, uint8_t rt, uint8_t rq, uint16_t val, uint16_t idx,
-                   uint16_t len, uint8_t *buf, uint8_t mps) {
+static int s1h_ctl_to(uint8_t addr, uint8_t rt, uint8_t rq, uint16_t val, uint16_t idx,
+                      uint16_t len, uint8_t *buf, uint8_t mps, uint32_t timeout_ms) {
     uint32_t done = 0u;
     int r;
     sie_wr(S_FADDR, addr);
@@ -164,13 +164,13 @@ static int s1h_ctl(uint8_t addr, uint8_t rt, uint8_t rq, uint16_t val, uint16_t 
     ep0buf[7] = (uint8_t)(len >> 8);
     fm1_usb_ep0_send(ep0buf, 8u);
     sie_wr(S_CSR0, 0x0Au);                    /* SetupPkt | TxPktRdy */
-    r = s1h_csr0(0u, 0x02u);
+    r = s1h_csr0(0u, 0x02u, timeout_ms);
     if (r < 0) return r - 10;                 /* -11=err, -12=stall, -13=to during SETUP */
 
     if (len && (rt & 0x80u)) {
         while (done < len) {
             sie_wr(S_CSR0, 0x20u);            /* ReqPkt */
-            r = s1h_csr0(0x01u, 0u);
+            r = s1h_csr0(0x01u, 0u, timeout_ms);
             if (r < 0) return r - 20;         /* -21=err, -22=stall, -23=to during DATA IN */
             uint32_t n = sie_rd(S_COUNT0);
             if (n > 64u) n = 64u;
@@ -182,7 +182,7 @@ static int s1h_ctl(uint8_t addr, uint8_t rt, uint8_t rq, uint16_t val, uint16_t 
         }
         if (done > len) done = len;
         sie_wr(S_CSR0, 0x42u);                /* StatusPkt | TxPktRdy */
-        r = s1h_csr0(0u, 0x02u);
+        r = s1h_csr0(0u, 0x02u, timeout_ms);
     } else if (len) {
         while (done < len) {
             uint32_t chunk = (uint32_t)len - done;
@@ -191,19 +191,52 @@ static int s1h_ctl(uint8_t addr, uint8_t rt, uint8_t rq, uint16_t val, uint16_t 
             for (uint32_t i = 0; i < chunk; i++) ep0buf[i] = buf[done + i];
             fm1_usb_ep0_send(ep0buf, chunk);
             sie_wr(S_CSR0, 0x02u);
-            r = s1h_csr0(0u, 0x02u);
+            r = s1h_csr0(0u, 0x02u, timeout_ms);
             if (r < 0) return r;
             done += chunk;
         }
         sie_wr(S_CSR0, 0x60u);                /* StatusPkt | ReqPkt */
-        r = s1h_csr0(0x01u, 0u);
+        r = s1h_csr0(0x01u, 0u, timeout_ms);
         if (r >= 0) sie_wr(S_CSR0, 0u);
     } else {
         sie_wr(S_CSR0, 0x60u);
-        r = s1h_csr0(0x01u, 0u);
+        r = s1h_csr0(0x01u, 0u, timeout_ms);
         if (r >= 0) sie_wr(S_CSR0, 0u);
     }
     return (r < 0) ? r : (int)done;
+}
+
+/* Briefly pause TIMER5 audio polling at a clean idle boundary (returns true if it was running) */
+static bool s1h_bus_lock(void) {
+    if (!s1h.run) return false;
+    s1h.pause_req = 1u;
+    RING_PUBLISH();
+    uint32_t wt = fm1_ms;
+    while (s1h.run && (uint32_t)(fm1_ms - wt) < 3u) fm1_wdt_feed();
+    if (s1h.run) {
+        s1h.pause_req = 0u;
+        return false;
+    }
+    s1h.pause_req = 0u;
+    return true;
+}
+
+static void s1h_bus_unlock(bool was_run) {
+    if (was_run) {
+        RING_PUBLISH();
+        s1h.run = 1u;
+    }
+}
+
+/* Gapless EP0 control transfer: when live audio is streaming, locks the SIE ONLY for this
+ * single sub-ms transaction (capped at 8 ms < 11.6 ms ring buffer) so s1h_wait() delays
+ * never interrupt existing audio channels! */
+static int s1h_ctl(uint8_t addr, uint8_t rt, uint8_t rq, uint16_t val, uint16_t idx,
+                   uint16_t len, uint8_t *buf, uint8_t mps) {
+    bool was_run = s1h_bus_lock();
+    int r = s1h_ctl_to(addr, rt, rq, val, idx, len, buf, mps, was_run ? 8u : 500u);
+    s1h_bus_unlock(was_run);
+    return r;
 }
 
 static void s1h_midi_queue_rt(uint8_t rt_byte) {
@@ -317,7 +350,9 @@ static int s1h_probe_one(uint8_t depth, uint8_t port, vuh_dev_t *dev, uint8_t *a
     s1_diag_record_dev(&g_s1_diag, port, addr, dev->uac_found ? 1u : 2u, d8, s1h_cfg, (uint16_t)total, (uint16_t)orig_total);
     if (s1h_ctl(addr, 0x00u, 9u, dev->cfg, 0u, 0u, NULL, mps) < 0) return 0;                 /* SET_CONFIGURATION */
     if (dev->midi_found && dev->midi_out_ep) {
+        bool was_run = s1h_bus_lock();
         s1h_add_midi_out(dev, addr, port);
+        s1h_bus_unlock(was_run);
     }
     if (!dev->uac_found) return 3;
     if (s1h_ctl(addr, 0x01u, 11u, dev->uac_alt, dev->uac_iface, 0u, NULL, mps) < 0) return 0; /* SET_INTERFACE */
@@ -342,12 +377,15 @@ static int s1h_add_channel(const vuh_dev_t *dev, uint8_t addr, uint8_t port) {
     c.rate     = dev->uac_rate ? dev->uac_rate : 44100u;
     c.hub_port = port;
     /* Option 1: 1:1 hub-port mapping (Port 1..4 -> CH1..CH4), preserving existing FX/levels */
+    bool was_run = s1h_bus_lock();
     int slot = s1_sched_pick_slot(&s1h_sched, port);
     if (slot >= 0 && s1_sched_set_slot(&s1h_sched, (uint8_t)slot, &c)) {
         s1_mixer_set_channel_source(&g_s1_mixer, (uint8_t)slot, true, c.rate);
-        return slot;
+    } else {
+        slot = -1;
     }
-    return -1;
+    s1h_bus_unlock(was_run);
+    return slot;
 }
 
 /* Reset + enumerate one hub port; returns slot index (0..3) if audio added, -1 otherwise */
@@ -681,14 +719,14 @@ static void s1h_resume_streaming(void) {
     s1h_configure_streaming_eps(false);
 }
 
-/* Handle selective hub port plug/unplug without resetting surviving devices or their FX */
+/* Handle selective hub port plug/unplug GAPLESSLY while surviving channels keep streaming!
+ * Individual EP0 transfers auto-lock the SIE for <1 ms inside s1h_ctl(), while all s1h_wait()
+ * debounce/reset delays run with s1h.run == 1 so live audio stays 100% uninterrupted. */
 static void s1h_handle_hub_change(uint8_t chg_bits) {
     if (!s1h.hub_found || !s1h.hub_ports) return;
-    s1h.run = 0u;
-    RING_PUBLISH();
-    s1h_wait(2u); /* let any in-flight ISR transaction settle */
 
     uint8_t b[4], addr = s1h.hub_addr, mps = s1h.hub_mps;
+    bool new_midi_ep = false;
     for (uint8_t p = 1u; p <= s1h.hub_ports; p++) {
         if (!(chg_bits & (1u << p))) continue;
         if (s1h_ctl(addr, 0xA3u, 0u, 0u, p, 4u, b, mps) < 4) continue;
@@ -700,15 +738,23 @@ static void s1h_handle_hub_change(uint8_t chg_bits) {
         if (!(b[0] & 0x01u)) {
             /* Port disconnected: cleanly remove only this port's channel & MIDI slot */
             s1h.port_rej_mask &= (uint8_t)~(1u << p);
+            bool was_run = s1h_bus_lock();
             if (existing >= 0) s1h_remove_channel((uint8_t)existing);
             else s1h_remove_midi_port(p);
+            s1h_bus_unlock(was_run);
             s1_diag_log(&g_s1_diag, fm1_ms, "HOT UNPLUG P%u (CH=%u)", (unsigned)p, (unsigned)s1h_sched.n);
         } else if (!(b[1] & 0x02u)) {
-            /* New full-speed device plugged into Port p: enumerate ONLY Port p */
-            if (existing >= 0) s1h_remove_channel((uint8_t)existing);
-            else s1h_remove_midi_port(p);
-            s1h_wait(80u); /* power/contact debounce */
+            /* New full-speed device plugged into Port p: enumerate ONLY Port p while audio plays! */
+            if (existing >= 0 || s1h_has_midi_port(p)) {
+                bool was_run = s1h_bus_lock();
+                if (existing >= 0) s1h_remove_channel((uint8_t)existing);
+                else s1h_remove_midi_port(p);
+                s1h_bus_unlock(was_run);
+            }
+            s1h_wait(80u); /* power/contact debounce — existing channels stream gaplessly! */
+            uint8_t midi_before = s1h_midi_active_count();
             int slot = s1h_hub_port(p);
+            if (s1h_midi_active_count() > midi_before) new_midi_ep = true;
             if (slot >= 0) {
                 s1_diag_log(&g_s1_diag, fm1_ms, "HOT PLUG P%u -> CH%u", (unsigned)p, (unsigned)(slot + 1));
             } else {
@@ -719,8 +765,31 @@ static void s1h_handle_hub_change(uint8_t chg_bits) {
 
     if (s1h_sched.n > 0u || s1h_midi_active_count() > 0u) {
         snprintf(s1h.last_err, sizeof(s1h.last_err), "OK");
-        s1h_resume_streaming();
+        if (!s1h.run) {
+            s1h_resume_streaming();
+        } else if (new_midi_ep) {
+            /* Initialize only the newly added MIDI host TX endpoint without touching audio EP4 */
+            bool was_run = s1h_bus_lock();
+            uint32_t ep_mask = (1u << 4);
+            for (uint8_t i = 0; i < S1H_MAX_MIDI_OUT; i++) {
+                if (!s1h.midi_out[i].used || s1h.midi_out[i].disabled) continue;
+                uint8_t hep = s1h.midi_out[i].host_ep;
+                if (!s1h.midi_out[i].ep_inited) {
+                    sie_wr(S_INDEX, hep);
+                    fm1_usb_ep_txbuf(hep, s1h_midi_tx[i]);
+                    sie_wr(S_TXMAXP, 0xFFu);
+                    sie_wr(S_TXCSR1, 0x48u);
+                    sie_wr(S_TXCSR2, 0x20u);
+                    s1h.midi_out[i].ep_inited = 1u;
+                }
+                ep_mask |= (1u << hep);
+            }
+            fm1_usb_ep_enable(ep_mask);
+            s1h_bus_unlock(was_run);
+        }
     } else {
+        s1h.run = 0u;
+        RING_PUBLISH();
         snprintf(s1h.last_err, sizeof(s1h.last_err), "HUB: NO AUDIO DEVS");
         s1h.idle_hub_ms   = fm1_ms;
         s1h.idle_hub_port = 1u;
@@ -1030,33 +1099,15 @@ static void s1h_task(uint32_t now) {
             if (p < 1u || p > s1h.hub_ports) p = 1u;
             s1h.idle_hub_port = (p == s1h.hub_ports) ? 1u : (uint8_t)(p + 1u);
 
-            /* Handshake with ISR to pause cleanly right after the current 1 ms audio sweep */
-            s1h.pause_req = 1u;
-            RING_PUBLISH();
-            uint32_t wt = fm1_ms;
-            while (s1h.run && (uint32_t)(fm1_ms - wt) < 3u) fm1_wdt_feed();
-            if (!s1h.run) {
-                uint8_t b[4];
-                bool need_change = false;
-                if (s1h_ctl(s1h.hub_addr, 0xA3u, 0u, 0u, p, 4u, b, s1h.hub_mps) >= 4) {
-                    bool conn = ((b[0] & 0x01u) != 0u) && ((b[1] & 0x02u) == 0u);
-                    bool had  = (s1_sched_find_port(&s1h_sched, p) >= 0) || s1h_has_midi_port(p);
-                    bool rej  = ((s1h.port_rej_mask & (1u << p)) != 0u);
-                    if (!conn) s1h.port_rej_mask &= (uint8_t)~(1u << p);
-                    if ((b[2] & 0x01u) != 0u || (had && !conn) || (!had && conn && !rej)) {
-                        need_change = true;
-                    }
-                }
-                s1h.pause_req = 0u;
-                if (need_change) {
+            uint8_t b[4];
+            if (s1h_ctl(s1h.hub_addr, 0xA3u, 0u, 0u, p, 4u, b, s1h.hub_mps) >= 4) {
+                bool conn = ((b[0] & 0x01u) != 0u) && ((b[1] & 0x02u) == 0u);
+                bool had  = (s1_sched_find_port(&s1h_sched, p) >= 0) || s1h_has_midi_port(p);
+                bool rej  = ((s1h.port_rej_mask & (1u << p)) != 0u);
+                if (!conn) s1h.port_rej_mask &= (uint8_t)~(1u << p);
+                if ((b[2] & 0x01u) != 0u || (had && !conn) || (!had && conn && !rej)) {
                     s1h_handle_hub_change((uint8_t)(1u << p));
-                } else {
-                    /* Resume immediately without touching EP4/EP1 FIFOs or data toggles! */
-                    RING_PUBLISH();
-                    s1h.run = 1u;
                 }
-            } else {
-                s1h.pause_req = 0u;
             }
         }
         return;
