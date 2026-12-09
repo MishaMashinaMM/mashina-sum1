@@ -441,7 +441,7 @@ void s1_mixer_reset_master(s1_mixer_t *m) {
     m->dac_enabled = 1u;
     m->master_pan  = 0;
     m->bpm         = S1_BPM_DEFAULT;
-    m->bpm_running = 1u;
+    m->bpm_running = 0u; /* transport stopped on boot -> first SEQ press sends Start (0xFA) */
     for (uint8_t i = 0; i < S1_FX_COUNT; i++) {
         s1_mixer_reset_fx_slot(&m->master_fx[i], i);
     }

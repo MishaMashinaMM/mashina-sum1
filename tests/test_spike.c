@@ -809,10 +809,17 @@ static void test_ui_controls_leds_and_screens(void) {
     in.enc[S1_ENC_PRESETS] = +4; /* fast turn -> +8 BPM */
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1400u, &act);
     assert(mix.bpm == 128u);
+    assert(mix.bpm_running == 0u);
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_SEQ);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1450u, &act);
-    assert(mix.bpm_running == 0u && act.midi_transport == 2u);
+    assert(mix.bpm_running == 1u && act.midi_transport == 1u); /* first press -> Start (0xFA) */
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1470u, &act); /* release SEQ */
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_SEQ);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1490u, &act);
+    assert(mix.bpm_running == 0u && act.midi_transport == 2u); /* second press -> Stop (0xFC) */
 
     /* 6. Enter GLO screen, cycle USB role & MIDI CLK, return HOME */
     memset(&in, 0, sizeof(in));

@@ -129,7 +129,7 @@ typedef struct {
 
     /* Master BPM clock (synced to USB-MIDI Clock + rhythmic FX) */
     volatile uint16_t bpm;          /* 40..240 BPM (default 120) */
-    volatile uint8_t  bpm_running;  /* 1 = MIDI clock playing */
+    volatile uint8_t  bpm_running;  /* 0 = stopped (default), 1 = MIDI transport playing */
     uint32_t          beat_phase;   /* Q24 phase within one quarter note (wraps at 2^24) */
 
     /* 9 stackable Master FX slots (p[0] == 0 -> off) */
