@@ -11,13 +11,11 @@ TFT = meters, 3.5 mm jack = stereo mix out).
 > concurrent capture on 2 UAC1 devices behind a 4-port hub, `ISR ~100 us`,
 > `0` overruns) with live stereo mix out on the 3.5 mm CS4344 DAC, stackable
 > 4-parameter per-channel & master FX, per-channel Anti-Feedback DSP, USB-MIDI
-> BPM clock sync, VizardFM-shared connectivity icons + GLO settings screen, and
+> BPM clock sync, top-bar connectivity icons + GLO settings screen, and
 > automatic USB Host / PC Device fallback. See [docs/DESIGN.md](docs/DESIGN.md)
 > and [docs/TESTING.md](docs/TESTING.md).
 
-SUM-1 reuses the bare-metal stack from
-[VizardFM](../vizard) (felucca-bsp board support, the UAC1 descriptor parser and
-the USB host enumeration code) under the same MPL-2.0 license.
+SUM-1 runs bare-metal on the M-VAVE FM-1 over felucca-bsp (MPL-2.0).
 
 ## Hardware setup
 
@@ -46,24 +44,24 @@ Host unit tests (any Linux/macOS with a C compiler):
 make test
 ```
 
-Flashable firmware (`build/fm1/sum1.fwsc`), using the same WL82 Docker image as
-VizardFM (`docker/Dockerfile.wl82` pins felucca-bsp):
+Flashable firmware (`build/fm1/sum1.fwsc`), built in the SUM-1 WL82 Docker
+image (`docker/Dockerfile.wl82` pins felucca-bsp):
 
 ```sh
-docker build -f docker/Dockerfile.wl82 -t vizard-wl82:local .   # once
-docker run --rm -u $(id -u):$(id -g) -v $PWD:/work -w /work vizard-wl82:local make firmware
+docker build -f docker/Dockerfile.wl82 -t sum1-wl82:local .   # once
+docker run --rm -u $(id -u):$(id -g) -v $PWD:/work -w /work sum1-wl82:local make firmware
 ```
 
 ## Flash
 
 `sum1.fwsc` uses the FM-1 package identity (`FM-1_8915`), so any FM-1
 flasher works: `scripts/fm1_flash.py` (zero-dependency Linux ALSA RawMIDI),
-`build/fm1/fm1_install.py`, the VizardFM web flasher, or The Firmware Hub.
-Once flashed once over USB, SUM-1 joins your saved VizardFM Wi-Fi network
+`build/fm1/fm1_install.py`, or The Firmware Hub.
+Once flashed once over USB, SUM-1 joins your saved FM-1 Wi-Fi network
 (`0x097000`, or SoftAP `SUM1-DBG` / `192.168.4.1`) and supports remote testing
 and RAM-staged Wi-Fi OTA via `scripts/s1_debug.py`. SUM-1 always boots in
 **USB Device** mode first and stays there if a computer configures it within
-1.5 s, so you can always reflash it (or go back to VizardFM / stock) over USB.
+1.5 s, so you can always reflash it (or restore stock firmware) over USB.
 
 ## Mixer controls (`0.4.0-mix`)
 

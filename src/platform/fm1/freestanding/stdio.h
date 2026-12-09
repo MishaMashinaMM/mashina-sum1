@@ -1,5 +1,5 @@
-#ifndef VIZARD_FREESTANDING_STDIO_H
-#define VIZARD_FREESTANDING_STDIO_H
+#ifndef SUM1_FREESTANDING_STDIO_H
+#define SUM1_FREESTANDING_STDIO_H
 
 #include <stddef.h>
 #include <stdarg.h>

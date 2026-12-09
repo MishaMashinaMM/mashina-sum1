@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: MPL-2.0
  * SUM-1 Bare-Metal M-VAVE FM-1 Wi-Fi Debug Transport (STA + SoftAP + DHCP + mDNS + UDP RPC).
  *
- * Adapted directly from VizardFM's vizard_wifi_fm1.h over felucca-bsp's fm1_wifi.h
- * and fm1-base's MPL-2.0 Wi-Fi protocol core (wifi_crypto, wifi_sta, wifi_ap,
- * wifi_ap_dhcp, wifi_ip). Zero OS, zero Wi-Fi IRQs (100% main-loop cooperative so
- * TIMER5's 10 kHz USB ISO scheduler always preempts it).
+ * Built directly over felucca-bsp's fm1_wifi.h and the MPL-2.0 Wi-Fi protocol
+ * core (wifi_crypto, wifi_sta, wifi_ap, wifi_ap_dhcp, wifi_ip). Zero OS, zero
+ * Wi-Fi IRQs (100% main-loop cooperative so TIMER5's 10 kHz USB ISO scheduler
+ * always preempts it).
  *
  * Credentials priority:
  *   1. Compile-time S1_WIFI_SSID / S1_WIFI_PASS (if non-empty)
- *   2. VizardFM saved STA credentials in SPI NOR flash at 0x097000 ('FM1C')
+ *   2. Saved FM-1 STA credentials in SPI NOR flash at 0x097000 ('FM1C')
  *   3. SoftAP fallback ("SUM1-DBG" / "SUM1DEBUG", 192.168.4.1)
  */
 #ifndef S1_WIFI_FM1_H
@@ -817,12 +817,12 @@ static void s1_wifi_init(s1_rpc_t *rpc) {
     }
 #endif
 
-    /* 2. Read saved VizardFM STA credentials from flash 0x097000 ('FM1C') */
+    /* 2. Read saved FM-1 STA credentials from flash 0x097000 ('FM1C') */
     if (!g_s1w.has_sta_creds && g_flash_ok) {
-        uint8_t raw[S1_VIZ_CFG_HDR_BYTES];
+        uint8_t raw[S1_WIFI_CFG_HDR_BYTES];
         s1_wifi_creds_t creds;
-        if (fl_read(S1_VIZ_CFG_FLASH_OFF, raw, sizeof(raw)) == 0 &&
-            s1_parse_vizard_wifi_cfg(raw, sizeof(raw), &creds)) {
+        if (fl_read(S1_WIFI_CFG_FLASH_OFF, raw, sizeof(raw)) == 0 &&
+            s1_parse_wifi_cfg(raw, sizeof(raw), &creds)) {
             snprintf(g_s1w.sta_ssid, sizeof(g_s1w.sta_ssid), "%s", creds.ssid);
             snprintf(g_s1w.sta_pass, sizeof(g_s1w.sta_pass), "%s", creds.pass);
             g_s1w.has_sta_creds = true;

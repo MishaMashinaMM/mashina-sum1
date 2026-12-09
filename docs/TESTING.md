@@ -20,7 +20,7 @@ USB audio devices on a hub at the same time?** Background is in
       a computer (for example a second FM-1 running stock/Sloop firmware, or a
       USB webcam/headset/mic with a UAC1 Full-Speed mic interface). Have each
       one producing sound so the meters move.
-- [ ] A computer with the WL82 Docker image (`vizard-wl82:local`) to build, and
+- [ ] A computer with the WL82 Docker image (`sum1-wl82:local`) to build, and
       `scripts/fm1_flash.py` (zero-dependency Linux ALSA RawMIDI), `fm1_install.py`,
       or Chrome/Edge to flash once over USB (subsequent updates can use Wi-Fi OTA).
 
@@ -29,7 +29,7 @@ USB audio devices on a hub at the same time?** Background is in
 ```sh
 cd sum-1
 make test
-docker run --rm -u $(id -u):$(id -g) -v $PWD:/work -w /work vizard-wl82:local make firmware
+docker run --rm -u $(id -u):$(id -g) -v $PWD:/work -w /work sum1-wl82:local make firmware
 ```
 
 Output: `build/fm1/sum1.fwsc`.
@@ -37,8 +37,8 @@ Output: `build/fm1/sum1.fwsc`.
 ## 2. Flash
 
 Plug the SUM-1 FM-1 into the computer and flash `build/fm1/sum1.fwsc` with any
-FM-1 flasher (vizardfm.com, `build/fm1/fm1_install.py`, or The Firmware Hub).
-It uses the standard `FM-1_5891` identity.
+FM-1 flasher (`scripts/fm1_flash.py`, `build/fm1/fm1_install.py`, or The Firmware Hub).
+It uses the `FM-1_8915` identity.
 
 After flashing, SUM-1 shows **USB DEVICE / FLASH MODE** while it's still
 connected to the computer. That's expected.
@@ -46,7 +46,7 @@ connected to the computer. That's expected.
 ### Wireless debugger & Wi-Fi OTA (`scripts/s1_debug.py`)
 
 Once flashed once over USB, SUM-1 joins your saved 2.4 GHz Wi-Fi network
-automatically (reading VizardFM's saved credentials from flash `0x097000`, or
+automatically (reading saved FM-1 Wi-Fi credentials from flash `0x097000`, or
 falling back to SoftAP `SUM1-DBG` / `192.168.4.1`) and shows its IP on the TFT
 (`WIFI: <ip>`). It listens on UDP port `5891` and advertises `sum1.local`:
 
@@ -127,7 +127,7 @@ The channel line turns green at 98%+, amber at 50-97%, red below 50%.
 | `LOW-SPEED DEV` | A low-speed device (keyboard/mouse) is on the root port | Use a hub; low-speed devices aren't supported |
 
 To get back to the computer at any time: press `HOME` (USB Device mode) and
-plug into the computer, or power-cycle while connected. Flash VizardFM or stock
+plug into the computer, or power-cycle while connected. Flash SUM-1 or stock
 firmware the usual way.
 
 ## Recorded results

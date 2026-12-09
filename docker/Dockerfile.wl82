@@ -1,5 +1,5 @@
 # Cross-compilation container for M-VAVE FM-1 (JieLi AC7911B / wl82, pi32v2 Clang)
-# Builds flashable sum1.fwsc + sum1.bin (same image as VizardFM) using:
+# Builds flashable sum1.fwsc + sum1.bin for SUM-1 using:
 #   1. JieLi Linux pi32v2 toolchain (https://pkgman.jieliapp.com/s/linux-toolchain)
 #   2. hugelton/felucca-bsp (MPL-2.0 FM-1 BSP + fm1pkg.py)
 #   3. JieLi fw-AC79_AIoT_SDK (Apache-2.0 boot/config blobs: uboot.boot, cfg_tool.bin, eq_cfg_hw.bin)

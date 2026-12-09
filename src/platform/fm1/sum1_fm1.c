@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: MPL-2.0
  * SUM-1 bare-metal M-VAVE FM-1 target: 4-channel standalone USB Audio Mixer
- * with CS4344 3.5 mm DAC output, per-channel/master FX, VizardFM-shared
+ * with CS4344 3.5 mm DAC output, per-channel/master FX, top-bar
  * connectivity icons & GLO settings screen, and bare-metal Wi-Fi debug/OTA.
  *
  * USB Dual-Role (AUTO default):
  *   - Boots with a brief 1.5 s PC Device check (M-UPGRADE over USB-MIDI works immediately).
  *   - Automatically enters USB Host mode and enumerates up to 4 UAC1 audio devices
  *     behind a self-powered USB hub using SOF-paced BULK-EMU polling.
- *   - While idle in Host mode, periodically probes for a PC host (VizardFM DRP) so
+ *   - While idle in Host mode, periodically probes for a PC host (USB DRP) so
  *     plugging into a PC automatically falls back to USB Device mode for reflashing.
  */
 #include <stdint.h>
@@ -110,7 +110,7 @@ static s1_deferred_act_t g_defer_act;
 static uint32_t          g_defer_at_ms;
 static uint32_t          g_quiet_arm_ms;
 
-/* Battery EMA + Master pot ADC cache (same scale as VizardFM) */
+/* Battery EMA + Master pot ADC cache */
 static int32_t  g_batt_ema_x16;
 static uint8_t  g_batt_pct = 85u;
 static uint32_t g_last_batt_ms;
@@ -201,7 +201,7 @@ static void s1_update_adc(uint32_t now_ms) {
     } else {
         g_batt_ema_x16 += (b16 - g_batt_ema_x16) / 16;
     }
-    /* Verified M-VAVE FM-1 battery divider ADC scale (stock / VizardFM):
+    /* Verified M-VAVE FM-1 battery divider ADC scale:
      * 500 (~3.35 V empty) .. 620 (~4.20 V full), +-2% hysteresis */
     int32_t raw = (g_batt_ema_x16 + 8) / 16;
     int32_t pct;

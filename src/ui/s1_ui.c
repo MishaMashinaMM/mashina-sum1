@@ -154,7 +154,7 @@ void s1_ui_process_input(s1_ui_t *ui,
         ui->screen = (ui->screen == S1_SCR_GLO) ? S1_SCR_MIXER : S1_SCR_GLO;
     }
 
-    /* ---- GLO Settings Screen Navigation (matches VizardFM: PRE/K1:NAV, SEL/OCT:SET) ---- */
+    /* ---- GLO Settings Screen Navigation (PRE/K1:NAV, SEL/OCT:SET) ---- */
     if (ui->screen == S1_SCR_GLO) {
         int nav = (int)in->enc[S1_ENC_PRESETS] + (int)in->enc[S1_ENC_K1];
         if (nav != 0) {
@@ -537,7 +537,7 @@ static void render_fx_tag_row(uint16_t *fb, int y, uint16_t fx_mask, bool bus_ac
     }
 }
 
-/* Shared VizardFM top status bar connectivity icons + BPM + active channel count */
+/* Top status bar connectivity icons + BPM + active channel count */
 static void render_top_status_bar(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t *mix,
                                   const s1_sched_t *sched, const s1_sys_status_t *sys,
                                   uint32_t now_ms) {
@@ -581,7 +581,7 @@ static void render_top_status_bar(const s1_ui_t *ui, uint16_t *fb, const s1_mixe
         }
     }
 
-    /* 1. USB icon (2x: x=112..125, y=4..17) — identical bitmaps to VizardFM */
+    /* 1. USB icon (2x: x=112..125, y=4..17) */
     if (sys->usb_in_host) {
         static const uint8_t k_usb_host[7] = { 0x08u, 0x1Cu, 0x2Au, 0x08u, 0x1Cu, 0x1Cu, 0x08u };
         uint16_t uc = (sched->n > 0u) ? col_green : col_amber;
@@ -592,7 +592,7 @@ static void render_top_status_bar(const s1_ui_t *ui, uint16_t *fb, const s1_mixe
         s1_icon_2x(fb, 112, 4, k_usb_dev, 7, 7, uc);
     }
 
-    /* 2. Wi-Fi icon (2x: x=132..145, y=6..15) — identical bitmaps to VizardFM */
+    /* 2. Wi-Fi icon (2x: x=132..145, y=6..15) */
     if (sys->wifi_mode == S1_WIFI_SOFTAP) {
         static const uint8_t k_softap[5] = { 0x22u, 0x49u, 0x5Du, 0x49u, 0x22u };
         s1_icon_2x(fb, 132, 6, k_softap, 7, 5, col_amber);
@@ -902,7 +902,7 @@ static void render_usb_tech_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mix
     s1_text(fb, 14, 224, "OCT/HOME:MIXER   GLO:SETTINGS", acc, 1);
 }
 
-/* VizardFM-shared GLO Settings & Connectivity screen */
+/* SUM-1 GLO Settings & Connectivity screen */
 static void render_glo_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t *mix,
                               const s1_sched_t *sched, const s1_sys_status_t *sys) {
     uint16_t bg    = s1_rgb(8, 12, 16);

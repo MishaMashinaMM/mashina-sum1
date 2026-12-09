@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0
  * SUM-1 bare-metal multi-device USB Host (UAC1 ISO IN) for the M-VAVE FM-1.
  *
- * Forked from VizardFM's src/platform/fm1/vizard_usb_host.h. Differences:
+ * Multi-device USB host architecture:
  *   - Enumerates EVERY audio device behind a 1..7 port hub (not just the first)
  *     and records each one in an s1_sched_t channel table.
  *   - Streams by time-multiplexing ONE host RX endpoint (EP4, large FIFO + DMA):
@@ -136,7 +136,7 @@ static void s1h_wait(uint32_t ms) {
     while ((uint32_t)(fm1_ms - t) < ms) fm1_wdt_feed();
 }
 
-/* ---------------- main loop: EP0 control transfers (as VizardFM) ---------------- */
+/* ---------------- main loop: EP0 control transfers ---------------- */
 static int s1h_csr0(uint32_t want_set, uint32_t want_clr, uint32_t timeout_ms) {
     uint32_t t = fm1_ms;
     for (;;) {

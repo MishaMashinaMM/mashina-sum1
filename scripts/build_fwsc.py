@@ -4,10 +4,9 @@ Build a flashable M-VAVE FM-1 package for SUM-1 (build/fm1/sum1.fwsc) using
 JieLi's Linux pi32v2 Clang toolchain + hugelton/felucca-bsp (MPL-2.0) + the
 3 Apache-2.0 boot/config blobs from JieLi's fw-AC79_AIoT_SDK.
 
-Adapted from VizardFM's scripts/build_fm1_fwsc.py. Run inside the WL82 Docker
-image (docker/Dockerfile.wl82):
+Run inside the SUM-1 WL82 Docker image (docker/Dockerfile.wl82):
 
-  docker run --rm -u $(id -u):$(id -g) -v $PWD:/work -w /work vizard-wl82:local make firmware
+  docker run --rm -u $(id -u):$(id -g) -v $PWD:/work -w /work sum1-wl82:local make firmware
 """
 import argparse
 import os
@@ -107,7 +106,7 @@ def crc16_ccitt_zero(data: bytes) -> int:
 
 
 def lz4_block_compress(src: bytes) -> bytes:
-    """Greedy LZ4 block compressor (same as VizardFM) for the RAM update loader."""
+    """Greedy LZ4 block compressor for the RAM update loader."""
     n = len(src)
     out = bytearray()
     if n == 0:

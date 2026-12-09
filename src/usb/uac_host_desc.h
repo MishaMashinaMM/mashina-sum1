@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0
- * VizardFM USB Host Composite Descriptor Parser (UAC1 AudioStreaming IN + USB-MIDI 1.0)
+ * SUM-1 USB Host Composite Descriptor Parser (UAC1 AudioStreaming IN + USB-MIDI 1.0)
  *
  * Portable, register-free parser shared between the bare-metal FM-1 USB0 host
- * driver (src/platform/fm1/vizard_usb_host.h) and host unit tests.
+ * driver (src/platform/fm1/s1_usb_host.h) and host unit tests.
  */
 #ifndef FM1_UAC_HOST_DESC_H
 #define FM1_UAC_HOST_DESC_H

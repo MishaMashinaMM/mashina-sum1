@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0
- * SUM-1 minimal 240x240 RGB565 framebuffer drawing (5x7 font from VizardFM gfx.c). */
+ * SUM-1 minimal 240x240 RGB565 framebuffer drawing (5x7 bitmap font). */
 #ifndef S1_TEXT_H
 #define S1_TEXT_H
 

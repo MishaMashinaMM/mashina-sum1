@@ -15,7 +15,7 @@
 #include "debug/s1_rpc.h"
 
 static void test_fm1_descriptor(void) {
-    /* Realistic M-VAVE FM-1 composite descriptor (from VizardFM's test suite) */
+    /* Realistic M-VAVE FM-1 composite descriptor */
     static const uint8_t fm1_cfg[] = {
         9, 2, 0, 0, 4, 1, 0, 0x80, 50,
         9, 4, 0, 0, 0, 1, 1, 0, 0,
@@ -214,7 +214,7 @@ static void test_text_render(void) {
 }
 
 static void test_wifi_cfg_and_mdns(void) {
-    uint8_t raw[S1_VIZ_CFG_HDR_BYTES];
+    uint8_t raw[S1_WIFI_CFG_HDR_BYTES];
     memset(raw, 0, sizeof(raw));
     raw[0] = 'F'; raw[1] = 'M'; raw[2] = '1'; raw[3] = 'C';
     raw[4] = 3u;
@@ -223,14 +223,14 @@ static void test_wifi_cfg_and_mdns(void) {
     memcpy(raw + 6u + S1_WIFI_SSID_MAX, "secret-pass", 11u);
 
     s1_wifi_creds_t creds;
-    assert(s1_parse_vizard_wifi_cfg(raw, sizeof(raw), &creds));
+    assert(s1_parse_wifi_cfg(raw, sizeof(raw), &creds));
     assert(strcmp(creds.ssid, "Studio24G") == 0);
     assert(strcmp(creds.pass, "secret-pass") == 0);
 
     raw[5] = 0u; /* has_wifi = 0 */
-    assert(!s1_parse_vizard_wifi_cfg(raw, sizeof(raw), &creds));
+    assert(!s1_parse_wifi_cfg(raw, sizeof(raw), &creds));
     raw[5] = 1u; raw[0] = 'X'; /* bad magic */
-    assert(!s1_parse_vizard_wifi_cfg(raw, sizeof(raw), &creds));
+    assert(!s1_parse_wifi_cfg(raw, sizeof(raw), &creds));
 
     uint8_t ip4[4] = { 192u, 168u, 1u, 42u };
     uint8_t mdns[64];

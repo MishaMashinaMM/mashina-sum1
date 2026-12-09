@@ -7,7 +7,7 @@ A pocket USB audio mixer on the M-VAVE FM-1 (JieLi AC7911B / WL82):
 - FM-1 is **USB Host**; each audio device behind a self-powered hub is one channel.
 - Per-channel level (KNOB 1-4), pan/EQ (EDIT + knob), master (MASTER pot).
 - TFT shows channel meters; mix goes to the CS4344 3.5 mm output.
-- Later: Wi-Fi browser UI (faders/meters) reusing VizardFM's `mini_tcp` + WebSocket stack, plus shared VizardFM GLO connectivity screens and `FL_DATA_LO` (`0x097000`, `'FM1C'`) Wi-Fi config.
+- Later: Wi-Fi browser UI (faders/meters) using a lightweight `mini_tcp` + WebSocket stack, plus SUM-1 GLO connectivity screens and `FL_DATA_LO` (`0x097000`, `'FM1C'`) Wi-Fi config.
 
 ## Hardware constraints that shape the design
 
@@ -17,7 +17,7 @@ A pocket USB audio mixer on the M-VAVE FM-1 (JieLi AC7911B / WL82):
 | USB0 SIE has **one global function address** (FADDR) | Only one device can be addressed at a time. Several devices must be served by switching FADDR between transactions inside each 1 ms frame. |
 | Only **EP4** has a large FIFO + its own DMA slot | All audio goes through one shared host RX endpoint, round-robin across devices. |
 | No 5 V VBUS output & passive `Rd` CC | Commercial USB 2.0 hubs gate their `D+` pull-up on upstream 5 V VBUS (USB 2.0 §7.1.5), and USB-C PD hubs require a USB PD `DR_Swap` that the passive-`Rd` FM-1 cannot send. Use a dumb 5 V OTG power-injection Y-splitter (with `D+`/`D-` isolated from the power source) plus a passive `USB-A(M) -> USB-C(F)` (56 kΩ `Rp`) adapter for USB-C hubs (PD port left unplugged). |
-| Each input device has **its own clock** | One drift-locked resampler per channel before mixing (VizardFM has a single-stream version). |
+| Each input device has **its own clock** | One drift-locked resampler per channel before mixing. |
 | Port is Host *or* Device | The mixer cannot also appear as an audio interface on a computer. |
 
 ## The key unknown
@@ -51,12 +51,12 @@ EP4 `S_RXCSR1` at `0x03`.
 | `src/platform/fm1/sum1_fm1.c` | Board bring-up, TIMER5 ISR + jitter stats, USB & RAM-staged Wi-Fi OTA commit, boot guard, TFT screens, buttons |
 | `src/platform/fm1/s1_usb_host.h` | Multi-device host: hub enumeration of every port (2048 B config buffer for composite devices), SOF-paced round-robin ISO IN scheduler |
 | `src/platform/fm1/s1_wifi_fm1.h` | Bare-metal cooperative Wi-Fi STA/SoftAP + mDNS (`sum1.local`) + UDP port `5891` debug/OTA transport |
-| `src/platform/fm1/wifi/*` | Portable MPL-2.0 Wi-Fi core from VizardFM (`wifi_sta`, `wifi_ap`, `wifi_ap_dhcp`, `wifi_ip`, `wifi_crypto`, `fm1_wifi_wlc.h`) |
+| `src/platform/fm1/wifi/*` | Portable MPL-2.0 Wi-Fi core (`wifi_sta`, `wifi_ap`, `wifi_ap_dhcp`, `wifi_ip`, `wifi_crypto`, `fm1_wifi_wlc.h`) |
 | `src/debug/s1_diag.[ch]` | Portable event log ring, hub/descriptor snapshots, ISR jitter stats, and timed Phase 0 capture recorder (up to 180 s) |
 | `src/debug/s1_rpc.[ch]` | Portable UDP JSON RPC dispatcher, IEEE 802.3 CRC32, and RAM-staged Wi-Fi OTA staging verifier |
-| `src/debug/s1_wifi_cfg.h` | Read-only VizardFM flash Wi-Fi credential parser (`0x097000`, `'FM1C'`) and mDNS A-record builder |
+| `src/debug/s1_wifi_cfg.h` | Read-only FM-1 flash Wi-Fi credential parser (`0x097000`, `'FM1C'`) and mDNS A-record builder |
 | `src/mix/s1_stream.[ch]` | Portable channel table, round-robin order, stats windows, per-error counters, bus-load/delivery math, PCM peak metering |
-| `src/usb/uac_host_desc.h` | UAC1 + USB-MIDI descriptor parser (from VizardFM) |
+| `src/usb/uac_host_desc.h` | UAC1 + USB-MIDI descriptor parser |
 | `src/ui/s1_text.[ch]` | 240x240 RGB565 text, fills and level bars |
 | `tests/test_spike.c` | Host unit tests for everything portable |
 | `scripts/build_fwsc.py` | JieLi pi32v2 build + felucca-bsp `.fwsc` packaging |
@@ -82,9 +82,9 @@ and a passive `USB-A(M) -> USB-C(F)` adapter) with 2 concurrent UAC1 inputs
 | Phase | Scope |
 | --- | --- |
 | 0 | Feasibility spike: multi-device enumeration + concurrent capture + Wi-Fi debugger/OTA (**passed 2026-12-08**) |
-| 1 | Per-channel ring buffers + drift-locked resamplers, 4-channel mix to the CS4344 DAC, KNOB 1-4 levels, MASTER volume, mute/solo, shared VizardFM GLO connectivity screens |
+| 1 | Per-channel ring buffers + drift-locked resamplers, 4-channel mix to the CS4344 DAC, KNOB 1-4 levels, MASTER volume, mute/solo, SUM-1 GLO connectivity screens |
 | 2 | Hot-plug per hub port, per-channel pan + 3-band EQ + limiter (CPU1), presets in flash |
-| 3 | Wi-Fi browser mixer (faders, meters, routing) reusing VizardFM's mini_tcp/WebSocket stack; optional BLE-MIDI remote |
+| 3 | Wi-Fi browser mixer (faders, meters, routing) using a lightweight mini_tcp/WebSocket stack; optional BLE-MIDI remote |
 
 ## Open questions
 
