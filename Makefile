@@ -8,8 +8,9 @@ export SUM1_VERSION
 CFLAGS  := -std=c11 -Wall -Wextra -Werror -O2 -Isrc -DS1_VERSION=\"$(SUM1_VERSION)\"
 
 BUILD_DIR := build
+DIST_DIR  := $(BUILD_DIR)/dist
 
-.PHONY: all test firmware clean
+.PHONY: all test firmware dist docker-build clean
 
 all: test
 
@@ -23,6 +24,22 @@ test: $(BUILD_DIR)/test_spike
 # Flashable FM-1 package (run inside the WL82 Docker image, see README)
 firmware:
 	python3 scripts/build_fwsc.py
+
+# Package distributable firmware & helper scripts with SHA256 checksums
+dist: test
+	@rm -rf $(DIST_DIR) && mkdir -p $(DIST_DIR)
+	cp README.md LICENSE scripts/fm1_flash.py scripts/s1_debug.py $(DIST_DIR)/
+	@if [ -f $(BUILD_DIR)/fm1/sum1.fwsc ]; then cp $(BUILD_DIR)/fm1/sum1.fwsc $(BUILD_DIR)/fm1/sum1.bin $(DIST_DIR)/; fi
+	@if [ -f $(BUILD_DIR)/fm1/fm1_install.py ]; then cp $(BUILD_DIR)/fm1/fm1_install.py $(DIST_DIR)/; fi
+	@for f in $(BUILD_DIR)/fm1/LICENSE-* $(BUILD_DIR)/fm1/NOTICE-*; do [ -f "$$f" ] && cp "$$f" $(DIST_DIR)/ || true; done
+	cd $(DIST_DIR) && sha256sum * > SHA256SUMS.txt
+	tar -czf $(BUILD_DIR)/sum1-dist.tar.gz -C $(DIST_DIR) .
+	@echo "Packaged $(BUILD_DIR)/sum1-dist.tar.gz"
+
+# Run the exact Gitea DinD containerized build locally
+docker-build:
+	docker build -f docker/Dockerfile.build -t sum1-builder:local .
+	docker run --rm -u $$(id -u):$$(id -g) -v "$$(pwd):/work" -w /work sum1-builder:local sh -c "make clean && make all && make dist"
 
 clean:
 	rm -rf $(BUILD_DIR)

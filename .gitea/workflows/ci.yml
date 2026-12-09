@@ -1,0 +1,82 @@
+name: CI Build & Test
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - dev
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: Build SUM-1 Firmware (.fwsc) & Run Test Suites
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build & test inside Docker (DinD)
+        env:
+          WL82_DOCKER_IMAGE: ${{ vars.WL82_DOCKER_IMAGE }}
+          WL82_TOOLCHAIN_URL: ${{ vars.WL82_TOOLCHAIN_URL }}
+          WL82_SDK_REPO: ${{ vars.WL82_SDK_REPO }}
+          WL82_SDK_REF: ${{ vars.WL82_SDK_REF }}
+        run: |
+          if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+            echo "Using Docker-in-Docker builder image (docker/Dockerfile.build)"
+            docker build -f docker/Dockerfile.build -t sum1-builder:ci .
+            docker run --rm -u "$(id -u):$(id -g)" -v "${PWD}:/work" -w /work sum1-builder:ci \
+              sh -c "make clean && make all"
+
+            # Build real flashable M-VAVE FM-1 firmware (sum1.fwsc + sum1.bin) using JieLi pi32v2 Clang + felucca-bsp
+            FELUCCA_BSP_REF="1469240242ff4bd7a5d8b0fe4ea910cb3c894daa"
+            if [ -n "${WL82_DOCKER_IMAGE}" ]; then
+              echo "Building flashable FM-1 .fwsc using ${WL82_DOCKER_IMAGE}..."
+              BSP_ENV_ARGS=""
+              if ! docker run --rm "${WL82_DOCKER_IMAGE}" grep -q usb_ncm_ready /opt/felucca-bsp/chip/usb.c; then
+                echo "Refreshing stale /opt/felucca-bsp inside ${WL82_DOCKER_IMAGE} to ${FELUCCA_BSP_REF}..."
+                rm -rf build/felucca-bsp && mkdir -p build/felucca-bsp
+                git -C build/felucca-bsp init -q .
+                git -C build/felucca-bsp fetch -q --depth 1 https://github.com/hugelton/felucca-bsp.git "${FELUCCA_BSP_REF}"
+                git -C build/felucca-bsp checkout -q FETCH_HEAD
+                BSP_ENV_ARGS="-e FELUCCA_BSP=/work/build/felucca-bsp"
+              fi
+              docker run --rm -u "$(id -u):$(id -g)" -v "${PWD}:/work" -w /work ${BSP_ENV_ARGS} "${WL82_DOCKER_IMAGE}" \
+                make firmware
+            elif [ -n "${WL82_TOOLCHAIN_URL}" ] && [ -n "${WL82_SDK_REPO}" ]; then
+              echo "Building WL82 cross-compile image and compiling flashable FM-1 sum1.fwsc..."
+              docker build -f docker/Dockerfile.wl82 \
+                --build-arg WL82_TOOLCHAIN_URL="${WL82_TOOLCHAIN_URL}" \
+                --build-arg WL82_SDK_REPO="${WL82_SDK_REPO}" \
+                --build-arg WL82_SDK_REF="${WL82_SDK_REF:-}" \
+                --build-arg FELUCCA_BSP_REF="${FELUCCA_BSP_REF}" \
+                -t sum1-wl82:ci .
+              docker run --rm -u "$(id -u):$(id -g)" -v "${PWD}:/work" -w /work sum1-wl82:ci \
+                make firmware
+            fi
+
+            docker run --rm -u "$(id -u):$(id -g)" -v "${PWD}:/work" -w /work sum1-builder:ci make dist
+          else
+            echo "Docker daemon unavailable — falling back to direct runner build"
+            make clean && make all && make dist
+          fi
+          ls -lh build/dist build/sum1-dist.tar.gz
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v3
+        with:
+          name: sum1-build-${{ github.sha }}
+          path: |
+            build/sum1-dist.tar.gz
+            build/dist/SHA256SUMS.txt
+            build/fm1/sum1.fwsc
+            build/fm1/sum1.bin
+          retention-days: 14

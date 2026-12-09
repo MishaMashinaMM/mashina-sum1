@@ -1,0 +1,15 @@
+# Deterministic build & test container for SUM-1 (host unit tests, packaging, release tools)
+FROM debian:bookworm-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        curl \
+        git \
+        python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /work
+CMD ["make", "all"]

@@ -1,0 +1,147 @@
+name: Firmware Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+      prerelease:
+        description: "Mark as pre-release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish SUM-1 Release (.fwsc)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build, verify & cross-compile FM-1 .fwsc inside Docker (DinD)
+        env:
+          WL82_DOCKER_IMAGE: ${{ vars.WL82_DOCKER_IMAGE }}
+          WL82_TOOLCHAIN_URL: ${{ vars.WL82_TOOLCHAIN_URL }}
+          WL82_SDK_REPO: ${{ vars.WL82_SDK_REPO }}
+          WL82_SDK_REF: ${{ vars.WL82_SDK_REF }}
+        run: |
+          REL_TAG="${{ github.event.inputs.tag }}"
+          if [ -z "${REL_TAG}" ]; then
+            REL_TAG="${GITHUB_REF_NAME}"
+          fi
+          export SUM1_VERSION="${REL_TAG#v}"
+          if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+            docker build -f docker/Dockerfile.build -t sum1-builder:release .
+            docker run --rm -u "$(id -u):$(id -g)" -v "${PWD}:/work" -w /work \
+              -e SUM1_VERSION="${SUM1_VERSION}" sum1-builder:release \
+              sh -c "make clean && make all"
+
+            FELUCCA_BSP_REF="1469240242ff4bd7a5d8b0fe4ea910cb3c894daa"
+            if [ -n "${WL82_DOCKER_IMAGE}" ]; then
+              BSP_ENV_ARGS=""
+              if ! docker run --rm "${WL82_DOCKER_IMAGE}" grep -q usb_ncm_ready /opt/felucca-bsp/chip/usb.c; then
+                echo "Refreshing stale /opt/felucca-bsp inside ${WL82_DOCKER_IMAGE} to ${FELUCCA_BSP_REF}..."
+                rm -rf build/felucca-bsp && mkdir -p build/felucca-bsp
+                git -C build/felucca-bsp init -q .
+                git -C build/felucca-bsp fetch -q --depth 1 https://github.com/hugelton/felucca-bsp.git "${FELUCCA_BSP_REF}"
+                git -C build/felucca-bsp checkout -q FETCH_HEAD
+                BSP_ENV_ARGS="-e FELUCCA_BSP=/work/build/felucca-bsp"
+              fi
+              docker run --rm -u "$(id -u):$(id -g)" -v "${PWD}:/work" -w /work \
+                -e SUM1_VERSION="${SUM1_VERSION}" ${BSP_ENV_ARGS} "${WL82_DOCKER_IMAGE}" \
+                make firmware
+            elif [ -n "${WL82_TOOLCHAIN_URL}" ] && [ -n "${WL82_SDK_REPO}" ]; then
+              docker build -f docker/Dockerfile.wl82 \
+                --build-arg WL82_TOOLCHAIN_URL="${WL82_TOOLCHAIN_URL}" \
+                --build-arg WL82_SDK_REPO="${WL82_SDK_REPO}" \
+                --build-arg WL82_SDK_REF="${WL82_SDK_REF:-}" \
+                --build-arg FELUCCA_BSP_REF="${FELUCCA_BSP_REF}" \
+                -t sum1-wl82:release .
+              docker run --rm -u "$(id -u):$(id -g)" -v "${PWD}:/work" -w /work \
+                -e SUM1_VERSION="${SUM1_VERSION}" sum1-wl82:release \
+                make firmware
+            fi
+
+            docker run --rm -u "$(id -u):$(id -g)" -v "${PWD}:/work" -w /work \
+              -e SUM1_VERSION="${SUM1_VERSION}" sum1-builder:release make dist
+          else
+            make clean && make all && make dist
+          fi
+
+      - name: Prepare versioned release builds
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "${TAG}" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          mkdir -p build/release
+          cp build/sum1-dist.tar.gz "build/release/sum1-${TAG}.tar.gz"
+          cp scripts/fm1_flash.py "build/release/fm1_flash.py"
+          if [ -f build/fm1/sum1.fwsc ]; then
+            cp build/fm1/sum1.fwsc "build/release/sum1-${TAG}.fwsc"
+          fi
+          if [ -f build/fm1/sum1.bin ]; then
+            cp build/fm1/sum1.bin "build/release/sum1-${TAG}-app.bin"
+          fi
+          if [ -f build/fm1/fm1_install.py ]; then
+            cp build/fm1/fm1_install.py "build/release/fm1_install.py"
+          fi
+          (cd build/release && sha256sum * > SHA256SUMS.txt)
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          ls -lh build/release
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v3
+        with:
+          name: sum1-release-${{ steps.meta.outputs.tag }}
+          path: build/release/
+
+      - name: Publish builds to Gitea Release
+        env:
+          GITEA_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          SERVER_URL: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          COMMIT_SHA: ${{ github.sha }}
+          PRERELEASE: ${{ github.event.inputs.prerelease }}
+        run: |
+          PRE_FLAG=""
+          if [ "${PRERELEASE}" = "true" ]; then
+            PRE_FLAG="--prerelease"
+          fi
+          ASSETS="build/release/sum1-${TAG}.fwsc build/release/sum1-${TAG}-app.bin build/release/fm1_install.py build/release/fm1_flash.py build/release/sum1-${TAG}.tar.gz build/release/SHA256SUMS.txt"
+          if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+            docker run --rm -u "$(id -u):$(id -g)" -v "${PWD}:/work" -w /work \
+              -e GITEA_TOKEN="${GITEA_TOKEN}" \
+              sum1-builder:release \
+              python3 scripts/publish_gitea_release.py \
+                --server-url "${SERVER_URL}" \
+                --repo "${REPO}" \
+                --tag "${TAG}" \
+                --commit "${COMMIT_SHA}" \
+                --checksums build/release/SHA256SUMS.txt \
+                ${PRE_FLAG} \
+                ${ASSETS}
+          else
+            python3 scripts/publish_gitea_release.py \
+              --server-url "${SERVER_URL}" \
+              --repo "${REPO}" \
+              --tag "${TAG}" \
+              --commit "${COMMIT_SHA}" \
+              --checksums build/release/SHA256SUMS.txt \
+              ${PRE_FLAG} \
+              ${ASSETS}
+          fi
