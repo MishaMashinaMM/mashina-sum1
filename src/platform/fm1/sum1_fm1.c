@@ -146,7 +146,9 @@ void fm1_alnk0_irq(void) {
     if (p & FM1_AUDIO_HALF) {
         uint32_t half = fm1_audio_free_half();
         int32_t *dst = g_alnk_buf + half * S1_AUDIO_HALF_WORDS;
+        uint32_t t0 = fm1_ticks();
         s1_mixer_render(&g_s1_mixer, dst, HALF_FRAMES);
+        s1_diag_alnk_sample(&g_s1_diag, (fm1_ticks() - t0) / FM1_TICKS_PER_US);
         fm1_audio_ack_half();
     }
 }
@@ -413,6 +415,7 @@ static void s1_fill_sys_status(s1_sys_status_t *sys) {
     sys->battery_pct  = g_batt_pct;
     sys->isr_max_us   = g_s1_diag.isr_max_us;
     sys->isr_overruns = g_s1_diag.isr_overruns;
+    sys->alnk_max_us  = g_s1_diag.alnk_max_us;
     sys->version      = S1_VERSION;
 }
 

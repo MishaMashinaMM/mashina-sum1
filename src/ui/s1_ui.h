@@ -109,6 +109,7 @@ typedef struct {
     uint8_t        battery_pct;      /* 0..100 */
     uint32_t       isr_max_us;
     uint32_t       isr_overruns;
+    uint32_t       alnk_max_us;
     const char    *version;
 } s1_sys_status_t;
 

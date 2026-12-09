@@ -83,7 +83,8 @@ static inline int32_t level_to_gain_q15(uint8_t lvl) {
 
 /* 2nd-order all-pass step: y[n] = a*(x[n] - y[n-2]) + x[n-2] (a in Q15) */
 static inline int32_t ap2_step(s1_ap2_t *s, int32_t x, int32_t a_q15) {
-    int32_t y = ((a_q15 * (x - s->y2)) >> 15) + s->x2;
+    int32_t d = clamp32(x - s->y2, -65535, 65535);
+    int32_t y = (((a_q15 >> 1) * d) >> 14) + s->x2;
     s->x2 = s->x1;
     s->x1 = x;
     s->y2 = s->y1;
@@ -171,7 +172,7 @@ static void apply_afb_sample(const s1_afb_cfg_t *cfg, s1_afb_state_t *st,
 static void apply_stack_fx(const s1_fx_slot_t fx[S1_FX_COUNT], s1_dsp_state_t *st,
                            int32_t *pl, int32_t *pr, uint32_t beat_phase,
                            int32_t *echo_send) {
-    int32_t l = *pl, r = *pr;
+    int32_t l = clamp32(*pl, -65535, 65535), r = clamp32(*pr, -65535, 65535);
 
     /* 1. LPF (AMT=cutoff sweep, RES=slope/feedback, DRV=warmth, MIX=wet/dry) */
     if (fx[S1_FX_LPF].p[0] > 0u) {
@@ -179,7 +180,7 @@ static void apply_stack_fx(const s1_fx_slot_t fx[S1_FX_COUNT], s1_dsp_state_t *s
         uint8_t res = fx[S1_FX_LPF].p[1];
         uint8_t drv = fx[S1_FX_LPF].p[2];
         uint8_t mix = fx[S1_FX_LPF].p[3];
-        int32_t a = 240 - ((int32_t)amt * 232) / 255; /* 240 (open) .. 8 (deep) */
+        int32_t a = 240 - (((int32_t)amt * 233) >> 8); /* 240 (open) .. 8 (deep) */
         if (a < 6) a = 6;
         int32_t in_l = l, in_r = r;
         if (drv > 0u) {
@@ -210,7 +211,7 @@ static void apply_stack_fx(const s1_fx_slot_t fx[S1_FX_COUNT], s1_dsp_state_t *s
         uint8_t slp = fx[S1_FX_HPF].p[1];
         uint8_t air = fx[S1_FX_HPF].p[2];
         uint8_t mix = fx[S1_FX_HPF].p[3];
-        int32_t a = 4 + ((int32_t)amt * 190) / 255;
+        int32_t a = 4 + (((int32_t)amt * 191) >> 8);
         st->hp1_l += ((l - st->hp1_l) * a) >> 8;
         st->hp1_r += ((r - st->hp1_r) * a) >> 8;
         int32_t wl = l - st->hp1_l;
@@ -241,7 +242,8 @@ static void apply_stack_fx(const s1_fx_slot_t fx[S1_FX_COUNT], s1_dsp_state_t *s
         uint8_t dec = fx[S1_FX_CRUSH].p[2];
         uint8_t ton = fx[S1_FX_CRUSH].p[3];
         uint8_t hold_n = (uint8_t)(1u + (dec >> 4)); /* 1..16x downsample */
-        uint8_t shift  = (uint8_t)((bit * 12u) / 255u); /* 0..12 bits dropped */
+        uint8_t shift  = (uint8_t)(((uint32_t)bit * 13u) >> 8); /* 0..12 bits dropped */
+        if (shift > 12u) shift = 12u;
         int32_t mask   = ~((1 << shift) - 1);
         if (++st->hold_cnt >= hold_n) {
             st->hold_cnt = 0u;
@@ -249,7 +251,7 @@ static void apply_stack_fx(const s1_fx_slot_t fx[S1_FX_COUNT], s1_dsp_state_t *s
             st->hold_r = (int16_t)(clamp32(r, -32768, 32767) & mask);
         }
         int32_t wl = st->hold_l, wr = st->hold_r;
-        int32_t ta = 16 + ((int32_t)ton * 240) / 255;
+        int32_t ta = 16 + (((int32_t)ton * 241) >> 8);
         st->crs_lp_l += ((wl - st->crs_lp_l) * ta) >> 8;
         st->crs_lp_r += ((wr - st->crs_lp_r) * ta) >> 8;
         l = (l * (255 - amt) + st->crs_lp_l * amt) >> 8;
@@ -266,7 +268,7 @@ static void apply_stack_fx(const s1_fx_slot_t fx[S1_FX_COUNT], s1_dsp_state_t *s
         int32_t bias = (int32_t)asy * 24;
         int32_t wl = soft_clip_q15(((l * g) >> 8) + bias) - (bias >> 2);
         int32_t wr = soft_clip_q15(((r * g) >> 8) + bias) - (bias >> 2);
-        int32_t ta = 24 + ((int32_t)ton * 232) / 255;
+        int32_t ta = 24 + (((int32_t)ton * 233) >> 8);
         st->drv_lp_l += ((wl - st->drv_lp_l) * ta) >> 8;
         st->drv_lp_r += ((wr - st->drv_lp_r) * ta) >> 8;
         l = (l * (255 - mix) + st->drv_lp_l * mix) >> 8;
@@ -281,11 +283,13 @@ static void apply_stack_fx(const s1_fx_slot_t fx[S1_FX_COUNT], s1_dsp_state_t *s
         uint8_t smh = fx[S1_FX_GATE].p[3];
         uint32_t ph = (beat_phase >> (16u - div)) & 255u;
         uint32_t open_w = 38u + (((uint32_t)dty * 180u) >> 8);
-        int32_t tgt = (ph < open_w) ? 32768 : (int32_t)(((uint32_t)(255u - amt) * 32768u) / 255u);
+        int32_t closed_lvl = (int32_t)(((uint32_t)(255u - amt) * 32896u) >> 8);
+        int32_t tgt = (ph < open_w) ? 32768 : closed_lvl;
         int32_t sh  = 3 + (smh >> 6); /* 3..6 -> ~0.2..1.5 ms edge */
         st->gate_env += (tgt - st->gate_env) >> sh;
-        l = (l * st->gate_env) >> 15;
-        r = (r * st->gate_env) >> 15;
+        int32_t ge = st->gate_env >> 1;
+        l = (l * ge) >> 14;
+        r = (r * ge) >> 14;
     } else {
         st->gate_env = 32768;
     }
@@ -344,8 +348,9 @@ static void apply_stack_fx(const s1_fx_slot_t fx[S1_FX_COUNT], s1_dsp_state_t *s
         else if (mod == 1u) { cut_l = st->kill_lp_l; cut_r = st->kill_lp_r; }            /* LOW */
         else if (mod == 2u) { cut_l = st->kill_hp_l - st->kill_lp_l; cut_r = st->kill_hp_r - st->kill_lp_r; } /* MID */
         else                { cut_l = l - st->kill_hp_l; cut_r = r - st->kill_hp_r; }    /* HIGH */
-        l -= (cut_l * (int32_t)amt) / 255;
-        r -= (cut_r * (int32_t)amt) / 255;
+        int32_t km = (int32_t)amt + ((int32_t)amt >> 7); /* 0..256 */
+        l -= (cut_l * km) >> 8;
+        r -= (cut_r * km) >> 8;
     }
 
     /* 9. ECHO send (SND=send level, DIV/FBK/TON handled by shared echo bus) */
@@ -457,6 +462,7 @@ void s1_mixer_set_channel_source(s1_mixer_t *m, uint8_t idx, bool active, uint32
     if (!m || idx >= S1_MAX_CH) return;
     s1_mix_ch_t *c = &m->ch[idx];
     c->active   = 0u;
+    __asm__ volatile("" ::: "memory");
     c->src_rate = src_rate ? src_rate : S1_DAC_RATE;
     c->r_idx    = c->w_idx;
     c->primed   = 0u;
@@ -469,6 +475,7 @@ void s1_mixer_set_channel_source(s1_mixer_t *m, uint8_t idx, bool active, uint32
     c->dsp.gate_env = 32768;
     memset(&c->afb_st, 0, sizeof(c->afb_st));
     c->afb_st.gate_gain = 32768;
+    __asm__ volatile("" ::: "memory");
     c->active   = active ? 1u : 0u;
 }
 
@@ -610,6 +617,7 @@ void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames) {
     int32_t m_pot  = (!m->dac_enabled || m->master_mute) ? 0 : level_to_gain_q15(m->master_vol);
     int32_t m_trim = level_to_gain_q15(m->master_trim);
     int32_t m_gain = (m_pot * (m_trim >> 1)) >> 14; /* Q15 */
+    if (m_gain > 65535) m_gain = 65535;
     int32_t m_gl   = (m->master_pan > 0) ? ((m_gain * (64 - m->master_pan)) >> 6) : m_gain;
     int32_t m_gr   = (m->master_pan < 0) ? ((m_gain * (64 + m->master_pan)) >> 6) : m_gain;
     uint16_t mpl = 0u, mpr = 0u;

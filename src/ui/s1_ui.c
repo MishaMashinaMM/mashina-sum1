@@ -888,8 +888,8 @@ static void render_usb_tech_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mix
         }
     }
 
-    snprintf(line, sizeof(line), "ISR MAX:%uUS OV:%u  ERR:%s",
-             (unsigned)sys->isr_max_us, (unsigned)sys->isr_overruns,
+    snprintf(line, sizeof(line), "ISR:%uUS AUD:%uUS ERR:%s",
+             (unsigned)sys->isr_max_us, (unsigned)sys->alnk_max_us,
              sys->usb_err ? sys->usb_err : "OK");
     s1_text(fb, 8, 194, line, (sys->isr_overruns > 0u) ? red : dim, 1);
 

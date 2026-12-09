@@ -589,6 +589,110 @@ static void test_mixer_multirate_and_fx(void) {
     assert(strcmp(s1_fx_tag(S1_FX_ECHO), "ECH") == 0);
 }
 
+static void test_mixer_fx_stress_and_headroom(void) {
+    static s1_mixer_t mix;
+    static int32_t out[512];
+
+    /* 1. GATE sweep across AMT, DIV, DTY, SMH on hot 4-ch summed Master bus */
+    s1_mixer_init(&mix);
+    mix.master_vol  = 200u;
+    mix.master_trim = 200u;
+    for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+        s1_mixer_set_channel_source(&mix, ch, true, 44100u);
+        mix.ch[ch].level = 255u;
+        push_const_pcm16(&mix, ch, 20000, -20000, 512u, 2u);
+    }
+    s1_mixer_render(&mix, out, 256u); /* prime all 4 channels */
+
+    static const uint8_t k_amt[3] = { 0u, 128u, 255u };
+    static const uint8_t k_dty[5] = { 0u, 64u, 128u, 192u, 255u };
+    static const uint8_t k_smh[3] = { 0u, 128u, 255u };
+    for (uint8_t ai = 0; ai < 3u; ai++) {
+        for (uint8_t div = 0; div < 4u; div++) {
+            for (uint8_t di = 0; di < 5u; di++) {
+                for (uint8_t si = 0; si < 3u; si++) {
+                    mix.master_fx[S1_FX_GATE].p[0] = k_amt[ai];
+                    mix.master_fx[S1_FX_GATE].p[1] = (uint8_t)(div << 6);
+                    mix.master_fx[S1_FX_GATE].p[2] = k_dty[di];
+                    mix.master_fx[S1_FX_GATE].p[3] = k_smh[si];
+                    for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+                        push_const_pcm16(&mix, ch, 20000, -20000, 256u, 2u);
+                    }
+                    s1_mixer_render(&mix, out, 256u);
+                    for (uint32_t i = 0; i < 256u; i++) {
+                        assert(out[i * 2u] >= 0 && out[i * 2u] <= 8388607);
+                        assert(out[i * 2u + 1u] <= 0 && out[i * 2u + 1u] >= -8388608);
+                    }
+                }
+            }
+        }
+    }
+    /* Return GATE AMT to 0 -> clean full output restored immediately */
+    s1_mixer_reset_fx(&mix, -1, S1_FX_GATE);
+    for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+        push_const_pcm16(&mix, ch, 20000, -20000, 256u, 2u);
+    }
+    s1_mixer_render(&mix, out, 256u);
+    assert(out[255 * 2] > 6000000 && out[255 * 2 + 1] < -6000000);
+
+    /* 2. Full-scale 4-ch input + master_vol=255 + master_trim=255 must never sign-wrap */
+    s1_mixer_init(&mix);
+    mix.master_vol  = 255u;
+    mix.master_trim = 255u;
+    for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+        s1_mixer_set_channel_source(&mix, ch, true, 44100u);
+        mix.ch[ch].level = 255u;
+        push_const_pcm16(&mix, ch, 32000, -32000, 512u, 2u);
+    }
+    s1_mixer_render(&mix, out, 256u);
+    assert(out[255 * 2] > 6291456 && out[255 * 2] <= 8388607);
+    assert(out[255 * 2 + 1] < -6291456 && out[255 * 2 + 1] >= -8388608);
+
+    /* 3. Stack all 9 FX + Anti-FB simultaneously at max on all channels + Master, then reset cleanly */
+    for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+        mix.ch[ch].afb.p[0] = 255u;
+        mix.ch[ch].afb.p[1] = 255u;
+        mix.ch[ch].afb.p[2] = 255u;
+        mix.ch[ch].afb.p[3] = 255u;
+        for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
+            for (uint8_t p = 0; p < S1_FX_PARAMS; p++) {
+                mix.ch[ch].fx[fx].p[p] = 255u;
+            }
+        }
+    }
+    for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
+        for (uint8_t p = 0; p < S1_FX_PARAMS; p++) {
+            mix.master_fx[fx].p[p] = 255u;
+        }
+    }
+    for (int blk = 0; blk < 4; blk++) {
+        for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+            push_const_pcm16(&mix, ch, (blk & 1) ? 24000 : -24000, (blk & 1) ? -24000 : 24000, 256u, 2u);
+        }
+        s1_mixer_render(&mix, out, 256u);
+        for (uint32_t i = 0; i < 512u; i++) {
+            assert(out[i] >= -8388608 && out[i] <= 8388607);
+        }
+    }
+    /* Reset everything back to 0% FX/AFB and verify clean signal returns without latching silent */
+    for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+        s1_mixer_reset_afb(&mix.ch[ch].afb);
+        for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
+            s1_mixer_reset_fx(&mix, (int8_t)ch, fx);
+        }
+    }
+    for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
+        s1_mixer_reset_fx(&mix, -1, fx);
+    }
+    for (int blk = 0; blk < 3; blk++) {
+        for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+            push_const_pcm16(&mix, ch, 20000, -20000, 256u, 2u);
+        }
+        s1_mixer_render(&mix, out, 256u);
+    }
+    assert(out[255 * 2] > 6000000 && out[255 * 2 + 1] < -6000000);
+}
+
 static void test_ui_controls_leds_and_screens(void) {
     static s1_mixer_t mix;
     static s1_sched_t sched;
@@ -755,6 +859,7 @@ int main(void) {
     test_wifi_cfg_and_mdns();
     test_diag_rpc_and_ota();
     test_mixer_multirate_and_fx();
+    test_mixer_fx_stress_and_headroom();
     test_ui_controls_leds_and_screens();
     printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX, UI/GLO/LEDs)\n");
     return 0;

@@ -107,6 +107,8 @@ typedef struct {
     volatile uint32_t isr_overruns;
     volatile uint32_t isr_samples;
     volatile uint32_t isr_last_csr_err;
+    volatile uint32_t alnk_max_us;
+    volatile uint32_t alnk_overruns;
 
     /* Timed Phase 0 capture */
     s1_capture_t   cap;
@@ -121,6 +123,7 @@ void s1_diag_record_dev(s1_diag_t *d, uint8_t port, uint8_t addr, uint8_t accept
                         const uint8_t dev8[8], const uint8_t *cfg, uint16_t cfg_len, uint16_t cfg_total);
 
 void s1_diag_isr_sample(s1_diag_t *d, uint32_t dt_us);
+void s1_diag_alnk_sample(s1_diag_t *d, uint32_t dur_us);
 void s1_diag_reset_isr(s1_diag_t *d);
 
 void s1_cap_start(s1_diag_t *d, const s1_sched_t *s, s1_poll_mode_t mode,
