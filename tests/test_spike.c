@@ -729,9 +729,11 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_actions_t act;
     s1_leds_t leds;
 
-    /* 1. Idle LEDs: plugged black keys CH1/CH2 = dim (1), unplugged CH3/CH4 = off (0),
-     *    all FX start at 0% -> ALL white keys off (0) until an FX is enabled! */
+    /* 1. Idle LEDs & Mixer-first default: plugged black keys CH1/CH2 = dim (1), unplugged = off (0),
+     *    all FX start at 0% -> ALL white keys off (0), and K1-K4 boot in ENV (4-ch Mix Levels)! */
     s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(s1_ui_active_kmode(&ui) == S1_KMODE_LEVELS);
+    assert(leds.btn[S1_BTN_ENV] == 2u && leds.btn[S1_BTN_FX] == 1u);
     assert(leds.key[s1_ch_black_keys[0]] == 1u);
     assert(leds.key[s1_ch_black_keys[1]] == 1u);
     assert(leds.key[s1_ch_black_keys[2]] == 0u);
@@ -739,11 +741,24 @@ static void test_ui_controls_leds_and_screens(void) {
     assert(leds.key[s1_fx_white_keys[S1_FX_LPF]] == 0u);
     assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 0u);
 
-    /* 2. Master FX workflow: press W9 (ECHO) -> stays at 0% until K1 is turned, then persists & lights up! */
+    /* Simultaneous K1-K4 fader adjustments with velocity acceleration (while mixer screen renders cleanly) */
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_K1] = +1; /* +8 */
+    in.enc[S1_ENC_K3] = -2; /* -24 */
+    in.enc[S1_ENC_K4] = +3; /* +48 */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 50u, &act);
+    assert(mix.ch[0].level == 208u && mix.ch[2].level == 176u && mix.ch[3].level == 248u);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 50u);
+    assert(fb[220 * S1_FB_W + 20] != 0u);
+
+    /* 2. Master FX workflow: press W9 (ECHO) -> auto-switches to FX mode, stays at 0% until K1 turns */
     memset(&in, 0, sizeof(in));
     in.keys = (1u << s1_fx_white_keys[S1_FX_ECHO]);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 100u, &act);
+    assert(s1_ui_active_kmode(&ui) == S1_KMODE_FX);
     assert(ui.focused_fx == S1_FX_ECHO && mix.master_fx[S1_FX_ECHO].p[0] == 0u);
+    s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(leds.btn[S1_BTN_FX] == 2u && leds.btn[S1_BTN_ENV] == 1u);
 
     memset(&in, 0, sizeof(in));
     in.enc[S1_ENC_K1] = +5; /* dial up ECHO SND */
@@ -794,15 +809,72 @@ static void test_ui_controls_leds_and_screens(void) {
     assert(leds.key[s1_ch_black_keys[0]] == 2u);
     assert(leds.key[s1_fx_white_keys[S1_FX_LPF]] == 0u); /* Master LPF does NOT light CH1's LPF! */
 
-    /* Dedicated Anti-FB via EDIT + K1..K4 */
+    /* Dedicated Anti-FB via EDIT + K1..K4 (renders cleanly in S1_KMODE_AFB) */
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_EDIT);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1320u, &act);
-    assert(ui.afb_edit == 1u);
+    assert(ui.afb_edit == 1u && s1_ui_active_kmode(&ui) == S1_KMODE_AFB);
     memset(&in, 0, sizeof(in));
     in.enc[S1_ENC_K1] = +10; /* enable Anti-FB on CH1 */
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1360u, &act);
     assert(mix.ch[0].afb.p[0] == 80u && mix.ch[1].afb.p[0] == 0u);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1360u); /* MIXER in Anti-FB mode */
+
+    /* 4b. FX return, ENV momentary hold-to-peek, ENV tap latch/unlatch, and HOME reset */
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_FX);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1365u, &act);
+    assert(s1_ui_active_kmode(&ui) == S1_KMODE_FX && ui.focused_fx == S1_FX_ECHO);
+
+    /* Hold ENV + turn K2 -> momentary peek snaps back to FX on release */
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_ENV);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1370u, &act);
+    assert(s1_ui_active_kmode(&ui) == S1_KMODE_LEVELS);
+    s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(leds.btn[S1_BTN_ENV] == 2u && leds.btn[S1_BTN_FX] == 1u);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1370u); /* MIXER in LEVELS (HOLD) */
+    in.enc[S1_ENC_K2] = -1;
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1375u, &act);
+    assert(mix.ch[1].level == 152u);
+    memset(&in, 0, sizeof(in)); /* release ENV -> snaps back to FX */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1380u, &act);
+    assert(s1_ui_active_kmode(&ui) == S1_KMODE_FX);
+
+    /* Short-tap ENV -> latches LEVELS; FX returns to FX; short-tap ENV -> latches LEVELS -> toggles back to FX */
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_ENV);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1382u, &act);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1385u, &act);
+    assert(s1_ui_active_kmode(&ui) == S1_KMODE_LEVELS);
+
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_FX);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1387u, &act);
+    assert(s1_ui_active_kmode(&ui) == S1_KMODE_FX && ui.focused_fx == S1_FX_ECHO);
+
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_ENV);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1390u, &act);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1392u, &act);
+    assert(s1_ui_active_kmode(&ui) == S1_KMODE_LEVELS);
+
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_ENV);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1394u, &act);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1396u, &act);
+    assert(s1_ui_active_kmode(&ui) == S1_KMODE_FX);
+
+    /* Pressing HOME while on Mixer resets scope to Master and K1-K4 back to LEVELS */
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_HOME);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1398u, &act);
+    assert(s1_ui_active_scope(&ui) == -1 && s1_ui_active_kmode(&ui) == S1_KMODE_LEVELS);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1399u, &act);
 
     /* 5. BPM control via PRESETS encoder (+1 single step, accelerated on fast turns) + SEQ start/stop */
     memset(&in, 0, sizeof(in));

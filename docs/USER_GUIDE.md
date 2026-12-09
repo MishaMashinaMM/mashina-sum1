@@ -53,7 +53,7 @@ Selected scope is always shown as a pill in the **top bar** (`MST` or `CH2`…).
  CH3 …
  CH4 …
  MST …
- K1 AMT  K2 …  K3 …  K4 …                  ← live knob parameters
+ C1:100%  C2:100%  C3:100%  C4:100%         ← K1–K4 (Mix Levels by default)
 ```
 
 - **Top bar:** brand, current scope, tempo (`120B` = 120 BPM, with a beat blink
@@ -64,7 +64,9 @@ Selected scope is always shown as a pill in the **top bar** (`MST` or `CH2`…).
 - **Level meters** run green → yellow → red per side (L/R) for every channel and Master.
 - **Effect row** under each meter shows the 3-letter names of effects that are
   switched **on** for that channel; faded ones are off.
-- **Bottom strip:** what **K1–K4** currently control.
+- **Bottom strip:** what **K1–K4** currently control — by default **Mix Levels**
+  (`C1`–`C4` volumes); switches to effect parameters (`FX` / white key) or
+  Anti-Feedback (`EDIT`).
 - A short **banner** (about 1.5 s) confirms actions such as `CH2 MUTED` or `BPM: 128`.
 
 ### USB Tech screen
@@ -82,8 +84,10 @@ See [Settings (GLO screen)](#settings-glo-screen).
 | Control | In Master scope | In an input scope (`CH1`–`CH4`) |
 | --- | --- | --- |
 | **Black keys 1–4** | Select an input (hold = peek, tap = lock) | — |
-| **White keys 1–9** (`F3`…`G4`) | Pick one of the 9 effects on **Master** | Same effects, on **that input only** |
-| **K1–K4** | Adjust the 4 settings of the effect you just picked | Same, for that input |
+| **White keys 1–9** (`F3`…`G4`) | Pick one of the 9 effects on **Master** and switch K1–K4 to FX mode | Same effects, on **that input only** |
+| **K1–K4** | Default (`ENV`): adjust **CH1–CH4 levels simultaneously** (faster turns accelerate); in `FX` mode: edit the focused effect | Same (`ENV` = CH1–CH4 levels, `FX` = that input's effect, `EDIT` = Anti-Feedback) |
+| **ENV** | Tap to toggle/latch K1–K4 between 4-channel levels and FX; **hold** while turning K1–K4 to peek levels and snap back on release | Same |
+| **FX** | Return K1–K4 directly to the last focused effect | Same |
 | **SELECT** knob | Master trim | **Input volume** |
 | **ALGORITHM** knob | Master balance (left ↔ right) | **Input pan** |
 | **MASTER** knob | Overall output volume (always the main output) | Same |
@@ -96,7 +100,7 @@ See [Settings (GLO screen)](#settings-glo-screen).
 | **ARP** | Tap tempo (tap twice or more) | Same |
 | **OCT− / OCT+** | Home ↔ USB Tech | Same |
 | **GLO** | Settings screen | Same |
-| **HOME** | Leaves USB Tech / GLO; pressed on Home it returns to Master scope | Same |
+| **HOME** | Leaves USB Tech / GLO; pressed on Home it returns to Master scope and Mix Levels | Same |
 
 > [!TIP]
 > The **SELECT** knob is an *endless* encoder, so volume changes never "jump"

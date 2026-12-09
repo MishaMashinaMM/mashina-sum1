@@ -11,6 +11,12 @@
 #include "mix/s1_stream.h"
 
 /* FM-1 physical button bit positions (matches felucca-bsp fm1_in.buttons) */
+typedef enum {
+    S1_KMODE_LEVELS = 0, /* ENV:  K1..K4 = CH1..CH4 volumes (default on boot) */
+    S1_KMODE_FX     = 1, /* FX:   K1..K4 = focused FX params */
+    S1_KMODE_AFB    = 2  /* EDIT: K1..K4 = per-channel Anti-Feedback */
+} s1_kmode_t;
+
 enum {
     S1_BTN_OCT_M = 0,
     S1_BTN_OCT_P = 1,
@@ -155,6 +161,13 @@ typedef struct {
     uint32_t    bk_down_ms;
     uint8_t     bk_used_while_held;
 
+    /* K1..K4 bank mode (ENV = 4-ch levels default, FX = focused FX, EDIT = Anti-FB) */
+    s1_kmode_t  k_mode;
+    s1_kmode_t  env_prev_mode;
+    uint8_t     env_held;
+    uint8_t     env_used_while_held;
+    uint32_t    env_down_ms;
+
     /* White Key FX focus + long-press reset tracking */
     uint8_t     focused_fx;          /* 0..S1_FX_COUNT-1 */
     uint8_t     afb_edit;            /* 1 = K1..K4 editing per-channel Anti-FB */
@@ -177,9 +190,10 @@ typedef struct {
     uint32_t    hud_until_ms;
 } s1_ui_t;
 
-void   s1_ui_init(s1_ui_t *ui);
-int8_t s1_ui_active_scope(const s1_ui_t *ui);
-void   s1_ui_hud(s1_ui_t *ui, const char *msg, uint32_t now_ms);
+void       s1_ui_init(s1_ui_t *ui);
+int8_t     s1_ui_active_scope(const s1_ui_t *ui);
+s1_kmode_t s1_ui_active_kmode(const s1_ui_t *ui);
+void       s1_ui_hud(s1_ui_t *ui, const char *msg, uint32_t now_ms);
 
 void s1_ui_process_input(s1_ui_t *ui,
                          const s1_input_t *in,
