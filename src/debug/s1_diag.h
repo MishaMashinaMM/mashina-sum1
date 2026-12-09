@@ -70,6 +70,7 @@ typedef struct {
     s1_poll_mode_t  mode;
     uint8_t         quiet;
     uint8_t         n_ch;
+    uint8_t         slot_idx[S1_MAX_CH]; /* scheduler slot index for capture entry 0..n_ch-1 */
     uint16_t        duration_s;
     uint16_t        recorded_s;
     uint32_t        start_ms;

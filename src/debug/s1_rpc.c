@@ -291,15 +291,17 @@ size_t s1_rpc_handle(s1_rpc_t *rpc, const uint8_t *in, size_t in_len,
             d ? (unsigned)d->cap.recorded_s : 0u,
             d ? (unsigned)d->cap.duration_s : 0u);
         if (s) {
-            for (uint8_t i = 0; i < s->n && i < S1_MAX_CH; i++) {
+            uint8_t emitted = 0u;
+            for (uint8_t i = 0; i < S1_MAX_CH; i++) {
+                if (!s->occupied[i]) continue;
                 const s1_ch_cfg_t *c = &s->cfg[i];
                 const s1_ch_stats_t *st = &s->st[i];
-                if (i) pos = append_fmt(out, cap, pos, ",");
+                if (emitted++) pos = append_fmt(out, cap, pos, ",");
                 pos = append_fmt(out, cap, pos,
-                    "{\"p\":%u,\"a\":%u,\"ep\":%u,\"r\":%u,\"c\":%u,\"b\":%u,\"mps\":%u,"
+                    "{\"ch\":%u,\"p\":%u,\"a\":%u,\"ep\":%u,\"r\":%u,\"c\":%u,\"b\":%u,\"mps\":%u,"
                     "\"dp\":%u,\"ps\":%u,\"es\":%u,\"zs\":%u,\"pk\":%u,\"er\":%u,"
                     "\"nr\":%u,\"de\":%u,\"st\":%u,\"to\":%u,\"pl\":%u,\"pr\":%u}",
-                    (unsigned)c->hub_port, (unsigned)c->addr, (unsigned)c->ep,
+                    (unsigned)(i + 1u), (unsigned)c->hub_port, (unsigned)c->addr, (unsigned)c->ep,
                     (unsigned)c->rate, (unsigned)c->channels, (unsigned)(c->subframe * 8u),
                     (unsigned)c->mps, (unsigned)s1_delivery_pct(s, i),
                     (unsigned)st->pkts_per_s, (unsigned)st->errs_per_s, (unsigned)st->empty_per_s,

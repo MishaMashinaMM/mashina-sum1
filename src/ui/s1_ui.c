@@ -722,7 +722,7 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
         /* Active header: format + M/S/FB tags + pan + level % */
         char hdr[16];
         uint32_t rate = mc->src_rate;
-        uint8_t nch = (ch < sched->n) ? sched->cfg[ch].channels : 2u;
+        uint8_t nch = sched->occupied[ch] ? sched->cfg[ch].channels : 2u;
         snprintf(hdr, sizeof(hdr), "%u.%uK %uC",
                  (unsigned)(rate / 1000u), (unsigned)((rate % 1000u) / 100u), (unsigned)nch);
         s1_text(fb, 26, cy + 3, hdr, fg, 1);
@@ -867,8 +867,8 @@ static void render_usb_tech_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mix
     for (uint8_t i = 0; i < S1_MAX_CH; i++) {
         int y = 54 + (int)i * 34;
         s1_fill(fb, 6, y, 228, 30, card);
-        s1_rect(fb, 6, y, 228, 30, (i < sched->n) ? s1_rgb(34, 82, 80) : s1_rgb(28, 36, 42));
-        if (i < sched->n) {
+        s1_rect(fb, 6, y, 228, 30, sched->occupied[i] ? s1_rgb(34, 82, 80) : s1_rgb(28, 36, 42));
+        if (sched->occupied[i]) {
             const s1_ch_cfg_t *c = &sched->cfg[i];
             const s1_ch_stats_t *st = &sched->st[i];
             uint32_t dpct = s1_delivery_pct(sched, i);

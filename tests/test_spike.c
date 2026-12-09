@@ -78,6 +78,42 @@ static void test_scheduler_round_robin(void) {
     assert(s1_sched_next(&s) == 2u);
     assert(s1_sched_next(&s) == 3u);
     assert(s1_sched_next(&s) == 0u);            /* wraps */
+
+    /* Sparse 1:1 hub-port mapping & removal preserves remaining slots */
+    s1_sched_t sp;
+    s1_sched_init(&sp, S1_POLL_BULK_EMU);
+    s1_ch_cfg_t p3 = mk_cfg(4u, 16000u, 1u, 2u); p3.hub_port = 3u;
+    s1_ch_cfg_t p4 = mk_cfg(5u, 44100u, 2u, 2u); p4.hub_port = 4u;
+    assert(s1_sched_pick_slot(&sp, 3u) == 2);
+    assert(s1_sched_pick_slot(&sp, 4u) == 3);
+    assert(s1_sched_set_slot(&sp, 2u, &p3));
+    assert(s1_sched_set_slot(&sp, 3u, &p4));
+    assert(sp.n == 2u && !sp.occupied[0] && !sp.occupied[1] && sp.occupied[2] && sp.occupied[3]);
+    assert(s1_sched_first(&sp) == 2u);
+    assert(s1_sched_next(&sp) == 3u);
+    assert(s1_sched_next(&sp) == 2u);
+
+    /* Unplug port 3 -> port 4 stays pinned in slot 3 (CH4)! */
+    s1_sched_remove(&sp, 2u);
+    assert(sp.n == 1u && !sp.occupied[2] && sp.occupied[3]);
+    assert(s1_sched_first(&sp) == 3u && s1_sched_find_port(&sp, 4u) == 3);
+
+    /* Plug port 1 -> lands in slot 0 (CH1), port 4 still in slot 3 (CH4) */
+    s1_ch_cfg_t p1 = mk_cfg(2u, 48000u, 2u, 2u); p1.hub_port = 1u;
+    assert(s1_sched_pick_slot(&sp, 1u) == 0);
+    assert(s1_sched_set_slot(&sp, 0u, &p1));
+    assert(sp.n == 2u && sp.occupied[0] && !sp.occupied[1] && !sp.occupied[2] && sp.occupied[3]);
+
+    /* Mixer preserves per-channel FX & level across unplug/replug of CH3 */
+    static s1_mixer_t mx;
+    s1_mixer_init(&mx);
+    s1_mixer_set_channel_source(&mx, 2u, true, 16000u);
+    mx.ch[2].level = 140u;
+    mx.ch[2].fx[S1_FX_ECHO].p[0] = 180u;
+    mx.ch[2].afb.p[0] = 200u;
+    s1_mixer_set_channel_source(&mx, 2u, false, S1_DAC_RATE); /* unplugged */
+    s1_mixer_set_channel_source(&mx, 2u, true, 16000u);       /* replugged */
+    assert(mx.ch[2].level == 140u && mx.ch[2].fx[S1_FX_ECHO].p[0] == 180u && mx.ch[2].afb.p[0] == 200u);
 }
 
 static void test_pcm_peak(void) {

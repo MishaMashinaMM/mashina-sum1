@@ -35,8 +35,11 @@ enum {
 #define S1H_FIRST_ADDR      1u
 #define S1H_ROOT_TRIES      5u
 #define S1H_TXN_TIMEOUT_TK  30u   /* 30 x 100 us TIMER5 ticks = 3 ms per pending request */
+#define S1H_DEAD_ERR_THRESH 200u  /* ~200 ms of consecutive errors -> fast unplug remove */
+#define S1H_HUB_POLL_TICKS  1500u /* poll hub Interrupt IN status-change every 150 ms */
 #define S1H_RX_CAP          448u
-#define S1H_MAX_MIDI_OUT    3u    /* host EP1, EP2, EP3 -> dedicated toggle per MIDI device */
+#define S1H_MAX_MIDI_OUT    3u    /* host EP1, EP2, EP3 TX -> dedicated toggle per MIDI device */
+#define S1H_HUB_HOST_EP     3u    /* host EP3 RX -> 1-byte hub Interrupt IN bitmap */
 #define S1H_DRP_IDLE_MS     2500u /* idle Host interval before probing for a PC host */
 #define S1H_DRP_PROBE_MS    400u  /* initial Device pull-up probe window */
 #define S1H_DRP_EXTEND_MS   2000u /* max probe window if PC begins enumeration */
@@ -44,9 +47,13 @@ enum {
 
 static uint8_t s1h_rx[S1H_RX_CAP] __attribute__((aligned(4)));
 static uint8_t s1h_midi_tx[S1H_MAX_MIDI_OUT][8] __attribute__((aligned(4)));
+static uint8_t s1h_hub_rx[8] __attribute__((aligned(4)));
 static uint8_t s1h_cfg[2048];
 
 typedef struct {
+    uint8_t  used;
+    uint8_t  ep_inited;
+    uint8_t  hub_port;
     uint8_t  addr;
     uint8_t  ep;        /* device MIDI OUT endpoint (1..15) */
     uint8_t  type;      /* 2 = bulk, 3 = interrupt */
@@ -69,7 +76,17 @@ static struct {
     uint8_t  auto_dev;        /* PC enumerated us while in S1_USB_ROLE_AUTO */
     uint8_t  next_addr, answered, tried, seen, line_idle;
     uint8_t  hub_addr, hub_mps, hub_ports, hub_found;
+    uint8_t  hub_int_ep, hub_int_iv;
     uint8_t  probed, rejected;   /* devices seen on hub ports / non-audio devices skipped */
+
+    /* Hot-plug / hot-unplug state (ISR -> main loop) */
+    volatile uint8_t  hub_chg_bits;    /* port-change bitmap from hub Interrupt IN */
+    volatile uint8_t  dead_ch_mask;    /* audio slots with >=200 consecutive errors */
+    uint8_t           hub_rx_pend;
+    uint8_t           hub_rx_ticks;
+    uint16_t          hub_poll_cnt;
+    uint32_t          idle_hub_ms;
+    uint8_t           idle_hub_port;
 
     /* ISR transaction state */
     volatile uint8_t  pending;
@@ -210,24 +227,52 @@ static void s1h_midi_queue_rt(uint8_t rt_byte) {
 
 static uint8_t s1h_midi_active_count(void) {
     uint8_t cnt = 0u;
-    for (uint8_t i = 0; i < s1h.midi_out_n; i++) {
-        if (!s1h.midi_out[i].disabled) cnt++;
+    for (uint8_t i = 0; i < S1H_MAX_MIDI_OUT; i++) {
+        if (s1h.midi_out[i].used && !s1h.midi_out[i].disabled) cnt++;
     }
     return cnt;
 }
 
-static void s1h_add_midi_out(const vuh_dev_t *dev, uint8_t addr) {
-    if (!dev || !dev->midi_found || !dev->midi_out_ep || s1h.midi_out_n >= S1H_MAX_MIDI_OUT) return;
-    uint8_t i = s1h.midi_out_n++;
+static void s1h_remove_midi_port(uint8_t port) {
+    for (uint8_t i = 0; i < S1H_MAX_MIDI_OUT; i++) {
+        if (s1h.midi_out[i].used && s1h.midi_out[i].hub_port == port) {
+            memset(&s1h.midi_out[i], 0, sizeof(s1h.midi_out[i]));
+        }
+    }
+    s1h.midi_out_n = s1h_midi_active_count();
+}
+
+static void s1h_add_midi_out(const vuh_dev_t *dev, uint8_t addr, uint8_t port) {
+    if (!dev || !dev->midi_found || !dev->midi_out_ep) return;
+    s1h_remove_midi_port(port);
+    int free_i = -1;
+    for (uint8_t i = 0; i < S1H_MAX_MIDI_OUT; i++) {
+        if (!s1h.midi_out[i].used) { free_i = (int)i; break; }
+    }
+    if (free_i < 0) return;
+    uint8_t i = (uint8_t)free_i;
     s1h_midi_out_t *m = &s1h.midi_out[i];
     memset(m, 0, sizeof(*m));
+    m->used     = 1u;
+    m->hub_port = port;
     m->addr     = addr;
     m->ep       = dev->midi_out_ep;
     m->type     = (dev->midi_out_type == 3u) ? 3u : 2u;
     m->interval = dev->midi_out_interval;
     m->host_ep  = (uint8_t)(i + 1u); /* dedicated host EP1..EP3 -> clean hardware toggle */
-    s1_diag_log(&g_s1_diag, fm1_ms, "MIDI OUT A%u EP%u -> HEP%u",
-                (unsigned)addr, (unsigned)m->ep, (unsigned)m->host_ep);
+    s1h.midi_out_n = s1h_midi_active_count();
+    s1_diag_log(&g_s1_diag, fm1_ms, "MIDI OUT P%u A%u EP%u -> HEP%u",
+                (unsigned)port, (unsigned)addr, (unsigned)m->ep, (unsigned)m->host_ep);
+}
+
+static void s1h_remove_channel(uint8_t idx) {
+    if (idx >= S1_MAX_CH || !s1h_sched.occupied[idx]) return;
+    uint8_t port = s1h_sched.cfg[idx].hub_port;
+    s1_sched_remove(&s1h_sched, idx);
+    /* Deactivate channel source WITHOUT clearing user level/pan/FX/Anti-FB! */
+    s1_mixer_set_channel_source(&g_s1_mixer, idx, false, S1_DAC_RATE);
+    s1h_remove_midi_port(port);
+    s1_diag_log(&g_s1_diag, fm1_ms, "CH%u REMOVED (P%u)", (unsigned)(idx + 1u), (unsigned)port);
 }
 
 /* Enumerate one device at address 0 -> new address; returns 1 = audio ready, 2 = hub, 3 = midi-only, 0 = skip */
@@ -270,7 +315,7 @@ static int s1h_probe_one(uint8_t depth, uint8_t port, vuh_dev_t *dev, uint8_t *a
     s1_diag_record_dev(&g_s1_diag, port, addr, dev->uac_found ? 1u : 2u, d8, s1h_cfg, (uint16_t)total, (uint16_t)orig_total);
     if (s1h_ctl(addr, 0x00u, 9u, dev->cfg, 0u, 0u, NULL, mps) < 0) return 0;                 /* SET_CONFIGURATION */
     if (dev->midi_found && dev->midi_out_ep) {
-        s1h_add_midi_out(dev, addr);
+        s1h_add_midi_out(dev, addr, port);
     }
     if (!dev->uac_found) return 3;
     if (s1h_ctl(addr, 0x01u, 11u, dev->uac_alt, dev->uac_iface, 0u, NULL, mps) < 0) return 0; /* SET_INTERFACE */
@@ -284,7 +329,7 @@ static int s1h_probe_one(uint8_t depth, uint8_t port, vuh_dev_t *dev, uint8_t *a
     return 1;
 }
 
-static void s1h_add_channel(const vuh_dev_t *dev, uint8_t addr, uint8_t port) {
+static int s1h_add_channel(const vuh_dev_t *dev, uint8_t addr, uint8_t port) {
     s1_ch_cfg_t c;
     c.addr     = addr;
     c.ep       = dev->uac_in_ep;
@@ -294,57 +339,89 @@ static void s1h_add_channel(const vuh_dev_t *dev, uint8_t addr, uint8_t port) {
     c.mps      = dev->uac_mps;
     c.rate     = dev->uac_rate ? dev->uac_rate : 44100u;
     c.hub_port = port;
-    if (s1_sched_add(&s1h_sched, &c)) {
-        uint8_t idx = (uint8_t)(s1h_sched.n - 1u);
-        s1_mixer_set_channel_source(&g_s1_mixer, idx, true, c.rate);
+    /* Option 1: 1:1 hub-port mapping (Port 1..4 -> CH1..CH4), preserving existing FX/levels */
+    int slot = s1_sched_pick_slot(&s1h_sched, port);
+    if (slot >= 0 && s1_sched_set_slot(&s1h_sched, (uint8_t)slot, &c)) {
+        s1_mixer_set_channel_source(&g_s1_mixer, (uint8_t)slot, true, c.rate);
+        return slot;
+    }
+    return -1;
+}
+
+/* Parse hub's Interrupt IN status-change endpoint from its configuration descriptor in s1h_cfg */
+static void s1h_parse_hub_int_ep(const uint8_t *cfg, uint32_t len) {
+    s1h.hub_int_ep = 1u;
+    s1h.hub_int_iv = 12u;
+    uint32_t i = 0u;
+    while (i + 2u <= len) {
+        uint32_t l = cfg[i];
+        uint8_t dt = cfg[i + 1u];
+        if (l < 2u || i + l > len) break;
+        if (dt == 5u && l >= 7u) {
+            uint8_t ea = cfg[i + 2u];
+            uint8_t at = cfg[i + 3u] & 3u;
+            if ((ea & 0x80u) && (ea & 0x0Fu) && at == 3u) {
+                s1h.hub_int_ep = ea & 0x0Fu;
+                s1h.hub_int_iv = cfg[i + 6u] ? cfg[i + 6u] : 12u;
+                return;
+            }
+        }
+        i += l;
     }
 }
 
-/* Reset + enumerate one hub port; adds the device as a channel if it streams audio */
-static void s1h_hub_port(uint8_t p) {
+/* Reset + enumerate one hub port; returns slot index (0..3) if audio added, -1 otherwise */
+static int s1h_hub_port(uint8_t p) {
     uint8_t b[4], addr = s1h.hub_addr, mps = s1h.hub_mps;
-    if (s1h_ctl(addr, 0xA3u, 0u, 0u, p, 4u, b, mps) < 4) return;      /* GET_PORT_STATUS */
+    if (s1h_ctl(addr, 0xA3u, 0u, 0u, p, 4u, b, mps) < 4) return -1;      /* GET_PORT_STATUS */
     s1_diag_record_port(&g_s1_diag, p, b);
     uint32_t st = (uint32_t)(b[0] | ((uint32_t)b[1] << 8));
-    if (!(st & 0x0001u) || (st & 0x0200u)) return;                    /* not connected, or low-speed */
+    if (!(st & 0x0001u) || (st & 0x0200u)) return -1;                    /* not connected, or low-speed */
     if (b[2] & 1u) (void)s1h_ctl(addr, 0x23u, 1u, 16u, p, 0u, NULL, mps); /* CLEAR C_PORT_CONNECTION */
-    if (s1h_ctl(addr, 0x23u, 3u, 4u, p, 0u, NULL, mps) < 0) return;   /* SET PORT_RESET */
+    if (s1h_ctl(addr, 0x23u, 3u, 4u, p, 0u, NULL, mps) < 0) return -1;   /* SET PORT_RESET */
     uint32_t t = fm1_ms;
     for (;;) {
         if (s1h_ctl(addr, 0xA3u, 0u, 0u, p, 4u, b, mps) >= 4 && (b[2] & 0x10u)) break;
-        if ((uint32_t)(fm1_ms - t) > 500u) return;
+        if ((uint32_t)(fm1_ms - t) > 500u) return -1;
         s1h_wait(10u);
     }
     (void)s1h_ctl(addr, 0x23u, 1u, 20u, p, 0u, NULL, mps);           /* CLEAR C_PORT_RESET */
-    if (s1h_ctl(addr, 0xA3u, 0u, 0u, p, 4u, b, mps) < 4) return;
+    if (s1h_ctl(addr, 0xA3u, 0u, 0u, p, 4u, b, mps) < 4) return -1;
     s1_diag_record_port(&g_s1_diag, p, b);
-    if (!(b[0] & 0x02u)) return;                                      /* not enabled */
+    if (!(b[0] & 0x02u)) return -1;                                  /* not enabled */
     s1h_wait(20u);
     s1h.probed++;
     s1h.next_addr = (uint8_t)(S1H_FIRST_ADDR + p);                   /* unique address per port */
     vuh_dev_t dev;
     uint8_t daddr = 0u, dmps = 8u, dcfg = 1u;
     if (s1h_probe_one(1u, p, &dev, &daddr, &dmps, &dcfg) == 1) {
-        s1h_add_channel(&dev, daddr, p);
+        return s1h_add_channel(&dev, daddr, p);
     }
+    return -1;
 }
 
 static void s1h_hub_enumerate(uint8_t addr, uint8_t mps, uint8_t cfgval) {
     uint8_t b[16];
+    uint32_t cfg_tot = (uint32_t)(s1h_cfg[2] | ((uint32_t)s1h_cfg[3] << 8));
+    if (cfg_tot > sizeof(s1h_cfg)) cfg_tot = sizeof(s1h_cfg);
+    s1h_parse_hub_int_ep(s1h_cfg, cfg_tot);
     if (s1h_ctl(addr, 0x00u, 9u, cfgval, 0u, 0u, NULL, mps) < 0) return;   /* SET_CONFIGURATION */
     int hr = s1h_ctl(addr, 0xA0u, 6u, 0x2900u, 0u, 9u, b, mps);            /* hub descriptor */
     if (hr < 7) return;
     s1_diag_record_hub(&g_s1_diag, b, (uint8_t)hr);
     uint8_t ports = (b[2] > 7u) ? 7u : b[2];
     uint32_t good = (uint32_t)b[5] * 2u;
-    s1_diag_log(&g_s1_diag, fm1_ms, "HUB A%u %uP PWR=%ums", (unsigned)addr, (unsigned)ports, (unsigned)good);
+    s1_diag_log(&g_s1_diag, fm1_ms, "HUB A%u %uP INT=EP%u PWR=%ums",
+                (unsigned)addr, (unsigned)ports, (unsigned)s1h.hub_int_ep, (unsigned)good);
     for (uint8_t p = 1u; p <= ports; p++) (void)s1h_ctl(addr, 0x23u, 3u, 8u, p, 0u, NULL, mps); /* PORT_POWER */
     s1h_wait(((good < 100u) ? 100u : good) + 100u);
-    s1h.hub_addr  = addr;
-    s1h.hub_mps   = mps;
-    s1h.hub_ports = ports;
-    s1h.hub_found = 1u;
-    for (uint8_t p = 1u; p <= ports && s1h_sched.n < S1_MAX_CH; p++) s1h_hub_port(p);
+    s1h.hub_addr      = addr;
+    s1h.hub_mps       = mps;
+    s1h.hub_ports     = ports;
+    s1h.hub_found     = 1u;
+    s1h.idle_hub_port = 1u;
+    s1h.idle_hub_ms   = fm1_ms;
+    for (uint8_t p = 1u; p <= ports && s1h_sched.n < S1_MAX_CH; p++) (void)s1h_hub_port(p);
 }
 
 /* ---------------- ISR: round-robin ISO IN on shared host EP4 ---------------- */
@@ -400,13 +477,55 @@ static void s1h_midi_tx_issue(uint8_t idx, uint8_t rt_byte) {
 }
 
 static void s1h_midi_tx_next_target(uint8_t start_idx, uint8_t rt_byte) {
-    for (uint8_t i = start_idx; i < s1h.midi_out_n; i++) {
-        if (!s1h.midi_out[i].disabled) {
+    for (uint8_t i = start_idx; i < S1H_MAX_MIDI_OUT; i++) {
+        if (s1h.midi_out[i].used && !s1h.midi_out[i].disabled) {
             s1h_midi_tx_issue(i, rt_byte);
             return;
         }
     }
     s1h.midi_tx_pend = 0u;
+}
+
+/* Zero-glitch Hub Interrupt IN status-change poll on host EP3 RX (every 150 ms in idle gaps) */
+static bool s1h_hub_isr_service(void) {
+    if (!s1h.hub_found || !s1h.hub_int_ep) return false;
+
+    if (s1h.hub_rx_pend) {
+        sie_wr(S_INDEX, S1H_HUB_HOST_EP);
+        uint32_t csr = sie_rd(S_RXCSR1);
+        if (csr & 0x01u) { /* RxPktRdy: hub reported port connect/disconnect change! */
+            uint32_t n = sie_rd(S_RXCOUNT1) | (sie_rd(S_RXCOUNT2) << 8);
+            fm1_usb_rx_sync();
+            if (n >= 1u && s1h_hub_rx[0] != 0u) {
+                s1h.hub_chg_bits |= s1h_hub_rx[0];
+            }
+            sie_wr(S_RXCSR1, 0x10u);
+            sie_wr(S_RXCSR1, 0x00u);
+            s1h.hub_rx_pend = 0u;
+        } else if ((csr & 0x4Cu) || ++s1h.hub_rx_ticks >= 4u) {
+            /* Normal NAK (nothing changed on hub) or error -> drop ReqPkt cleanly */
+            sie_wr(S_RXCSR1, 0x00u);
+            sie_wr(S_RXCSR1, 0x10u);
+            sie_wr(S_RXCSR1, 0x00u);
+            s1h.hub_rx_pend = 0u;
+        }
+        return true;
+    }
+
+    if (++s1h.hub_poll_cnt >= S1H_HUB_POLL_TICKS &&
+        !s1h.pending && !s1h.midi_tx_pend &&
+        (s1h_sched.mode != S1_POLL_BULK_EMU || s1h.sweep_rem == 0u)) {
+        s1h.hub_poll_cnt = 0u;
+        sie_wr(S_FADDR, s1h.hub_addr);
+        sie_wr(S_INDEX, S1H_HUB_HOST_EP);
+        sie_wr(S1H_S_RXTYPE, (uint32_t)((3u << 4) | s1h.hub_int_ep)); /* Interrupt IN */
+        sie_wr(S1H_S_RXINTERVAL, 1u);
+        sie_wr(S_RXCSR1, 0x20u); /* ReqPkt */
+        s1h.hub_rx_ticks = 0u;
+        s1h.hub_rx_pend  = 1u;
+        return true;
+    }
+    return false;
 }
 
 /* Poll/advance safe USB-MIDI clock TX ONLY in idle bus gaps between audio sweeps */
@@ -480,16 +599,17 @@ static void s1h_isr_poll(void) {
     }
     s1h.line_idle = 0u;
 
-    /* Service in-flight MIDI TX or advance BPM clock accumulator */
+    /* Service in-flight MIDI TX or hub hot-plug poll ONLY in idle audio gaps */
     if (s1h_midi_isr_service()) return;
+    if (s1h_hub_isr_service())  return;
     if (s1h_sched.n == 0u) return;
 
-    /* In BULK-EMU mode, start a fresh round-robin sweep of all channels on each 1 ms SOF frame */
+    /* In BULK-EMU mode, start a fresh round-robin sweep of all occupied slots on each 1 ms SOF */
     if (s1h_sched.mode == S1_POLL_BULK_EMU && !s1h.pending && s1h.sweep_rem == 0u) {
         uint8_t fno = (uint8_t)sie_rd(S_FRAME1);
         if (fno != s1h.last_sof_lo) {
             s1h.last_sof_lo = fno;
-            s1h_sched.cur   = 0u;
+            s1h_sched.cur   = s1_sched_first(&s1h_sched);
             s1h.sweep_rem   = s1h_sched.n;
         } else {
             return;
@@ -537,6 +657,7 @@ static void s1h_isr_poll(void) {
         if (csr & 0x40u) {                                       /* RxStall */
             g_s1_diag.isr_last_csr_err = csr;
             s1_on_error(&s1h_sched, idx, S1_ERR_STALL);
+            if (s1h_sched.st[idx].consec_errs >= S1H_DEAD_ERR_THRESH) s1h.dead_ch_mask |= (uint8_t)(1u << idx);
             sie_wr(S_RXCSR1, 0u);
             s1h_finish_and_next();
             continue;
@@ -544,6 +665,7 @@ static void s1h_isr_poll(void) {
         if (csr & 0x0Cu) {                                       /* Error / DataError(ISO) / NAK timeout(bulk) */
             g_s1_diag.isr_last_csr_err = csr;
             s1_on_error(&s1h_sched, idx, (csr & 0x04u) ? S1_ERR_NORESP : S1_ERR_DATA);
+            if (s1h_sched.st[idx].consec_errs >= S1H_DEAD_ERR_THRESH) s1h.dead_ch_mask |= (uint8_t)(1u << idx);
             sie_wr(S_RXCSR1, 0x10u);
             sie_wr(S_RXCSR1, 0u);
             s1h_finish_and_next();
@@ -551,6 +673,7 @@ static void s1h_isr_poll(void) {
         }
         if (++s1h.pend_ticks >= S1H_TXN_TIMEOUT_TK) {
             s1_on_error(&s1h_sched, idx, S1_ERR_TIMEOUT);
+            if (s1h_sched.st[idx].consec_errs >= S1H_DEAD_ERR_THRESH) s1h.dead_ch_mask |= (uint8_t)(1u << idx);
             sie_wr(S_RXCSR1, 0u);                                /* drop ReqPkt */
             sie_wr(S_RXCSR1, 0x10u);
             s1h_finish_and_next();
@@ -561,17 +684,28 @@ static void s1h_isr_poll(void) {
 }
 
 /* ---------------- main loop: lifecycle ---------------- */
-static void s1h_start_streaming(void) {
-    /* Configure host EP1..EP3 TX buffers for any MIDI-clock-capable devices */
+static void s1h_configure_streaming_eps(bool reset_stats) {
     uint32_t ep_mask = (1u << 4);
-    for (uint8_t i = 0; i < s1h.midi_out_n; i++) {
+    for (uint8_t i = 0; i < S1H_MAX_MIDI_OUT; i++) {
+        if (!s1h.midi_out[i].used || s1h.midi_out[i].disabled) continue;
         uint8_t hep = s1h.midi_out[i].host_ep;
-        sie_wr(S_INDEX, hep);
-        fm1_usb_ep_txbuf(hep, s1h_midi_tx[i]);
-        sie_wr(S_TXMAXP, 0xFFu);
-        sie_wr(S_TXCSR1, 0x48u); /* ClrDataTog | FlushFIFO (once at start) */
-        sie_wr(S_TXCSR2, 0x20u); /* MODE: TX half of bidirectional host endpoint! */
+        if (reset_stats || !s1h.midi_out[i].ep_inited) {
+            sie_wr(S_INDEX, hep);
+            fm1_usb_ep_txbuf(hep, s1h_midi_tx[i]);
+            sie_wr(S_TXMAXP, 0xFFu);
+            sie_wr(S_TXCSR1, 0x48u); /* ClrDataTog | FlushFIFO (only on fresh EP start) */
+            sie_wr(S_TXCSR2, 0x20u); /* MODE: TX half of bidirectional host endpoint! */
+            s1h.midi_out[i].ep_inited = 1u;
+        }
         ep_mask |= (1u << hep);
+    }
+    if (s1h.hub_found && s1h.hub_int_ep) {
+        sie_wr(S_INDEX, S1H_HUB_HOST_EP);
+        fm1_usb_ep_rxbuf(S1H_HUB_HOST_EP, s1h_hub_rx);
+        sie_wr(S_RXMAXP, 0xFFu);
+        sie_wr(S_RXCSR1, 0x90u); /* ClrDataTog | FlushFIFO */
+        sie_wr(S_RXCSR2, 0u);
+        ep_mask |= (1u << S1H_HUB_HOST_EP);
     }
     sie_wr(S_INDEX, 4u);
     fm1_usb_ep4_rxbuf(s1h_rx);
@@ -579,20 +713,77 @@ static void s1h_start_streaming(void) {
     sie_wr(S_RXCSR1, 0x90u);                                     /* ClrDataTog | FlushFIFO */
     sie_wr(S_RXCSR2, 0u);
     fm1_usb_ep_enable(ep_mask);
-    s1_sched_reset_stats(&s1h_sched, fm1_ms);
-    s1h_sched.cur     = 0u;
+    if (reset_stats) {
+        s1_sched_reset_stats(&s1h_sched, fm1_ms);
+        s1h.tr_n      = 0u;
+        s1h.tr_logged = 0u;
+    }
+    s1h_sched.cur     = s1_sched_first(&s1h_sched);
     s1h.pending       = 0u;
     s1h.sweep_rem     = 0u;
     s1h.midi_tx_pend  = 0u;
+    s1h.hub_rx_pend   = 0u;
+    s1h.hub_poll_cnt  = 0u;
     s1h.rt_r          = s1h.rt_w;
     s1h.clk_acc       = 0u;
     s1h.last_sof_lo   = (uint8_t)sie_rd(S_FRAME1);
     s1h.line_idle     = 0u;
     s1h.fault         = 0u;
-    s1h.tr_n          = 0u;
-    s1h.tr_logged     = 0u;
     RING_PUBLISH();
     s1h.run = 1u;
+}
+
+static void s1h_start_streaming(void) {
+    s1h_configure_streaming_eps(true);
+}
+
+static void s1h_resume_streaming(void) {
+    s1h_configure_streaming_eps(false);
+}
+
+/* Handle selective hub port plug/unplug without resetting surviving devices or their FX */
+static void s1h_handle_hub_change(uint8_t chg_bits) {
+    if (!s1h.hub_found || !s1h.hub_ports) return;
+    s1h.run = 0u;
+    RING_PUBLISH();
+    s1h_wait(2u); /* let any in-flight ISR transaction settle */
+
+    uint8_t b[4], addr = s1h.hub_addr, mps = s1h.hub_mps;
+    for (uint8_t p = 1u; p <= s1h.hub_ports; p++) {
+        if (!(chg_bits & (1u << p))) continue;
+        if (s1h_ctl(addr, 0xA3u, 0u, 0u, p, 4u, b, mps) < 4) continue;
+        s1_diag_record_port(&g_s1_diag, p, b);
+        if (b[2] & 1u) (void)s1h_ctl(addr, 0x23u, 1u, 16u, p, 0u, NULL, mps); /* C_PORT_CONNECTION */
+        if (b[2] & 2u) (void)s1h_ctl(addr, 0x23u, 1u, 17u, p, 0u, NULL, mps); /* C_PORT_ENABLE */
+
+        int existing = s1_sched_find_port(&s1h_sched, p);
+        if (!(b[0] & 0x01u)) {
+            /* Port disconnected: cleanly remove only this port's channel & MIDI slot */
+            if (existing >= 0) s1h_remove_channel((uint8_t)existing);
+            else s1h_remove_midi_port(p);
+            s1_diag_log(&g_s1_diag, fm1_ms, "HOT UNPLUG P%u (CH=%u)", (unsigned)p, (unsigned)s1h_sched.n);
+        } else if (!(b[1] & 0x02u)) {
+            /* New full-speed device plugged into Port p: enumerate ONLY Port p */
+            if (existing >= 0) s1h_remove_channel((uint8_t)existing);
+            else s1h_remove_midi_port(p);
+            s1h_wait(80u); /* power/contact debounce */
+            int slot = s1h_hub_port(p);
+            if (slot >= 0) {
+                s1_diag_log(&g_s1_diag, fm1_ms, "HOT PLUG P%u -> CH%u", (unsigned)p, (unsigned)(slot + 1));
+            } else {
+                s1_diag_log(&g_s1_diag, fm1_ms, "HOT PLUG P%u (NO AUDIO)", (unsigned)p);
+            }
+        }
+    }
+
+    if (s1h_sched.n > 0u || s1h_midi_active_count() > 0u) {
+        snprintf(s1h.last_err, sizeof(s1h.last_err), "OK");
+        s1h_resume_streaming();
+    } else {
+        snprintf(s1h.last_err, sizeof(s1h.last_err), "HUB: NO AUDIO DEVS");
+        s1h.idle_hub_ms   = fm1_ms;
+        s1h.idle_hub_port = 1u;
+    }
 }
 
 static void s1h_host_up(void) {
@@ -618,11 +809,15 @@ static void s1h_enumerate_all(void) {
     s1h_mixer_clear_all();
     s1_sched_init(&s1h_sched, mode);
     s1_diag_clear_enum(&g_s1_diag);
-    s1h.hub_found  = 0u;
-    s1h.hub_ports  = 0u;
-    s1h.probed     = 0u;
-    s1h.rejected   = 0u;
-    s1h.midi_out_n = 0u;
+    s1h.hub_found    = 0u;
+    s1h.hub_ports    = 0u;
+    s1h.hub_int_ep   = 0u;
+    s1h.hub_chg_bits = 0u;
+    s1h.dead_ch_mask = 0u;
+    s1h.probed       = 0u;
+    s1h.rejected     = 0u;
+    s1h.midi_out_n   = 0u;
+    memset(s1h.midi_out, 0, sizeof(s1h.midi_out));
     if (sie_rd(S1H_S_DEVCTL) & 0x20u) {                          /* low-speed root device */
         snprintf(s1h.last_err, sizeof(s1h.last_err), "LOW-SPEED DEV");
         s1_diag_log(&g_s1_diag, fm1_ms, "ENUM: LOW-SPEED DEV");
@@ -851,8 +1046,9 @@ static void s1h_task(uint32_t now) {
                         (unsigned)s1h.tr[ti].csr_z, (unsigned)s1h.tr[ti].csr_req,
                         (unsigned)s1h.tr[ti].s0);
         }
-        for (uint8_t i = 0; i < s1h.midi_out_n; i++) {
+        for (uint8_t i = 0; i < S1H_MAX_MIDI_OUT; i++) {
             s1h_midi_out_t *m = &s1h.midi_out[i];
+            if (!m->used) continue;
             if (!m->logged_ok && m->sent >= 24u) {
                 m->logged_ok = 1u;
                 s1_diag_log(&g_s1_diag, now, "MIDI TX OK A%u EP%u sent=%u csr=%02x",
@@ -864,6 +1060,29 @@ static void s1h_task(uint32_t now) {
                             (unsigned)m->addr, (unsigned)m->ep,
                             (unsigned)m->last_csr, (unsigned)m->sent);
             }
+        }
+        /* Fast glitch-free unplug removal (when a channel hits ~200 ms of consecutive errors) */
+        if (s1h.dead_ch_mask) {
+            uint8_t dead = s1h.dead_ch_mask;
+            s1h.dead_ch_mask = 0u;
+            s1h.run = 0u;
+            RING_PUBLISH();
+            for (uint8_t idx = 0; idx < S1_MAX_CH; idx++) {
+                if (dead & (1u << idx)) s1h_remove_channel(idx);
+            }
+            if (s1h_sched.n > 0u || s1h_midi_active_count() > 0u) {
+                s1h_resume_streaming();
+            } else {
+                s1h.idle_hub_ms   = now;
+                s1h.idle_hub_port = 1u;
+            }
+            return;
+        }
+        /* Automatic hub hot-plug / unplug detection via Hub Interrupt IN */
+        if (s1h.hub_chg_bits) {
+            uint8_t chg = s1h.hub_chg_bits;
+            s1h.hub_chg_bits = 0u;
+            s1h_handle_hub_change(chg);
         }
         return;
     }
@@ -900,7 +1119,23 @@ static void s1h_task(uint32_t now) {
     }
     s1h.line_idle   = 0u;
     s1h.drp_next_ms = now + S1H_DRP_IDLE_MS;
-    if (s1h.tried) return;                                       /* wait for replug or GLO rescan */
+    if (s1h.tried) {
+        /* Idle hub with 0 active devices: poll one hub port every 120 ms so the first
+         * newly plugged-in device enumerates automatically without pressing GLO -> RESCAN! */
+        if (s1h.hub_found && s1h.hub_ports && (uint32_t)(now - s1h.idle_hub_ms) >= 120u) {
+            s1h.idle_hub_ms = now;
+            uint8_t p = s1h.idle_hub_port;
+            if (p < 1u || p > s1h.hub_ports) p = 1u;
+            s1h.idle_hub_port = (p == s1h.hub_ports) ? 1u : (uint8_t)(p + 1u);
+            uint8_t b[4];
+            if (s1h_ctl(s1h.hub_addr, 0xA3u, 0u, 0u, p, 4u, b, s1h.hub_mps) >= 4) {
+                if ((b[0] & 0x01u) && !(b[1] & 0x02u)) {
+                    s1h_handle_hub_change((uint8_t)(1u << p));
+                }
+            }
+        }
+        return;
+    }
     if (s1h.seen < 5u) { s1h.seen++; return; }                   /* ~100 ms debounce */
     s1h.seen = 0u;
     s1h_enumerate_all();

@@ -64,12 +64,14 @@ typedef struct {
     uint32_t errs_per_s;
     uint32_t win_pkts, win_empty, win_frames, win_errs;
     uint16_t peak_l, peak_r; /* 0..32767, decays in s1_stats_tick */
+    uint16_t consec_errs;    /* consecutive error streak for fast unplug detection */
     uint32_t last_ok_ms;
 } s1_ch_stats_t;
 
 typedef struct {
-    uint8_t        n;
-    uint8_t        cur;
+    uint8_t        n;                   /* count of occupied slots (0..S1_MAX_CH) */
+    uint8_t        cur;                 /* current occupied slot index (0..S1_MAX_CH-1) */
+    uint8_t        occupied[S1_MAX_CH]; /* 1 = slot active (sparse 1:1 hub-port mapping) */
     s1_poll_mode_t mode;
     s1_ch_cfg_t    cfg[S1_MAX_CH];
     s1_ch_stats_t  st[S1_MAX_CH];
@@ -81,7 +83,13 @@ typedef struct {
 
 void     s1_sched_init(s1_sched_t *s, s1_poll_mode_t mode);
 void     s1_sched_reset_stats(s1_sched_t *s, uint32_t now_ms);
+/* Pick slot for hub_port: 1:1 for ports 1..4 (port-1), else first free slot (or -1 if full) */
+int      s1_sched_pick_slot(const s1_sched_t *s, uint8_t hub_port);
+bool     s1_sched_set_slot(s1_sched_t *s, uint8_t idx, const s1_ch_cfg_t *cfg);
+void     s1_sched_remove(s1_sched_t *s, uint8_t idx);
+int      s1_sched_find_port(const s1_sched_t *s, uint8_t hub_port);
 bool     s1_sched_add(s1_sched_t *s, const s1_ch_cfg_t *cfg);
+uint8_t  s1_sched_first(const s1_sched_t *s);
 uint8_t  s1_sched_next(s1_sched_t *s);
 
 void     s1_on_packet(s1_sched_t *s, uint8_t idx, const uint8_t *p, uint32_t n, uint32_t now_ms);

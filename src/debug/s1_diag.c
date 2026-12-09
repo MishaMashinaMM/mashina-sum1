@@ -88,21 +88,24 @@ void s1_cap_start(s1_diag_t *d, const s1_sched_t *s, s1_poll_mode_t mode,
     c->state      = S1_CAP_RUNNING;
     c->mode       = mode;
     c->quiet      = quiet ? 1u : 0u;
-    c->n_ch       = s->n;
+    c->n_ch       = 0u;
     c->duration_s = duration_s;
     c->start_ms   = now_ms;
     c->last_sec_ms = now_ms;
     c->start_txns = s->txns;
     c->prev_txns  = s->txns;
-    for (uint8_t i = 0; i < s->n && i < S1_MAX_CH; i++) {
-        c->cfg[i]  = s->cfg[i];
-        c->base[i] = s->st[i];
-        c->prev[i] = s->st[i];
+    for (uint8_t slot = 0; slot < S1_MAX_CH; slot++) {
+        if (!s->occupied[slot]) continue;
+        uint8_t i = c->n_ch++;
+        c->slot_idx[i] = slot;
+        c->cfg[i]  = s->cfg[slot];
+        c->base[i] = s->st[slot];
+        c->prev[i] = s->st[slot];
         c->sum[i].min_deliv = 0xFFFFu;
     }
     s1_diag_reset_isr(d);
     s1_diag_log(d, now_ms, "CAP START %s %us Q=%u CH=%u",
-                s1_poll_mode_name(mode), (unsigned)duration_s, (unsigned)c->quiet, (unsigned)s->n);
+                s1_poll_mode_name(mode), (unsigned)duration_s, (unsigned)c->quiet, (unsigned)c->n_ch);
 }
 
 static void s1_cap_finalize(s1_diag_t *d, const s1_sched_t *s, uint32_t now_ms) {
@@ -114,7 +117,8 @@ static void s1_cap_finalize(s1_diag_t *d, const s1_sched_t *s, uint32_t now_ms) 
     c->max_isr_us = d->isr_max_us;
     c->isr_overruns = d->isr_overruns;
     for (uint8_t i = 0; i < c->n_ch && i < S1_MAX_CH; i++) {
-        const s1_ch_stats_t *cur = &s->st[i];
+        uint8_t sl = c->slot_idx[i];
+        const s1_ch_stats_t *cur = &s->st[sl];
         const s1_ch_stats_t *b   = &c->base[i];
         s1_cap_ch_sum_t *sm      = &c->sum[i];
         sm->pkts      = cur->pkts - b->pkts;
@@ -149,8 +153,9 @@ bool s1_cap_tick(s1_diag_t *d, const s1_sched_t *s, uint32_t now_ms) {
 
     /* Track max live peaks continuously between 1 s ticks */
     for (uint8_t i = 0; i < c->n_ch && i < S1_MAX_CH; i++) {
-        if (s->st[i].peak_l > c->sum[i].max_peak_l) c->sum[i].max_peak_l = s->st[i].peak_l;
-        if (s->st[i].peak_r > c->sum[i].max_peak_r) c->sum[i].max_peak_r = s->st[i].peak_r;
+        uint8_t sl = c->slot_idx[i];
+        if (s->st[sl].peak_l > c->sum[i].max_peak_l) c->sum[i].max_peak_l = s->st[sl].peak_l;
+        if (s->st[sl].peak_r > c->sum[i].max_peak_r) c->sum[i].max_peak_r = s->st[sl].peak_r;
     }
 
     uint32_t dt = now_ms - c->last_sec_ms;
@@ -168,15 +173,16 @@ bool s1_cap_tick(s1_diag_t *d, const s1_sched_t *s, uint32_t now_ms) {
         b->isr_max_us = (imax > 0xFFFFu) ? 0xFFFFu : (uint16_t)imax;
 
         for (uint8_t i = 0; i < c->n_ch && i < S1_MAX_CH; i++) {
-            uint32_t dp = s->st[i].pkts - c->prev[i].pkts;
-            uint32_t df = s->st[i].frames - c->prev[i].frames;
-            uint32_t de = s->st[i].errs - c->prev[i].errs;
-            c->prev[i] = s->st[i];
+            uint8_t sl = c->slot_idx[i];
+            uint32_t dp = s->st[sl].pkts - c->prev[i].pkts;
+            uint32_t df = s->st[sl].frames - c->prev[i].frames;
+            uint32_t de = s->st[sl].errs - c->prev[i].errs;
+            c->prev[i] = s->st[sl];
 
             b->pkts[i]   = (dp > 0xFFFFu) ? 0xFFFFu : (uint16_t)dp;
             b->errs[i]   = (de > 0xFFFFu) ? 0xFFFFu : (uint16_t)de;
-            b->peak_l[i] = s->st[i].peak_l;
-            b->peak_r[i] = s->st[i].peak_r;
+            b->peak_l[i] = s->st[sl].peak_l;
+            b->peak_r[i] = s->st[sl].peak_r;
 
             uint32_t rate = c->cfg[i].rate;
             uint32_t deliv = 0u;
