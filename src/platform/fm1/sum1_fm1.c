@@ -91,6 +91,7 @@ static int32_t   g_alnk_buf[2u * S1_AUDIO_HALF_WORDS] __attribute__((aligned(16)
 
 static void s1_on_usb_ch_added(uint8_t ch, uint64_t dev_id);
 static void s1_on_usb_ch_removing(uint8_t ch, uint64_t dev_id);
+static void s1_on_usb_ch_removed(void);
 
 #include "s1_usb_host.h"
 
@@ -380,12 +381,16 @@ static void s1_on_usb_ch_added(uint8_t ch, uint64_t dev_id) {
 }
 
 static void s1_on_usb_ch_removing(uint8_t ch, uint64_t dev_id) {
-    if (dev_id == 0ULL) return;
-    if (g_s1_store.dirty) {
-        s1_store_capture_channel(&g_s1_store, &g_s1_mixer, ch, dev_id);
+    if (dev_id != 0ULL && s1_store_capture_if_changed(&g_s1_store, &g_s1_mixer, ch, dev_id)) {
         g_s1_store.profile_dirty = 1u;
+        g_s1_store.dirty         = 1u;
         g_s1_store.last_edit_ms  = fm1_ms;
     }
+    s1_mixer_reset_channel(&g_s1_mixer, ch);
+}
+
+static void s1_on_usb_ch_removed(void) {
+    s1_store_sync_clean(&g_s1_store, &g_s1_mixer, &s1h_sched);
 }
 
 static int s1_commit_store(uint32_t now_ms) {

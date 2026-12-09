@@ -1174,6 +1174,24 @@ static void test_store_persistence_and_usb_profiles(void) {
     assert(!s1_store_poll_dirty(&st3, &mix2, &sched, 7500u, true));
     assert(!s1_store_poll_dirty(&st3, &mix2, &sched, 11000u, false)); /* disabled when OFF */
     assert(s1_store_poll_dirty(&st3, &mix2, &sched, 12500u, true));
+
+    /* 9. Change-checked capture & clearing old slot when moving USB device between channels */
+    s1_mixer_init(&mix2);
+    s1_store_init(&st3, &io);
+    assert(s1_store_load(&st3));
+    assert(s1_store_apply_channel(&st3, &mix2, 0u, id_a));
+    /* Unchanged saved device -> no spurious capture/dirty */
+    assert(!s1_store_capture_if_changed(&st3, &mix2, 0u, id_a));
+    /* Untouched unknown device -> no spurious capture/dirty */
+    assert(!s1_store_capture_if_changed(&st3, &mix2, 2u, id_c));
+    /* Edited unknown device on CH1 -> captures on unplug, reset clears CH1, CH4 restores it */
+    mix2.ch[0].fx[S1_FX_GATE].p[0] = 180u;
+    mix2.ch[0].level = 110u;
+    assert(s1_store_capture_if_changed(&st3, &mix2, 0u, id_c));
+    s1_mixer_reset_channel(&mix2, 0u);
+    assert(mix2.ch[0].level == 200u && mix2.ch[0].fx[S1_FX_GATE].p[0] == 0u);
+    assert(s1_store_apply_channel(&st3, &mix2, 3u, id_c));
+    assert(mix2.ch[3].level == 110u && mix2.ch[3].fx[S1_FX_GATE].p[0] == 180u);
 }
 
 int main(void) {

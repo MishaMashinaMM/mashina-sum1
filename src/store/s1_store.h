@@ -97,6 +97,7 @@ bool     s1_store_load(s1_store_t *st);
 void     s1_store_apply_master(const s1_store_t *st, s1_mixer_t *m);
 bool     s1_store_apply_channel(s1_store_t *st, s1_mixer_t *m, uint8_t ch, uint64_t dev_id);
 void     s1_store_capture_channel(s1_store_t *st, const s1_mixer_t *m, uint8_t ch, uint64_t dev_id);
+bool     s1_store_capture_if_changed(s1_store_t *st, const s1_mixer_t *m, uint8_t ch, uint64_t dev_id);
 void     s1_store_capture_all(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched);
 
 void     s1_store_mark_clean(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched);

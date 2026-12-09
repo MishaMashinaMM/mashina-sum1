@@ -280,6 +280,47 @@ void s1_store_capture_channel(s1_store_t *st, const s1_mixer_t *m, uint8_t ch, u
     }
 }
 
+bool s1_store_capture_if_changed(s1_store_t *st, const s1_mixer_t *m, uint8_t ch, uint64_t dev_id) {
+    if (!st || !m || ch >= S1_MAX_CH || dev_id == 0ULL) return false;
+
+    s1_store_profile_t exp;
+    int idx = s1_store_find_profile(st, dev_id);
+    if (idx >= 0) {
+        exp = st->blob.profiles[idx];
+    } else {
+        memset(&exp, 0, sizeof(exp));
+        exp.level = 200u;
+        s1_afb_cfg_t afb;
+        s1_mixer_reset_afb(&afb);
+        for (uint8_t k = 0; k < S1_FX_PARAMS; k++) exp.afb[k] = afb.p[k];
+        s1_fx_slot_t slot;
+        for (uint8_t f = 0; f < S1_FX_COUNT; f++) {
+            s1_mixer_reset_fx_slot(&slot, f);
+            for (uint8_t k = 0; k < S1_FX_PARAMS; k++) exp.fx[f][k] = slot.p[k];
+        }
+    }
+
+    const s1_mix_ch_t *c = &m->ch[ch];
+    bool differs = (c->level != exp.level) ||
+                   (c->pan != exp.pan) ||
+                   ((c->mute ? 1u : 0u) != exp.mute) ||
+                   ((c->solo ? 1u : 0u) != exp.solo);
+    for (uint8_t k = 0; !differs && k < S1_FX_PARAMS; k++) {
+        if (c->afb.p[k] != exp.afb[k]) differs = true;
+    }
+    for (uint8_t f = 0; !differs && f < S1_FX_COUNT; f++) {
+        for (uint8_t k = 0; k < S1_FX_PARAMS; k++) {
+            if (c->fx[f].p[k] != exp.fx[f][k]) {
+                differs = true;
+                break;
+            }
+        }
+    }
+    if (!differs) return false;
+    s1_store_capture_channel(st, m, ch, dev_id);
+    return true;
+}
+
 static void s1_store_capture_master(s1_store_t *st, const s1_mixer_t *m) {
     st->blob.bpm         = m->bpm;
     st->blob.master_vol  = m->master_vol;

@@ -347,8 +347,9 @@ static void s1h_remove_channel(uint8_t idx) {
     uint64_t dev_id = s1h_sched.cfg[idx].dev_id;
     s1_on_usb_ch_removing(idx, dev_id);
     s1_sched_remove(&s1h_sched, idx);
-    /* Deactivate channel source WITHOUT clearing user level/pan/FX/Anti-FB! */
+    /* Deactivate channel stream and resampler; user settings were saved/reset above */
     s1_mixer_set_channel_source(&g_s1_mixer, idx, false, S1_DAC_RATE);
+    s1_on_usb_ch_removed();
     s1h_remove_midi_port(port);
     s1_diag_log(&g_s1_diag, fm1_ms, "CH%u REMOVED (P%u)", (unsigned)(idx + 1u), (unsigned)port);
 }
@@ -1007,6 +1008,7 @@ static void s1h_enumerate_all(void) {
     s1_poll_mode_t mode = s1h_sched.mode;
     s1h_mixer_clear_all();
     s1_sched_init(&s1h_sched, mode);
+    s1_on_usb_ch_removed();
     s1_diag_clear_enum(&g_s1_diag);
     s1h.hub_found     = 0u;
     s1h.hub_ports     = 0u;
@@ -1253,6 +1255,7 @@ static void s1h_task(uint32_t now) {
         s1h.fault = 0u;
         s1h_mixer_clear_all();
         s1_sched_init(&s1h_sched, s1h_sched.mode);
+        s1_on_usb_ch_removed();
         s1h_host_up();
         s1h.tried = 0u;
         uint32_t now_after = fm1_ms;

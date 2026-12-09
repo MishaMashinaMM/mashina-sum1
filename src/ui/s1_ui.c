@@ -612,7 +612,7 @@ static void render_fx_tag_row(uint16_t *fb, int y, uint16_t fx_mask, bool bus_ac
 
     for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
         int tx = 14 + (int)fx * 24;
-        bool on  = (fx_mask & S1_FX_BIT(fx)) != 0u;
+        bool on  = bus_active && ((fx_mask & S1_FX_BIT(fx)) != 0u);
         bool foc = is_focused_bus && !afb_edit && (focused_fx == fx);
         s1_text(fb, tx, y, s1_fx_tag(fx), on ? c_on : c_off, 1);
         if (foc) {
