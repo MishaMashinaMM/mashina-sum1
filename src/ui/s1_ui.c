@@ -111,10 +111,6 @@ static void glo_activate_item(s1_ui_t *ui, s1_mixer_t *mix, const s1_sched_t *sc
         act->toggle_midi_clk = 1u;
         s1_ui_hud(ui, sys->midi_clk_on ? "MIDI CLK: OFF" : "MIDI CLK: ON", now_ms);
         break;
-    case S1_GLO_AUTO_SAVE:
-        act->toggle_auto_save = 1u;
-        s1_ui_hud(ui, sys->auto_save_on ? "AUTO SAVE: OFF" : "AUTO SAVE: ON", now_ms);
-        break;
     default:
         break;
     }
@@ -1071,7 +1067,7 @@ static void render_glo_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t 
     s1_text(fb, 12, 58, "DAC:  CS4344 44.1K 3.5MM", mix->dac_enabled ? fg : dim, 1);
     s1_text(fb, 194, 58, mix->dac_enabled ? "[ON]" : "[MT]", mix->dac_enabled ? acc : amber, 1);
 
-    /* ---- 7 Navigable Settings Rows ---- */
+    /* ---- 6 Navigable Settings Rows ---- */
     const char *role_val = (sys->usb_role == S1_USB_ROLE_AUTO) ? "AUTO (HOST)" :
                            (sys->usb_role == S1_USB_ROLE_HOST) ? "HOST ONLY" : "DEVICE (PC)";
     const char *poll_val = (sched->mode == S1_POLL_BULK_EMU) ? "BULK-EMU" : "ISO";
@@ -1080,26 +1076,25 @@ static void render_glo_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t 
         (sys->wifi_mode == S1_WIFI_SOFTAP) ? "SOFTAP" :
         (sys->wifi_link == S1_WST_FAILED)  ? "STA (ERR!)" :
         (sys->wifi_link == S1_WST_JOINING) ? "STA (JOIN...)" : "STA (OK)";
-    const char *dac_val   = mix->dac_enabled ? "ON (3.5MM)" : "MUTED";
-    const char *mclk_val  = sys->midi_clk_on ? "ON (24PPQN)" : "OFF";
-    const char *asave_val = sys->auto_save_on ? "ON (5S)" : "OFF";
+    const char *dac_val  = mix->dac_enabled ? "ON (3.5MM)" : "MUTED";
+    const char *mclk_val = sys->midi_clk_on ? "ON (24PPQN)" : "OFF";
 
     const char *labels[S1_GLO_COUNT] = {
-        "USB ROLE", "USB POLL", "USB RESCAN", "WIFI", "DAC OUT", "MIDI CLK", "AUTO SAVE"
+        "USB ROLE", "USB POLL", "USB RESCAN", "WIFI", "DAC OUT", "MIDI CLK"
     };
     const char *vals[S1_GLO_COUNT] = {
-        role_val, poll_val, "PRESS SEL >", wifi_val, dac_val, mclk_val, asave_val
+        role_val, poll_val, "PRESS SEL >", wifi_val, dac_val, mclk_val
     };
 
     for (uint8_t i = 0; i < S1_GLO_COUNT; i++) {
-        int ry = 75 + (int)i * 15;
+        int ry = 76 + (int)i * 17;
         bool is_sel = (i == ui->glo_sel);
         if (is_sel) {
-            s1_fill(fb, 7, ry, 226, 14, selbg);
-            s1_fill(fb, 7, ry, 3, 14, acc);
-            s1_text(fb, 13, ry + 3, ">", amber, 1);
+            s1_fill(fb, 7, ry, 226, 16, selbg);
+            s1_fill(fb, 7, ry, 3, 16, acc);
+            s1_text(fb, 13, ry + 4, ">", amber, 1);
         }
-        s1_text(fb, 22, ry + 3, labels[i], is_sel ? fg : dim, 1);
+        s1_text(fb, 22, ry + 4, labels[i], is_sel ? fg : dim, 1);
         uint16_t vc = is_sel ? amber : fg;
         if (i == S1_GLO_WIFI && sys->wifi_mode == S1_WIFI_STA && sys->wifi_link == S1_WST_FAILED) {
             vc = red;
@@ -1107,11 +1102,10 @@ static void render_glo_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t 
             vc = acc;
         } else if (!is_sel && ((i == S1_GLO_WIFI && sys->wifi_mode == S1_WIFI_OFF) ||
                                (i == S1_GLO_DAC_OUT && !mix->dac_enabled) ||
-                               (i == S1_GLO_MIDI_CLK && !sys->midi_clk_on) ||
-                               (i == S1_GLO_AUTO_SAVE && !sys->auto_save_on))) {
+                               (i == S1_GLO_MIDI_CLK && !sys->midi_clk_on))) {
             vc = dim;
         }
-        s1_text(fb, 108, ry + 3, vals[i], vc, 1);
+        s1_text(fb, 108, ry + 4, vals[i], vc, 1);
     }
 
     /* ---- Live Diagnostic Footer ---- */

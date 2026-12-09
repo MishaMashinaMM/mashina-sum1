@@ -22,7 +22,6 @@
 #define S1_STORE_SEC0           0x0FD000u
 #define S1_STORE_SEC1           0x0FE000u
 #define S1_STORE_MAX_PROFILES   16u
-#define S1_STORE_AUTOSAVE_MS    5000u
 
 /* 56-byte per-USB-device channel settings record (zero padding, 8-byte aligned) */
 typedef struct {
@@ -74,8 +73,6 @@ typedef struct {
     uint8_t         dirty;             /* 1 if live state differs from saved flash */
     uint8_t         profile_dirty;     /* 1 if unplugged profile changed in RAM */
     uint32_t        clean_sig;         /* CRC-32 signature of last saved live state */
-    uint32_t        prev_sig;          /* CRC-32 signature from previous poll */
-    uint32_t        last_edit_ms;      /* timestamp of last detected edit */
     uint32_t        save_count;        /* commits performed in this boot */
     uint32_t        last_save_ms;      /* timestamp of last save */
 } s1_store_t;
@@ -103,10 +100,8 @@ void     s1_store_capture_all(s1_store_t *st, const s1_mixer_t *m, const s1_sche
 void     s1_store_mark_clean(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched);
 void     s1_store_sync_clean(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched);
 
-/* Poll live mixer + scheduler state for user edits. Returns true when auto-save
- * should fire now (auto_save_on && dirty && elapsed >= S1_STORE_AUTOSAVE_MS). */
-bool     s1_store_poll_dirty(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched,
-                             uint32_t now_ms, bool auto_save_on);
+/* Poll live mixer + scheduler state for unsaved edits and update st->dirty. */
+bool     s1_store_poll_dirty(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched);
 
 /* Commit st->blob to the next ping-pong flash slot (erasing the alternate sector
  * when needed). Returns 0 on success, < 0 on I/O or verify error. */

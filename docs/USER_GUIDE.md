@@ -195,13 +195,13 @@ Anti-Feedback for that input.
   **mute**, **Master FX**), and up to **16 remembered USB devices** (each
   device's **volume**, **pan**, **mute**, **solo**, **effects**, and
   **Anti-Feedback**). Global setup options (**USB ROLE**, **USB POLL**,
-  **WIFI**, **DAC OUT**, **MIDI CLK**, **AUTO SAVE**) intentionally reset to
-  their boot defaults on power-up.
-- **Automatic save:** enabled by default (`AUTO SAVE: ON (5S)` in GLO). When you
-  change any saved setting, **SAVE** glows bright amber and writes cleanly to
-  flash **5 seconds** after your last adjustment.
-- **Manual save:** press **SAVE** at any time (from any screen) to write
-  immediately; the **SAVE** LED dims once everything is saved.
+  **WIFI**, **DAC OUT**, **MIDI CLK**) intentionally reset to their boot
+  defaults on power-up.
+- **How saving works:** settings save only when you press **SAVE** (from any
+  screen), so flash writes never interrupt audio playback. When unsaved changes
+  exist, **SAVE** glows bright amber; once saved, the **SAVE** LED dims. Moving
+  a USB device between hub ports during a session also carries its settings over
+  in memory.
 - **Unrecognized vs. identical devices:** plugging in a different USB device
   loads clean defaults rather than reusing another device's effects. If two
   identical devices without unique USB serial numbers are plugged in at the
@@ -220,7 +220,6 @@ knob; change values with **SELECT** (knob or button), **OCT−/OCT+** or **K2**.
 | **WIFI** | `OFF` / `SOFTAP` / `STA` | Hotspot, join saved network, or off. Shows the IP address and firmware version. |
 | **DAC OUT** | `ON (3.5MM)` / `MUTED` | Master switch for the 3.5 mm output. |
 | **MIDI CLK** | `ON (24PPQN)` / `OFF` | Send tempo clock to MIDI devices. |
-| **AUTO SAVE** | `ON (5S)` / `OFF` | Automatically save BPM, Master, and device profiles 5 seconds after edits. |
 
 The header shows `SUM-1 v<version>` so you can always see which firmware is running.
 

@@ -916,22 +916,6 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1590u, &act);
     assert(act.trigger_save == 1u);
 
-    /* Advance to GLO -> AUTO SAVE row and toggle */
-    memset(&in, 0, sizeof(in));
-    in.enc[S1_ENC_PRESETS] = +1;
-    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1595u, &act);
-    assert(ui.glo_sel == S1_GLO_AUTO_SAVE);
-
-    memset(&in, 0, sizeof(in));
-    in.buttons = (1u << S1_BTN_SEL);
-    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1600u, &act);
-    assert(act.toggle_auto_save == 1u);
-
-    memset(&in, 0, sizeof(in));
-    in.enc[S1_ENC_PRESETS] = -1;
-    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1610u, &act);
-    assert(ui.glo_sel == S1_GLO_MIDI_CLK);
-
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_SEL);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1620u, &act);
@@ -1162,18 +1146,17 @@ static void test_store_persistence_and_usb_profiles(void) {
     assert(s1_store_apply_channel(&st3, &mix2, 1u, 0xAAA010ULL));       /* newest present */
     assert(mix2.ch[1].level == 66u);
 
-    /* 8. 5 s debounced auto-save */
+    /* 8. Dirty tracking for manual SAVE LED indicator */
     s1_sched_init(&sched, S1_POLL_BULK_EMU);
     s1_store_mark_clean(&st3, &mix2, &sched);
-    assert(!s1_store_poll_dirty(&st3, &mix2, &sched, 1000u, true));
+    assert(!s1_store_poll_dirty(&st3, &mix2, &sched));
+    assert(st3.dirty == 0u);
     mix2.bpm = 132u;
-    assert(!s1_store_poll_dirty(&st3, &mix2, &sched, 2000u, true));
+    assert(s1_store_poll_dirty(&st3, &mix2, &sched));
     assert(st3.dirty == 1u);
-    assert(!s1_store_poll_dirty(&st3, &mix2, &sched, 6999u, true));
-    mix2.bpm = 133u; /* edit resets debounce window */
-    assert(!s1_store_poll_dirty(&st3, &mix2, &sched, 7500u, true));
-    assert(!s1_store_poll_dirty(&st3, &mix2, &sched, 11000u, false)); /* disabled when OFF */
-    assert(s1_store_poll_dirty(&st3, &mix2, &sched, 12500u, true));
+    s1_store_mark_clean(&st3, &mix2, &sched);
+    assert(!s1_store_poll_dirty(&st3, &mix2, &sched));
+    assert(st3.dirty == 0u);
 
     /* 9. Change-checked capture & clearing old slot when moving USB device between channels */
     s1_mixer_init(&mix2);

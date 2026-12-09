@@ -391,35 +391,20 @@ static uint32_t s1_store_live_sig(const s1_store_t *st, const s1_mixer_t *m, con
 void s1_store_mark_clean(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched) {
     if (!st || !m) return;
     st->profile_dirty = 0u;
-    uint32_t sig      = s1_store_live_sig(st, m, sched);
-    st->clean_sig     = sig;
-    st->prev_sig      = sig;
+    st->clean_sig     = s1_store_live_sig(st, m, sched);
     st->dirty         = 0u;
 }
 
 void s1_store_sync_clean(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched) {
     if (!st || !m || st->dirty) return;
-    uint32_t sig  = s1_store_live_sig(st, m, sched);
-    st->clean_sig = sig;
-    st->prev_sig  = sig;
+    st->clean_sig = s1_store_live_sig(st, m, sched);
 }
 
-bool s1_store_poll_dirty(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched,
-                         uint32_t now_ms, bool auto_save_on) {
+bool s1_store_poll_dirty(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched) {
     if (!st || !m) return false;
     uint32_t sig = s1_store_live_sig(st, m, sched);
-    if (sig != st->prev_sig) {
-        st->prev_sig     = sig;
-        st->last_edit_ms = now_ms;
-    }
-    if (st->profile_dirty || sig != st->clean_sig) {
-        if (!st->dirty) st->last_edit_ms = now_ms;
-        st->dirty = 1u;
-    } else {
-        st->dirty = 0u;
-    }
-    if (!auto_save_on || !st->dirty) return false;
-    return (uint32_t)(now_ms - st->last_edit_ms) >= S1_STORE_AUTOSAVE_MS;
+    st->dirty = (st->profile_dirty || sig != st->clean_sig) ? 1u : 0u;
+    return st->dirty != 0u;
 }
 
 static bool s1_store_sector_is_erased(const s1_store_io_t *io, uint32_t sec_off) {

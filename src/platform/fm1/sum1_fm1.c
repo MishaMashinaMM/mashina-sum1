@@ -85,7 +85,6 @@ static s1_ui_t   g_s1_ui;
 static s1_diag_t g_s1_diag;
 static s1_rpc_t  g_s1_rpc;
 static s1_store_t g_s1_store;
-static uint8_t   g_auto_save_on = 1u;
 static uint8_t   g_ota_ram_buf[S1_OTA_MAX_SLOTS * S1_OTA_SECTOR_SIZE] __attribute__((aligned(4)));
 static int32_t   g_alnk_buf[2u * S1_AUDIO_HALF_WORDS] __attribute__((aligned(16)));
 
@@ -384,7 +383,6 @@ static void s1_on_usb_ch_removing(uint8_t ch, uint64_t dev_id) {
     if (dev_id != 0ULL && s1_store_capture_if_changed(&g_s1_store, &g_s1_mixer, ch, dev_id)) {
         g_s1_store.profile_dirty = 1u;
         g_s1_store.dirty         = 1u;
-        g_s1_store.last_edit_ms  = fm1_ms;
     }
     s1_mixer_reset_channel(&g_s1_mixer, ch);
 }
@@ -480,7 +478,6 @@ static void s1_fill_sys_status(s1_sys_status_t *sys) {
     sys->usb_run      = s1h.run;
     sys->midi_clk_on  = s1h.midi_clk_on;
     sys->midi_out_cnt = s1h_midi_active_count();
-    sys->auto_save_on = g_auto_save_on;
     sys->usb_err      = s1h.last_err;
 
     sys->wifi_mode    = s1_wifi_get_mode();
@@ -704,7 +701,6 @@ static void s1_main(void) {
             if (act.trigger_rescan)   s1h_rescan();
             if (act.set_wifi_mode)    s1_wifi_set_mode(act.new_wifi_mode);
             if (act.toggle_midi_clk)  s1h.midi_clk_on = s1h.midi_clk_on ? 0u : 1u;
-            if (act.toggle_auto_save) g_auto_save_on = g_auto_save_on ? 0u : 1u;
             if (act.midi_transport == 1u)      s1h_midi_queue_rt(0xFAu); /* MIDI Start */
             else if (act.midi_transport == 2u) s1h_midi_queue_rt(0xFCu); /* MIDI Stop */
 
@@ -714,12 +710,8 @@ static void s1_main(void) {
                 } else if (s1_commit_store(now) != 0) {
                     s1_ui_hud(&g_s1_ui, "SAVE ERR!", now);
                 }
-            } else if (g_flash_ok &&
-                       s1_store_poll_dirty(&g_s1_store, &g_s1_mixer, &s1h_sched,
-                                           now, g_auto_save_on != 0u)) {
-                if (s1_commit_store(now) == 0) {
-                    s1_ui_hud(&g_s1_ui, "AUTO SAVED", now);
-                }
+            } else {
+                (void)s1_store_poll_dirty(&g_s1_store, &g_s1_mixer, &s1h_sched);
             }
             g_s1_ui.save_dirty = g_s1_store.dirty;
 
