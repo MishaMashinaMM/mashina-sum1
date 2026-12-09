@@ -760,6 +760,8 @@ static void test_ui_controls_leds_and_screens(void) {
     assert(ui.focused_fx == S1_FX_ECHO && mix.master_fx[S1_FX_ECHO].p[0] == 0u);
     s1_ui_compute_leds(&ui, &mix, &leds);
     assert(leds.btn[S1_BTN_FX] == 2u && leds.btn[S1_BTN_ENV] == 1u);
+    assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 1u); /* selected in FX mode (at 0%) -> faint glow */
+    assert(leds.key[s1_fx_white_keys[S1_FX_LPF]] == 0u);
 
     memset(&in, 0, sizeof(in));
     in.enc[S1_ENC_K1] = +5; /* dial up ECHO SND */
@@ -854,6 +856,8 @@ static void test_ui_controls_leds_and_screens(void) {
     in.buttons = (1u << S1_BTN_FX);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1387u, &act);
     assert(s1_ui_active_kmode(&ui) == S1_KMODE_FX && ui.focused_fx == S1_FX_ECHO);
+    s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 1u);
 
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_ENV);
@@ -861,6 +865,8 @@ static void test_ui_controls_leds_and_screens(void) {
     memset(&in, 0, sizeof(in));
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1392u, &act);
     assert(s1_ui_active_kmode(&ui) == S1_KMODE_LEVELS);
+    s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 0u); /* off again outside FX mode */
 
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_ENV);

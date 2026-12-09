@@ -587,13 +587,20 @@ void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, s1_leds_t *led
         }
     }
 
-    /* First 9 White Keys = Strictly enabled stackable FX on active scope (selected/held CH or Master):
+    /* First 9 White Keys = FX status & K1..K4 focus on active scope (selected/held CH or Master):
      * - enabled (p[0] > 0): 2 (full bright)
-     * - disabled (p[0] == 0): 0 (off) */
+     * - focused in FX mode (disabled / 0%): 1 (faint glow)
+     * - off otherwise: 0 */
     uint16_t active_fx = s1_mixer_bus_fx_mask(mix, scope);
     for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
         uint8_t k = s1_fx_white_keys[fx];
-        leds->key[k] = (active_fx & S1_FX_BIT(fx)) ? 2u : 0u;
+        if (active_fx & S1_FX_BIT(fx)) {
+            leds->key[k] = 2u;
+        } else if (km == S1_KMODE_FX && fx == ui->focused_fx) {
+            leds->key[k] = 1u;
+        } else {
+            leds->key[k] = 0u;
+        }
     }
 }
 
