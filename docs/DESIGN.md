@@ -1,94 +1,339 @@
 # SUM-1 Design Notes
 
-## Goal
+Technical reference for developers. If you just want to *use* SUM-1, start with
+the [README](../README.md), [SETUP.md](SETUP.md) and [USER_GUIDE.md](USER_GUIDE.md).
 
-A pocket USB audio mixer on the M-VAVE FM-1 (JieLi AC7911B / WL82):
+**Contents**
 
-- FM-1 is **USB Host**; each audio device behind a self-powered hub is one channel.
-- Per-channel level (KNOB 1-4), pan/EQ (EDIT + knob), master (MASTER pot).
-- TFT shows channel meters; mix goes to the CS4344 3.5 mm output.
-- Later: Wi-Fi browser UI (faders/meters) using a lightweight `mini_tcp` + WebSocket stack, plus SUM-1 GLO connectivity screens and `FL_DATA_LO` (`0x097000`, `'FM1C'`) Wi-Fi config.
+1. [Overview and goals](#1-overview-and-goals)
+2. [Hardware constraints](#2-hardware-constraints)
+3. [USB power and hub requirements](#3-usb-power-and-hub-requirements)
+4. [USB host subsystem](#4-usb-host-subsystem)
+5. [Audio pipeline](#5-audio-pipeline)
+6. [User interface model](#6-user-interface-model)
+7. [Tempo and USB-MIDI clock](#7-tempo-and-usb-midi-clock)
+8. [Networking, debug and OTA](#8-networking-debug-and-ota)
+9. [Build, versioning and release](#9-build-versioning-and-release)
+10. [Code layout](#10-code-layout)
+11. [Roadmap and open questions](#11-roadmap-and-open-questions)
+12. [Appendix: Phase 0 feasibility verdict](#12-appendix-phase-0-feasibility-verdict)
 
-## Hardware constraints that shape the design
+---
+
+## 1. Overview and goals
+
+SUM-1 is bare-metal firmware for the M-VAVE FM-1 (JieLi AC7911B / WL82, `pi32v2`
+core, [felucca-bsp](https://github.com/hugelton/felucca-bsp) board support). The FM-1
+runs as a **USB host**; each UAC1 audio device behind a self-powered hub becomes
+one of four mixer channels, mixed into the CS4344 3.5 mm DAC.
+
+```
+ USB hub ports 1..4 ──► TIMER5 ISR (10 kHz, SOF-paced round-robin)
+                           │ raw UAC1 PCM packets
+                           ▼
+                  4 × lock-free PCM ring (1024 frames, SPSC)
+                           │
+                           ▼  ALNK0 ISR (44.1 kHz, I²S → CS4344)
+        per channel: drift-locked resampler → Anti-FB → 9 stackable FX
+                     → level / pan / mute / solo → meters
+                           │ sum
+                           ▼
+        Master: 9 stackable FX → shared dub-echo bus → master gain → soft limiter → DAC
+
+ main loop: UI (240×240 TFT, keys, encoders, LEDs), hub polling, Wi-Fi debug/OTA, MIDI clock
+```
+
+Design goals: zero gaps on the audio inputs, minimal menu depth (the whole
+instrument is reachable from keys and knobs), safe to flash and recover at any
+time, and sharing the FM-1 look-and-feel (connectivity icons, GLO screen) with the
+author's other FM-1 firmware.
+
+## 2. Hardware constraints
 
 | Constraint | Impact |
 | --- | --- |
-| USB0 is **full-speed only** (12 Mbps) | About 1350 B/ms usable for audio. 4 x 16-bit 48 kHz stereo is about 62% of the frame; 4 x 24-bit stereo goes over budget. |
-| USB0 SIE has **one global function address** (FADDR) | Only one device can be addressed at a time. Several devices must be served by switching FADDR between transactions inside each 1 ms frame. |
-| Only **EP4** has a large FIFO + its own DMA slot | All audio goes through one shared host RX endpoint, round-robin across devices. |
-| No 5 V VBUS output & passive `Rd` CC | Commercial USB 2.0 hubs gate their `D+` pull-up on upstream 5 V VBUS (USB 2.0 §7.1.5), and USB-C PD hubs require a USB PD `DR_Swap` that the passive-`Rd` FM-1 cannot send. Use a dumb 5 V OTG power-injection Y-splitter (with `D+`/`D-` isolated from the power source) plus a passive `USB-A(M) -> USB-C(F)` (56 kΩ `Rp`) adapter for USB-C hubs (PD port left unplugged). |
+| USB0 is **full-speed only** (12 Mbps) | About 1350 B/ms usable for audio. 4 × 16-bit 48 kHz stereo ≈ 62 % of a frame; 4 × 24-bit stereo goes over budget. |
+| USB0 SIE has **one global function address** (`FADDR`) | Only one device is addressed at a time; several devices are served by switching `FADDR` between transactions inside each 1 ms frame. |
+| Only **EP4** has a large FIFO and its own DMA slot | All audio goes through one shared host RX endpoint, round-robin across devices. |
+| Host TX endpoints are `EP1..EP3` | Used for USB-MIDI clock output (see [§7](#7-tempo-and-usb-midi-clock)). |
+| **No 5 V VBUS output**, passive `Rd` CC pull-downs | Hubs need external 5 V — see [§3](#3-usb-power-and-hub-requirements). |
 | Each input device has **its own clock** | One drift-locked resampler per channel before mixing. |
-| Port is Host *or* Device | The mixer cannot also appear as an audio interface on a computer. |
+| The port is **Host or Device**, never both | The mixer cannot also appear as an audio interface on a computer; output is the 3.5 mm DAC only. |
+| ~27 KiB RAM headroom (`.bss end = 0x1c6d4f4 < 0x01c74000`) | Ring sizes, echo buffer (16384 × 16-bit) and FX state are budgeted tightly; `build_fwsc.py` fails the build past the guard. |
 
-## The key unknown
+## 3. USB power and hub requirements
 
-Isochronous transfers are not retried, and a UAC1 device produces one packet per
-1 ms frame. To capture gapless audio from N devices, the FM-1 must complete
-N IN transactions **every frame**. Whether the AC79 SIE will issue more than one
-ISO IN per frame on the same endpoint (with FADDR changed in between) is not
-documented. Phase 0 exists to answer this.
+This is the "why do I need a splitter?" section; the README has the plain-language version.
 
-The spike firmware tries two request styles on the shared EP4:
+**No upstream power.** The FM-1's USB-C port outputs **0 V** on VBUS and presents
+passive 5.1 kΩ `Rd` pull-downs on CC. Two classes of hub then refuse to work:
 
-1. **`ISO`**: RXTYPE = isochronous (spec-correct). If the SIE schedules at most
-   one ISO IN per frame, each of N devices gets about 1/N of its audio.
-2. **`BULK-EMU`**: RXTYPE = bulk, data toggle cleared before every request.
-   The device still answers its ISO endpoint with DATA0, but the SIE should send
-   the IN token immediately, so several transactions can fit in one frame.
+1. **Spec-compliant USB 2.0 hubs** gate their `D+` pull-up (full-speed attach
+   signalling) on 5 V being present on upstream VBUS (USB 2.0 §7.1.5). With 0 V
+   upstream they never announce themselves.
+2. **USB-C PD hubs** wait for a USB PD `DR_Swap`/power negotiation that the passive-`Rd`
+   FM-1 cannot send. (A hub's own PD-in port must be left unplugged.)
 
-The TIMER5 ISR (about 10 kHz) drives a small state machine: in `BULK-EMU` mode,
-each 1 ms USB SOF tick (`S_FRAME1`) kicks off one round-robin sweep of channels
-`0..N-1` (point FADDR/RXTYPE at `cur`, write `ClrDataTog | ReqPkt`, and on
-RxPktRdy / error / 3 ms timeout record the result and immediately issue the next
-channel in the sweep). Pacing `BULK-EMU` to one sweep per 1 ms SOF frame is
-critical: hammering the same ISO endpoint multiple times inside one frame wedges
-EP4 `S_RXCSR1` at `0x03`.
+So 5 V must be *injected* on the hub's upstream VBUS from a separate source, and
+the hub's CC must see a plain `Rp` host (`56 kΩ` on a passive `A→C` adapter, or the
+`OUT` port of a PD-less USB-C splitter), while `D+`/`D−` still come from the FM-1.
 
-## Code layout
+**Charger-detect signalling on `D+`/`D−`.** Power banks and wall chargers often
+short `D+`/`D−` or bias them with a resistor divider (BC 1.2 "dedicated charging
+port", Apple/Samsung dividers) to advertise fast charge. If the power source's
+data pins share the hub's data lines (a Y-cable that passes all four wires of the
+power plug) the lines sit high (`SE1`, `ln=3` in `s1_debug.py diag`), and the
+hub never enumerates. Hence either **tape over the two centre pins of the USB-A
+power plug**, or use a splitter that physically separates data from power.
+
+Verified topologies:
+
+| Setup | Status |
+| --- | --- |
+| FM-1 → USB-C OTG Y-cable → USB-A(M)→USB-C(F) adapter (`56 kΩ Rp`) → UGREEN 4-port USB-C 3.2 hub; power-bank plug's `D+`/`D−` taped; hub's PD port unplugged | **Verified** (all Phase 0/1 measurements) |
+| FM-1 → 3-port USB-C data/5 V power splitter (`DATA` in, `PWR` from bank, `OUT` → hub) | **Ordered, not yet tested.** Should work without tape: `PWR` has `Rd` (5 V from a bank), `OUT` provides 5 V + `Rp`, `DATA` passes `D+`/`D−` only. |
+
+Avoid anything with a PD controller between the FM-1 and the hub (same `DR_Swap`
+problem as the hub's own PD port).
+
+## 4. USB host subsystem
+
+Implementation: [`src/platform/fm1/s1_usb_host.h`](../src/platform/fm1/s1_usb_host.h)
+(included by `sum1_fm1.c` after felucca-bsp's `chip/usb.c`), descriptor parsing in
+[`src/usb/uac_host_desc.h`](../src/usb/uac_host_desc.h), channel table/stat maths in
+[`src/mix/s1_stream.[ch]`](../src/mix/).
+
+### 4.1 Enumeration
+
+The main loop runs EP0 control transfers: hub detection and per-port power/reset,
+`GET_DESCRIPTOR` (2048 B config buffer for composite devices such as webcams),
+parsing UAC1 AudioStreaming IN + USB-MIDI 1.0 interfaces, `SET_CONFIGURATION`,
+`SET_INTERFACE` and sample-rate `SET_CUR`. Non-UAC1 or low-speed devices are
+counted as *skipped*. Devices with a USB-MIDI interface additionally get a
+MIDI-clock transmit endpoint ([§7](#7-tempo-and-usb-midi-clock)).
+
+### 4.2 Multi-device capture: SOF-paced `BULK-EMU`
+
+The key unknown of the project was whether the AC79 SIE could issue more than one
+isochronous IN per 1 ms frame on a shared endpoint with `FADDR` changing between
+transactions. Phase 0 answered it ([§12](#12-appendix-phase-0-feasibility-verdict)).
+
+Two request styles are implemented on the shared EP4 (GLO → **USB POLL**):
+
+1. **`ISO`** — spec-correct isochronous. The SIE schedules at most one ISO IN per
+   frame, so with *N* devices each gets about 1/*N* of its audio.
+2. **`BULK-EMU`** (default) — `RXTYPE` = bulk with the data toggle cleared before
+   every request. The device still answers its ISO endpoint with DATA0, but the
+   SIE sends the IN token immediately, so several transactions fit in one frame.
+
+The TIMER5 ISR (≈10 kHz) runs one sweep per **1 ms SOF tick** (`S_FRAME1`): for
+channels `0..N-1` it points `FADDR`/`RXTYPE` at the device, writes `ClrDataTog | ReqPkt`,
+and on `RxPktRdy` / error / 3 ms timeout records the result and immediately issues
+the next channel. Pacing to exactly one sweep per SOF is critical: hammering the
+same ISO endpoint several times inside one frame wedges EP4 `S_RXCSR1` at `0x03`.
+ISR time stays ≈100 µs with zero overruns.
+
+### 4.3 Dual role (host ⇄ PC device)
+
+`USB ROLE = AUTO` boots in **device mode** for ~1.5 s so M-UPGRADE flashing works
+immediately, then becomes host. While idle in host mode (no channels streaming) the
+driver periodically probes for a PC (`S1H_DRP_IDLE_MS` 2.5 s idle, 400 ms probe
+window extended up to 2 s if a PC begins enumeration) and drops back to device mode;
+it returns to host 2.5 s after the PC disappears (`S1H_DEV_LOST_MS`). `HOST ONLY`
+and `DEVICE (PC)` force a role from the GLO screen.
+
+### 4.4 Hot-plug and port-to-channel mapping
+
+- **Port ↔ channel is 1:1.** Hub ports 1..4 map to CH1..CH4; a root-attached
+  device or port > 4 takes the first free slot. A channel therefore keeps its
+  level, pan, Anti-FB and all FX across unplug/replug.
+- **Detection without Hub interrupt-IN.** Polling the hub's Interrupt IN endpoint
+  (`EP3 RX`) and dropping `ReqPkt` on NAK **wedges the MUSB SIE** and kills the first
+  audio channel polled afterwards. Instead, in the idle gap the main loop checks
+  **one port every 400 ms** (`S1H_HUB_SCAN_MS`, full 4-port scan = 1.6 s) with
+  `GET_PORT_STATUS` on EP0, taking `s1h_bus_lock()` (waits for TIMER5 to pause
+  cleanly at the end of a 1 ms sweep). Cost: 1000 pkt/s, 0 errors.
+- **Plug-in sequence.** A new connection is debounced for 150 ms with audio still
+  streaming, then **`s1h.run` is held quiet across `PORT_RESET` → Address-0
+  enumeration → `SET_INTERFACE`** (~60–80 ms). Hammering the other ports while a
+  Full-Speed hub repeater is resetting a port stalls the hub's reset state machine
+  (`st=0x0111 CONN RST PWR`). That's the source of the single ~70–200 ms pause on
+  the *other* channels at plug-in (accepted for now).
+- **`s1h_bus_lock()` must never fail open.** An earlier version let EP0 transfers
+  race TIMER5 when the lock timed out; the lock now guards channels during hot-plug.
+- **Unplug** is just the port-status change: that channel's ring is cleared and
+  `active=0`, nothing else is disturbed.
+
+### 4.5 USB-MIDI clock transmit
+
+Host TX endpoints `EP1..EP3` need `S_TXCSR2 = 0x20` (`MODE = TX`); `S_TXCSR1 = 0x48`
+(`ClrDataTog | FlushFIFO`) once at init; completion is `!(csr & 0x03)`
+(`TxPktRdy | FIFONotEmpty`); `0x20` = `RxStall` and `0x84` = `NAKTimeout | Error`.
+An endpoint is quarantined after 3 consecutive errors so a misbehaving device can't
+disturb audio.
+
+## 5. Audio pipeline
+
+Implementation: [`src/mix/s1_mixer.[ch]`](../src/mix/s1_mixer.c). Portable, no
+hardware access; the FM-1 glue lives in `sum1_fm1.c`.
+
+**Concurrency.** Lock-free single-producer/single-consumer: the TIMER5 ISR calls
+`s1_mixer_push_pcm()` (decodes 16/24-bit LE, 1..8 channels → stereo 16-bit ring);
+the ALNK0 ISR (44.1 kHz, Q23 samples, `HALF_FRAMES` = 256) calls
+`s1_mixer_render()`; the main loop writes only atomic parameter bytes.
+
+**Per-channel chain** (in `s1_mixer_render`):
+
+1. **Drift-locked resampler.** Source rates 8–48 kHz; each ring targets
+   `src_rate/86` frames (clamped 192..512, ≈ 11.6 ms). The read step is
+   `base_step + clamp(2·(fill − target), ±512)` (Q16), so the ring level servos the
+   rate and absorbs clock drift; linear interpolation; underrun → re-prime.
+2. **Anti-Feedback** (if `AMT > 0`): HPF 60–300 Hz, noise gate, Bode/Hilbert
+   frequency shifter (4-stage all-pass quadrature splitter, 0–12 Hz).
+3. **9 stackable FX** (only enabled ones run): `LPF`, `HPF`, `CRS` (bit/rate), `DRV`,
+   `GAT`/`TRM` (tempo-locked, Q24 `beat_phase`), `MNO`, `KIL`, `ECH` (send only).
+4. **Level, pan, mute, solo**, post-fader echo send, peak metering.
+5. Summed into the **Master bus**, which runs the same 9 FX, adds the shared
+   **dub echo** (16384-sample mono delay, tempo-divided, damped feedback ≤ ≈ 0.875),
+   applies the master pot × trim × balance, and a **Q23 soft limiter** (`soft_clip_q23`).
+
+Notes / current limitations of the DSP:
+
+- The echo bus is shared: its time/feedback/tone come from the Master `ECH` slot, or
+  otherwise the first channel with `ECH` enabled.
+- All gains use clamped `[-65535, 65535]` intermediates and `gain >> 1` pre-scaling
+  to stay within 32-bit range (an earlier overflow bug).
+- FX parameters are 8-bit (`p[0] == 0` = bypass); the UI maps knob steps of 8 (32 on
+  `DIV`-style parameters).
+
+## 6. User interface model
+
+Implementation: [`src/ui/s1_ui.[ch]`](../src/ui/s1_ui.c) (state machine, LEDs, screens)
+and [`src/ui/s1_text.[ch]`](../src/ui/s1_text.c) (5×7 bitmap font, 240×240 RGB565
+framebuffer, gradient meters). Fully portable and covered by host tests.
+
+- **Scope** = `held_ch >= 0 ? held_ch : selected_ch` (−1 = Master). Black keys 1–4
+  implement *hybrid* selection: a tap shorter than `S1_BK_HOLD_MS` (350 ms) with no
+  other input **latches** the channel; a longer press or any activity while held makes
+  it a momentary **peek** that snaps back on release.
+- **White keys 1–9** focus FX slots; K1–K4 edit that slot's 4 params on the active
+  scope. Long-press (`S1_LONG_PRESS_MS` 550 ms) resets the slot. LEDs light only for
+  enabled slots (`p[0] > 0`) of the active scope; the focused-but-off slot is shown
+  only as a dim underline.
+- **EDIT** swaps K1–K4 to the per-channel Anti-FB parameters (auto-selects the first
+  active channel from Master scope).
+- **Home screen**: top bar (brand, scope pill, BPM + beat blink, USB/Wi-Fi/BLE/battery
+  icons shared bit-for-bit with the author's other FM-1 firmware, active-channel
+  count `n/4`), 4 channel strips + Master with gradient L/R meters, a 9-slot FX tag row
+  per bus, and a persistent K1–K4 parameter strip. A 1.5 s HUD banner confirms edits.
+- **USB Tech screen** (OCT±) and **GLO screen** (settings: role, poll mode, rescan,
+  Wi-Fi mode, DAC out, MIDI clock; header shows `SUM-1 v<version>`).
+- **LEDs** are 3-level (off / faint / full): black keys show *connected / selected*,
+  white keys show *enabled FX on the active scope*.
+- **Master level** is the physical pot (`FM1_ADC_MASTER`), not an encoder; the endless
+  SELECT encoder changes the active channel volume without pickup jumps.
+
+## 7. Tempo and USB-MIDI clock
+
+- One global BPM (`40..240`, default 120): PRESETS encoder, ARP tap tempo (250–1500 ms
+  intervals), and it drives `GAT`/`TRM`/`ECH` via the Q24 `beat_phase` accumulator.
+- **Clock output:** 24 PPQN `0xF8` runs continuously while GLO → **MIDI CLK** is on;
+  `SEQ` sends `0xFA` (Start, aligned to beat 1) / `0xFC` (Stop). Only devices whose
+  descriptor has a USB-MIDI streaming OUT endpoint are targeted; others (webcams, mics)
+  are ignored without error. Faulty endpoints are quarantined after 3 errors.
+- **Receiver note (Sloop on a second FM-1):** it defaults to its internal clock; set
+  `GLO → SYSTEM → SYNC = USB` to lock to SUM-1. Sloop averages its displayed tempo
+  over ~0.5–1.5 s.
+
+## 8. Networking, debug and OTA
+
+- **Wi-Fi** ([`s1_wifi_fm1.h`](../src/platform/fm1/s1_wifi_fm1.h) + portable core in
+  `src/platform/fm1/wifi/`): cooperative, main-loop only, zero Wi-Fi IRQs so TIMER5's
+  USB scheduler always preempts it. Credential priority: compile-time
+  `S1_WIFI_SSID/PASS` → read-only parse of the FM-1 stored config at flash `0x097000`
+  (magic `'FM1C'`, versions 1..3; never written by SUM-1) → SoftAP `SUM1-DBG` /
+  `SUM1DEBUG` at `192.168.4.1`. mDNS name `sum1.local`.
+- **Debug RPC:** JSON over UDP port `5891` ([`s1_rpc.[ch]`](../src/debug/s1_rpc.c)): ping
+  (identity/version/RSSI), status, diag (SIE registers, hub ports, descriptors), logs,
+  mode/rescan/role, reboot/uboot, timed capture runs. Client: `scripts/s1_debug.py`.
+- **Wi-Fi OTA:** the `.fwsc` is staged and CRC-verified in RAM, then committed by
+  `s1_ota_commit_ram`, which lives purely in `.ram_text` (verified with `objdump`: no
+  XIP calls) so it can rewrite the flash it is running from.
+- **Safety:** nothing ever writes flash `[0, 0x4000)` (SPL/UBOOT); a 2-failed-boot guard
+  returns to the USB updater; the USB M-UPGRADE path is always reachable in the first
+  1.5 s after boot and whenever a PC is plugged in.
+
+## 9. Build, versioning and release
+
+Details and commands are in [DEVELOPMENT.md](DEVELOPMENT.md). In short:
+
+- `make test` builds and runs the host test-suite with `-std=c11 -Wall -Wextra -Werror`.
+- `make firmware` (inside the WL82 Docker image) runs `scripts/build_fwsc.py`: JieLi
+  `pi32v2` Clang → `sum1.bin` → felucca-bsp `fm1pkg.py` → `sum1.fwsc` with identity
+  `FM-1_8915` (compatible with M-UPGRADE / `fm1_install.py`).
+- **Version string** is injected automatically (`SUM1_VERSION` → `GITHUB_REF_NAME` →
+  `GITEA_REF_NAME` → `git describe --tags --abbrev=0`, fallback `0.4.0`) and shown in
+  the GLO header, the USB Tech screen and the RPC `ping`.
+- **CI/releases:** `.gitea/workflows/ci.yml` (test + firmware build on pushes/PRs) and
+  `release.yml` (on `v*` tags or manual dispatch: build, checksums, categorised
+  release notes from git history, upload to the Gitea release).
+
+## 10. Code layout
 
 | Path | Role |
 | --- | --- |
-| `src/platform/fm1/sum1_fm1.c` | Board bring-up, TIMER5 ISR + jitter stats, USB & RAM-staged Wi-Fi OTA commit, boot guard, TFT screens, buttons |
-| `src/platform/fm1/s1_usb_host.h` | Multi-device host: hub enumeration of every port (2048 B config buffer for composite devices), SOF-paced round-robin ISO IN scheduler |
-| `src/platform/fm1/s1_wifi_fm1.h` | Bare-metal cooperative Wi-Fi STA/SoftAP + mDNS (`sum1.local`) + UDP port `5891` debug/OTA transport |
+| `src/platform/fm1/sum1_fm1.c` | Board bring-up, TIMER5 ISR + jitter stats, DAC/ADC/LED drivers, USB & Wi-Fi OTA commit, boot guard, TFT rendering glue, buttons |
+| `src/platform/fm1/s1_usb_host.h` | Multi-device host: hub enumeration, port polling/hot-plug, SOF-paced round-robin IN scheduler, USB-MIDI TX, DRP role switching |
+| `src/platform/fm1/s1_wifi_fm1.h` | Cooperative Wi-Fi STA/SoftAP, mDNS, UDP debug/OTA transport |
 | `src/platform/fm1/wifi/*` | Portable MPL-2.0 Wi-Fi core (`wifi_sta`, `wifi_ap`, `wifi_ap_dhcp`, `wifi_ip`, `wifi_crypto`, `fm1_wifi_wlc.h`) |
-| `src/debug/s1_diag.[ch]` | Portable event log ring, hub/descriptor snapshots, ISR jitter stats, and timed Phase 0 capture recorder (up to 180 s) |
-| `src/debug/s1_rpc.[ch]` | Portable UDP JSON RPC dispatcher, IEEE 802.3 CRC32, and RAM-staged Wi-Fi OTA staging verifier |
-| `src/debug/s1_wifi_cfg.h` | Read-only FM-1 flash Wi-Fi credential parser (`0x097000`, `'FM1C'`) and mDNS A-record builder |
-| `src/mix/s1_stream.[ch]` | Portable channel table, round-robin order, stats windows, per-error counters, bus-load/delivery math, PCM peak metering |
+| `src/platform/fm1/s1_libc.c`, `s1_softfp.c`, `freestanding/`, `sum1_fm1.ld` | Minimal freestanding libc/soft-float runtime, headers and linker script |
+| `src/mix/s1_stream.[ch]` | Channel table, round-robin order, hub-port→slot mapping, stats windows, bus-load/delivery maths, PCM peak metering |
+| `src/mix/s1_mixer.[ch]` | 4-channel drift-locked mixer, Anti-Feedback, 9 stackable FX, dub echo, limiter |
+| `src/ui/s1_ui.[ch]` | Portable UI state machine, Home/GLO/USB Tech screens, LED logic |
+| `src/ui/s1_text.[ch]` | Framebuffer text, icons, gradient meters |
 | `src/usb/uac_host_desc.h` | UAC1 + USB-MIDI descriptor parser |
-| `src/ui/s1_text.[ch]` | 240x240 RGB565 text, fills and level bars |
+| `src/debug/s1_diag.[ch]` | Event log ring, hub/descriptor snapshots, ISR jitter stats, timed capture recorder |
+| `src/debug/s1_rpc.[ch]` | UDP JSON RPC dispatcher, CRC32, OTA staging verifier |
+| `src/debug/s1_wifi_cfg.h` | Read-only FM-1 flash Wi-Fi credential parser and mDNS A-record builder |
 | `tests/test_spike.c` | Host unit tests for everything portable |
-| `scripts/build_fwsc.py` | JieLi pi32v2 build + felucca-bsp `.fwsc` packaging |
-| `scripts/fm1_flash.py` | Zero-dependency Linux ALSA RawMIDI USB flasher wrapper for `fm1_install.py` |
-| `scripts/s1_debug.py` | Wireless UDP debugger, automated Phase 0 test runner, and RAM-staged Wi-Fi OTA flasher |
+| `scripts/build_fwsc.py` | `pi32v2` build + `.fwsc` packaging |
+| `scripts/fm1_flash.py` | Zero-dependency Linux ALSA RawMIDI USB flasher wrapper |
+| `scripts/s1_debug.py` | Wireless UDP debugger, test runner, Wi-Fi OTA flasher |
+| `scripts/publish_gitea_release.py` | Gitea release notes + asset upload |
+| `.gitea/workflows/`, `docker/` | CI/release workflows; builder and WL82 cross-compile images |
 
-## Phase 0: hardware verdict (PASSED — 2026-12-08)
+## 11. Roadmap and open questions
 
-Full hardware measurements and logs are recorded in [TESTING.md](TESTING.md#recorded-results).
-Tested on M-VAVE FM-1 running `0.2.0-dbg` behind a **UGREEN 4-port USB-C 3.2 hub**
-(fed via a 5 V power-injection Y-splitter with battery-pack `D+`/`D-` pins isolated
-and a passive `USB-A(M) -> USB-C(F)` adapter) with 2 concurrent UAC1 inputs
-(composite USB webcam mic `16.0 kHz 1x16` on Port 3 + second FM-1 running Sloop
-`44.1 kHz 2x16` on Port 4):
+| Phase | Scope | Status |
+| --- | --- | --- |
+| 0 | Feasibility: multi-device enumeration, concurrent capture, Wi-Fi debugger/OTA | ✅ passed 2026-12-08 |
+| 1 | Per-channel rings + drift-locked resamplers, 4-ch mix to CS4344, levels/pan/mute/solo, GLO + connectivity icons | ✅ live |
+| 1.5 | Stackable per-channel/master FX, Anti-Feedback, BPM + USB-MIDI clock, auto role switch, hub hot-plug, auto versioning | ✅ live |
+| 2 | Presets saved in flash, optional 3-band EQ, CPU1 offload | planned |
+| 3 | Wi-Fi browser mixer (faders, meters, routing); optional BLE-MIDI remote | planned |
 
-| Mode | `TXN/S` | CH1 (Webcam `16K 1x16`) | CH2 (FM-1 B `44.1K 2x16`) | Errors / TO | `ISR_MAX` (live Wi-Fi) | Verdict |
+Open items:
+
+- Verify 3–4 simultaneous 44.1/48 kHz stereo devices and confirm EP4's ~384 B FIFO handles
+  24-bit stereo 48 kHz packets (288 B) on every channel in turn.
+- Test the USB-C 3-port power/data splitter (no tape) with the UGREEN hub.
+- Remove or shorten the single ~70–200 ms pause on other channels when a new device is
+  plugged into a Full-Speed hub (e.g. a click-free fade on underrun/re-prime).
+- Make echo settings per bus instead of one shared bus configuration.
+
+Answered questions: the SIE *does* accept `FADDR` changes between back-to-back
+transactions within a frame (via SOF-paced `BULK-EMU`); devices behind a high-speed
+hub on a full-speed upstream link behave like on an FS hub; hubs do **not** enumerate
+without 5 V upstream VBUS (see [§3](#3-usb-power-and-hub-requirements)).
+
+## 12. Appendix: Phase 0 feasibility verdict
+
+Full measurements and logs: [TESTING.md](TESTING.md#7-recorded-results). Tested on
+`0.2.0-dbg` behind a UGREEN 4-port USB-C 3.2 hub (5 V injected, battery-pack `D+/D−`
+isolated) with two concurrent UAC1 inputs: a USB webcam mic (`16.0 kHz 1×16`, Port 3)
+and a second FM-1 running Sloop (`44.1 kHz 2×16`, Port 4).
+
+| Mode | `TXN/S` | Webcam (`16K 1x16`) | FM-1 B (`44.1K 2x16`) | Errors / TO | `ISR_MAX` (live Wi-Fi) | Verdict |
 | --- | --- | --- | --- | --- | --- | --- |
-| **`BULK-EMU` (SOF-paced, 120 s soak)** | **2000** (`240,000 / 120 s`) | **99–100%** (`1000 pkt/s`) | **100%** (`1000 pkt/s`) | **0 / 0** | **100 µs** (`ovr=0`) | **GO for Phase 1** |
-| **`ISO` (spec, 15 s comparison)** | **1000** (`15,000 / 15 s`) | **49–50%** (`500 pkt/s`) | **51%** (`500 pkt/s`) | **0 / 0** | **100 µs** (`ovr=0`) | SIE capped at 1 ISO IN / ms |
-
-## Roadmap
-
-| Phase | Scope |
-| --- | --- |
-| 0 | Feasibility spike: multi-device enumeration + concurrent capture + Wi-Fi debugger/OTA (**passed 2026-12-08**) |
-| 1 | Per-channel ring buffers + drift-locked resamplers, 4-channel mix to the CS4344 DAC, KNOB 1-4 levels, MASTER volume, mute/solo, SUM-1 GLO connectivity screens |
-| 2 | Hot-plug per hub port, per-channel pan + 3-band EQ + limiter (CPU1), presets in flash |
-| 3 | Wi-Fi browser mixer (faders, meters, routing) using a lightweight mini_tcp/WebSocket stack; optional BLE-MIDI remote |
-
-## Open questions
-
-- **Answered (YES, via SOF-paced `BULK-EMU`):** Does the AC79 SIE accept FADDR changes between back-to-back transactions within one frame? Spec `ISO` is limited to 1 ISO IN per ms frame (`100/N` % per channel), while SOF-paced `BULK-EMU` sustains 100% (`2000 txn/s`, `0` errors over 240,000 transactions).
-- **Answered (YES):** Do devices behind a high-speed hub with a full-speed upstream link behave the same as on a USB 1.1/2.0 FS hub? Verified on the UGREEN 4-port USB 3.2 hub.
-- **Answered (NO via PD port; YES via 5 V VBUS + `Rp`):** Do USB-C PD hubs or self-powered USB 2.0 hubs enumerate without upstream 5 V VBUS? No — PD hubs wait for a USB PD `DR_Swap` and spec USB 2.0 hubs gate `D+` on upstream 5 V VBUS. A dumb 5 V OTG power-injection Y-splitter (with `D+`/`D-` isolated from the power source) + passive `USB-A(M) -> USB-C(F)` (`56 kΩ Rp`) adapter solves it cleanly.
-- **Open:** Verify 3–4 simultaneous 44.1/48 kHz stereo devices (Tests C/D) and confirm the EP4 FIFO (~384 B) handles 24-bit stereo 48 kHz packets (288 B) across every channel in turn.
+| **`BULK-EMU`** (SOF-paced, 120 s) | **2000** (240,000 / 120 s) | **99–100 %** (1000 pkt/s) | **100 %** (1000 pkt/s) | **0 / 0** | **100 µs** (`ovr=0`) | **GO** |
+| **`ISO`** (spec, 15 s) | 1000 (15,000 / 15 s) | 49–50 % (500 pkt/s) | 51 % (500 pkt/s) | 0 / 0 | 100 µs (`ovr=0`) | SIE caps at 1 ISO IN/ms |

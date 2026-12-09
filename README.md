@@ -1,93 +1,120 @@
-# SUM-1
+# SUM-1 — a pocket USB audio mixer for the M-VAVE FM-1
 
-**SUM-1** turns an M-VAVE FM-1 into a small USB audio mixer: the FM-1 acts as
-**USB Host**, and every class-compliant audio device plugged into a
-self-powered USB hub becomes one mixer channel (FM-1 knobs = channel levels,
-TFT = meters, 3.5 mm jack = stereo mix out).
+**SUM-1** is replacement firmware that turns an M-VAVE FM-1 into a
+small **4-input audio mixer**. Plug up to four USB audio devices (other FM-1s,
+USB microphones, webcams, headsets…) into a USB hub, and SUM-1 mixes them
+together and plays the result out of the FM-1's **3.5 mm headphone/line jack**.
 
-> [!IMPORTANT]
-> **Status: Phase 1.5 LIVE (`0.4.0-mix`, 2026-12-08).** Standalone 4-channel
-> drift-locked USB audio mixer running on FM-1 hardware (`100%` gapless
-> concurrent capture on 2 UAC1 devices behind a 4-port hub, `ISR ~100 us`,
-> `0` overruns) with live stereo mix out on the 3.5 mm CS4344 DAC, stackable
-> 4-parameter per-channel & master FX, per-channel Anti-Feedback DSP, USB-MIDI
-> BPM clock sync, top-bar connectivity icons + GLO settings screen, and
-> automatic USB Host / PC Device fallback. See [docs/DESIGN.md](docs/DESIGN.md)
-> and [docs/TESTING.md](docs/TESTING.md).
+> [!NOTE]
+> **Status: working beta.** SUM-1 runs on real FM-1 hardware with two live
+> inputs on a 4-port hub (gap-free capture, plug/unplug while playing).
+> Setups with 3–4 inputs and saving your settings are still on the to-do list
+> — see [Known limitations](#known-limitations).
 
-SUM-1 runs bare-metal on the M-VAVE FM-1 over felucca-bsp (MPL-2.0).
+## What you can do with it
 
-## Hardware setup
+- **Mix up to 4 USB audio sources** and hear them on speakers or headphones.
+- **Shape every input separately** — volume, left/right position, and 9
+  stackable effects (filters, overdrive, bit-crusher, rhythmic gate, tremolo,
+  dub echo…) — or shape the **merged mix** the same way.
+- **Tame microphone feedback** with a built-in per-channel *Anti-Feedback*
+  stage (noise gate + low-cut + tiny pitch shift).
+- **Plug and unplug devices while playing** — the other inputs keep going and
+  each input keeps its settings.
+- **Keep other gear in time:** SUM-1 sends a tempo clock (BPM) to connected
+  USB-MIDI devices such as a second FM-1 running Sloop.
+- **Update the firmware like any other FM-1** — over USB from a computer, or
+  over Wi-Fi.
+
+Everything is on the FM-1's own keys and knobs, with as little menu-diving as
+possible. See the [User Guide](docs/USER_GUIDE.md).
+
+## What you need
+
+| Item | Why |
+| --- | --- |
+| An **M-VAVE FM-1** | Runs SUM-1 (and is the "brain" of the mixer). |
+| A **USB hub** (4 ports recommended) | Each device on the hub becomes one mixer channel. |
+| A **5 V power source** (power bank or phone charger) | The FM-1 can't power a hub by itself — [see why below](#why-the-special-cable). |
+| A **USB-C power/data splitter** (or an OTG "Y" cable) | Joins the FM-1's data wires with the power bank's power wires. |
+| **USB audio devices** | Anything that shows up as a plain microphone/audio input on a computer (see [limitations](#known-limitations)). |
+| Speakers or headphones | Plug into the FM-1's 3.5 mm jack. |
+
+Step-by-step wiring (with pictures-in-text) is in [docs/SETUP.md](docs/SETUP.md).
+
+### Why the special cable?
+
+This is the one part that surprises people, so here it is in plain language:
+
+1. **A hub needs power from "upstream".** Normally a computer powers the hub
+   through the same cable that carries the data. The FM-1 acts like a tiny
+   computer here (it is the USB *host*), but **its USB-C port can't send power
+   out**. Without that 5 V from upstream, ordinary hubs simply stay switched off.
+2. **USB-C hubs with a charging port are even pickier.** They wait for a
+   digital "handshake" to decide who powers whom. The FM-1 can't take part in
+   that handshake, so the hub waits forever.
+3. **The fix is a splitter.** A small splitter (or Y-cable) takes *power only*
+   from a power bank and *data only* from the FM-1, and presents both to the
+   hub on one plug — the hub thinks it's plugged into a normal computer.
+4. **Why people mention "D pins" and tape.** A USB plug has 4 wires: 2 for
+   power and 2 for data (**D+ / D−**). Many power banks put a small "I can fast
+   charge" signal on the data wires. If that signal reaches the hub it
+   confuses it. Splitters that keep power and data apart avoid this; with a
+   cheap Y-cable you have to **cover the two middle data pins** of the
+   power-bank plug with tape.
+
+Technical details: [USB power and hub requirements](docs/DESIGN.md#3-usb-power-and-hub-requirements).
 
 ```
- FM-1 (SUM-1) ──USB-C──> self-powered USB hub ──> input device 1 (UAC1, e.g. another FM-1)
-                              │  ▲                ──> input device 2
-                              │  └── USB-C PD charger (required)
-                              └──────────────────> input device 3 ...
+ power bank / charger ──(power only)──┐
+                                      ├─[ splitter ]──> USB hub ──> input 1 (CH1)
+ FM-1 running SUM-1 ──(data only)─────┘                         ├─> input 2 (CH2)
+                                                                 ├─> input 3 (CH3)
+ 3.5 mm out ──> speakers / headphones                            └─> input 4 (CH4)
 ```
 
-- **The hub needs 5 V on its upstream VBUS** (the FM-1 outputs 0 V and has
-  passive 5.1 kΩ `Rd` CC pull-downs, so USB-C PD hubs wait for a PD `DR_Swap`
-  and compliant USB 2.0 hubs gate `D+` on upstream 5 V). Use a dumb **5 V OTG
-  power-injection Y-splitter** (with `D+`/`D-` isolated from the power source)
-  plus a passive `USB-A(M) -> USB-C(F)` (`56 kΩ Rp`) adapter for USB-C hubs
-  (leaving the hub's own PD-IN port unplugged).
-- **Inputs** must be USB Audio Class 1 devices that send audio to a host
-  (they show up as an audio input on a computer) and work at full speed.
-  Other FM-1s qualify. Phones and UAC2-only interfaces will not work.
+## Known limitations
 
-## Build
+SUM-1 is a young project and the FM-1 is a small, specialised chip. Honest
+list of what to expect:
 
-Host unit tests (any Linux/macOS with a C compiler):
-
-```sh
-make test
-```
-
-Flashable firmware (`build/fm1/sum1.fwsc`), built in the SUM-1 WL82 Docker
-image (`docker/Dockerfile.wl82` pins felucca-bsp):
-
-```sh
-docker build -f docker/Dockerfile.wl82 -t sum1-wl82:local .   # once
-docker run --rm -u $(id -u):$(id -g) -v $PWD:/work -w /work sum1-wl82:local make firmware
-```
-
-## Flash
-
-`sum1.fwsc` uses the FM-1 package identity (`FM-1_8915`), so any FM-1
-flasher works: `scripts/fm1_flash.py` (zero-dependency Linux ALSA RawMIDI),
-`build/fm1/fm1_install.py`, or The Firmware Hub.
-Once flashed once over USB, SUM-1 joins your saved FM-1 Wi-Fi network
-(`0x097000`, or SoftAP `SUM1-DBG` / `192.168.4.1`) and supports remote testing
-and RAM-staged Wi-Fi OTA via `scripts/s1_debug.py`. SUM-1 always boots in
-**USB Device** mode first and stays there if a computer configures it within
-1.5 s, so you can always reflash it (or restore stock firmware) over USB.
-
-## Mixer controls (`0.4.0-mix`)
-
-Everything is direct and tactile with minimal menu diving. **By default, edits
-target the merged Master mix (`MST`).** Use the first 4 black keys to target
-individual inputs (`CH1–CH4`) via **hybrid tap-to-lock or hold-to-peek**:
-
-| Control | Default (Master scope) | Input scope (Tap or Hold Black Key 1–4: `F#3, G#3, A#3, C#4`) |
+| Limitation | In plain terms | Details |
 | --- | --- | --- |
-| **Black Keys 1–4** | Unplugged: off · Plugged: faint glow | Full bright glow — short tap latches `CH1–4` (tap again/`HOME` → `MST`); hold while tweaking snaps back on release |
-| **White Keys 1–9** (`F3`–`G4`) | Focus stackable Master FX (`LPF`, `HPF`, `CRS`, `DRV`, `GAT`, `TRM`, `MNO`, `KIL`, `ECH`). Bright LED = enabled (`>0%`), dim = focused at `0%`. **Long-press resets FX to 0%.** | Same 9 stackable FX on **only** the selected/held channel |
-| **KNOB 1–4** | Sculpt the 4 parameters of the focused FX (`K1:AMT/SND` enables from `0%`) | Sculpt the 4 parameters of `CH N`'s focused FX (or `ANTI-FB` when `EDIT` is active) |
-| **EDIT** | Opens per-channel **Anti-Feedback** (`K1:AMT`, `K2:GAT`, `K3:SHF` +Hz Hilbert shifter, `K4:HPF`). **Long-press resets Anti-FB.** | Toggles `CH N` Anti-Feedback `K1–4` editing |
-| **SELECT** | Master Trim | **`CH N` Volume** (endless encoder — zero pickup jumps!) |
-| **ALGORITHM** | Master Balance | `CH N` Pan |
-| **MASTER pot** | Dedicated physical Master 3.5 mm output volume | Dedicated physical Master 3.5 mm output volume |
-| **PRESETS / SEQ / ARP** | Master **BPM** (`40–240`) · MIDI Clock Start/Stop · Tap Tempo | Same global BPM / USB-MIDI Clock (`24 PPQN` sent only to MIDI-capable devices) |
-| **PLAY / SEL / REC** | Mute Master · Clear Solos · Reset Master FX | Mute `CH N` · Solo `CH N` · Reset `CH N` |
-| **OCT± / GLO / HOME** | Toggle Mixer ↔ USB Tech · GLO Settings (`USB ROLE`, `POLL`, `RESCAN`, `WIFI`, `DAC OUT`, `MIDI CLK`) · Home / `MST` | — |
+| **Needs a power splitter** | The hub must be powered from a power bank; the FM-1 can't do it. Your power bank's data pins must not reach the hub. | [Setup](docs/SETUP.md), [why](docs/DESIGN.md#3-usb-power-and-hub-requirements) |
+| **Up to 4 inputs** | One channel per hub port (port 1 = CH1 … port 4 = CH4). | [Design](docs/DESIGN.md#44-hot-plug-and-port-to-channel-mapping) |
+| **Only "plain" USB audio devices** | Devices must be *USB Audio Class 1* and *full speed* (the kind that works on any computer without a driver). Most phones and many high-end audio interfaces will **not** work. | [User Guide](docs/USER_GUIDE.md#which-devices-work) |
+| **Output is the 3.5 mm jack only** | While acting as a USB host, the FM-1 can't also appear as a sound card on your computer. | [Design](docs/DESIGN.md#2-hardware-constraints) |
+| **Short hiccup when plugging in a device** | Connecting a new device pauses the *other* inputs for roughly a tenth of a second, once. Unplugging is seamless. | [Design](docs/DESIGN.md#44-hot-plug-and-port-to-channel-mapping) |
+| **Settings aren't saved** | Levels and effects reset to defaults on power-up. Presets are planned. | [Roadmap](docs/DESIGN.md#11-roadmap-and-open-questions) |
+| **3–4 inputs at once not yet fully tested** | 2 simultaneous inputs are verified gap-free; the hardware budget allows 4. | [Testing](docs/TESTING.md) |
+| **Tempo sync is one-way and needs a setting** | SUM-1 sends the clock; the other device must be told to follow USB sync (e.g. Sloop: *GLO → SYSTEM → SYNC = USB*) and may show tempo with a small delay. Devices without MIDI are ignored automatically. | [User Guide](docs/USER_GUIDE.md#tempo-bpm-and-midi-clock) |
 
-USB role defaults to **`AUTO (HOST)`**: FM-1 automatically enters USB Host mode
-on standalone power, and automatically falls back to USB Device mode whenever
-plugged into a PC so you can reflash firmware over USB at any time.
+## Quick start
 
-**To run the test on hardware, follow [docs/TESTING.md](docs/TESTING.md)**
-(checklist, how to read the results, troubleshooting, and a results log template).
+1. **Get the firmware.** Download `sum1-<version>.fwsc` from the project's
+   Releases page, or [build it yourself](docs/DEVELOPMENT.md).
+2. **Flash it** — plug the FM-1 into your computer and use any FM-1 flasher
+   (e.g. `scripts/fm1_flash.py` on Linux, or `fm1_install.py`).
+   [Flashing guide](docs/SETUP.md#2-flashing-the-firmware).
+3. **Wire it up** as shown in [docs/SETUP.md](docs/SETUP.md#1-hardware-setup).
+4. **Unplug the FM-1 from the computer.** After about 1.5 s it switches to
+   USB-host mode by itself and the home screen shows your inputs.
+5. **Plug in your USB audio devices**, connect speakers to the 3.5 mm jack,
+   and start mixing.
+
+> [!TIP]
+> Plug the FM-1 back into a computer at any time to update or replace the
+> firmware — SUM-1 automatically falls back to normal USB-device mode.
+
+## Documentation
+
+| Document | For | Contents |
+| --- | --- | --- |
+| [docs/SETUP.md](docs/SETUP.md) | Everyone | Parts list, wiring options, flashing, Wi-Fi, updating, going back to stock |
+| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | Everyone | Screens, keys & knobs, effects, Anti-Feedback, tempo sync, troubleshooting |
+| [docs/DESIGN.md](docs/DESIGN.md) | Developers | Architecture, USB host internals, audio pipeline, safety, code layout, roadmap |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Developers | Building, versioning, flashing during development, releases/CI |
+| [docs/TESTING.md](docs/TESTING.md) | Developers / testers | Host tests, hardware checklist, Wi-Fi debugger, recorded results |
 
 ## License
 

@@ -1,0 +1,234 @@
+# SUM-1 User Guide
+
+Everything you need to *use* SUM-1. For wiring and flashing see
+[SETUP.md](SETUP.md); for how it works inside see [DESIGN.md](DESIGN.md).
+
+**Contents:** [The big idea: scopes](#the-big-idea-master-or-one-input) ·
+[Screens](#screens) · [Keys and knobs](#keys-and-knobs) ·
+[Effects](#effects) · [Anti-Feedback](#anti-feedback-for-microphones) ·
+[Tempo / BPM and MIDI clock](#tempo-bpm-and-midi-clock) ·
+[Plugging devices in and out](#plugging-devices-in-and-out) ·
+[Settings (GLO)](#settings-glo-screen) · [Which devices work](#which-devices-work) ·
+[Troubleshooting](#troubleshooting)
+
+---
+
+## The big idea: Master or one input
+
+SUM-1 has **five things you can adjust**: the four inputs (**CH1–CH4**) and the
+merged **Master** mix. Every control — volume, pan, effects — acts on the current
+**scope**:
+
+| Scope | How you get there | What you adjust |
+| --- | --- | --- |
+| **Master** (`MST`) — default | Nothing selected, or press **HOME** on the Home screen | The merged output |
+| **One input** (`CH1`…`CH4`) | Use the first **four black keys** (see below) | Only that input |
+
+The first four **black keys** on the FM-1 (`F♯3, G♯3, A♯3, C♯4`) *are* the four inputs:
+
+| Key light | Meaning |
+| --- | --- |
+| Off | Nothing plugged into that port |
+| Faint glow | A device is connected |
+| Full glow | That input is selected or the key is pressed |
+
+Two ways to use them:
+
+- **Hold** a black key while you turn a knob or tap an effect: only that input
+  changes. Let go and you're back on Master. *(Quick, "peek" edits.)*
+- **Tap** a black key to **lock** that input as the scope; tap it again (or
+  press **HOME**) to go back to Master. *(Longer sessions.)*
+
+Selected scope is always shown as a pill in the **top bar** (`MST` or `CH2`…).
+
+## Screens
+
+### Home (default)
+
+```
+ SUM-1  MST  120B   [USB] [Wi-Fi] [BT] [battery]  2/4
+ CH1 ▮▮▮▮▮▮▮▮▮▮▯▯▯▯   gradient L/R level meter
+     LPF HPF CRS DRV GAT TRM MNO KIL ECH   ← effects on this channel (faded = off)
+ CH2 …
+ CH3 …
+ CH4 …
+ MST …
+ K1 AMT  K2 …  K3 …  K4 …                  ← live knob parameters
+```
+
+- **Top bar:** brand, current scope, tempo (`120B` = 120 BPM, with a beat blink
+  while the clock runs), connection icons, and the **active channel count**
+  (`2/4` = two inputs are live).
+- **Icons:** USB (host/device, green when inputs are streaming, amber when waiting),
+  Wi-Fi (station or hotspot), Bluetooth, battery.
+- **Level meters** run green → yellow → red per side (L/R) for every channel and Master.
+- **Effect row** under each meter shows the 3-letter names of effects that are
+  switched **on** for that channel; faded ones are off.
+- **Bottom strip:** what **K1–K4** currently control.
+- A short **banner** (about 1.5 s) confirms actions such as `CH2 MUTED` or `BPM: 128`.
+
+### USB Tech screen
+
+Press **OCT−** or **OCT+** to flip between Home and a technical monitor (hub
+state, packets per second, error counts, delivery percentage per channel). Handy
+for diagnosing a problematic device. Press either button again to go back.
+
+### GLO (settings)
+
+See [Settings (GLO screen)](#settings-glo-screen).
+
+## Keys and knobs
+
+| Control | In Master scope | In an input scope (`CH1`–`CH4`) |
+| --- | --- | --- |
+| **Black keys 1–4** | Select an input (hold = peek, tap = lock) | — |
+| **White keys 1–9** (`F3`…`G4`) | Pick one of the 9 effects on **Master** | Same effects, on **that input only** |
+| **K1–K4** | Adjust the 4 settings of the effect you just picked | Same, for that input |
+| **SELECT** knob | Master trim | **Input volume** |
+| **ALGORITHM** knob | Master balance (left ↔ right) | **Input pan** |
+| **MASTER** knob | Overall output volume (always the main output) | Same |
+| **PLAY** | Mute / unmute Master | Mute / unmute the input |
+| **SEL** | Clear all solos | Solo the input |
+| **REC** | Reset Master effects, trim and balance | Reset that input completely |
+| **EDIT** | Jumps to the first connected input and opens its Anti-Feedback | Toggle Anti-Feedback on the K1–K4 knobs (long-press resets it) |
+| **PRESETS** knob | Tempo (BPM) | Tempo (BPM) |
+| **SEQ** | Start / stop the tempo clock | Same |
+| **ARP** | Tap tempo (tap twice or more) | Same |
+| **OCT− / OCT+** | Home ↔ USB Tech | Same |
+| **GLO** | Settings screen | Same |
+| **HOME** | Leaves USB Tech / GLO; pressed on Home it returns to Master scope | Same |
+
+> [!TIP]
+> The **SELECT** knob is an *endless* encoder, so volume changes never "jump"
+> when you switch input. The **MASTER** knob is a normal potentiometer and always
+> controls the final 3.5 mm output level.
+
+## Effects
+
+Nine effects live on the white keys. They are **stackable**: you can switch on
+as many as you like at once, per input *and* on Master.
+
+How effects work:
+
+1. Every effect **starts off (0 %)**.
+2. **Tap its white key** to focus it, then **turn K1** — the first knob is the
+   *amount*; above 0 % the effect is on and its white-key light turns on.
+3. K2–K4 shape the sound.
+4. The effect **stays on** until you turn K1 back to 0 or **long-press its white
+   key (~½ s)** to reset it.
+5. White-key lights always show the effects that are on **for the current scope**
+   (Master, or the held/locked input).
+
+| Key | Effect | K1 | K2 | K3 | K4 | What it does |
+| --- | --- | --- | --- | --- | --- | --- |
+| F3 | **LPF** | AMT | RES | DRV | MIX | Low-pass filter (muffle / sweep) |
+| G3 | **HPF** | AMT | SLP | AIR | MIX | High-pass filter (thin out) |
+| A3 | **CRS** | AMT | BIT | DEC | TON | Bit-crush and sample-rate reduction |
+| B3 | **DRV** | AMT | TON | ASY | MIX | Warm overdrive |
+| C4 | **GAT** | AMT | DIV | DTY | SMH | Rhythmic gate locked to the tempo |
+| D4 | **TRM** | AMT | DIV | PAN | SHP | Tempo-synced tremolo / auto-pan |
+| E4 | **MNO** | AMT | BAS | BAL | SID | Mono / stereo width |
+| F4 | **KIL** | AMT | MOD | FRQ | MIX | DJ-style band kill / cut |
+| G4 | **ECH** | SND | DIV | FBK | TON | Tempo-synced dub echo send |
+
+`GAT`, `TRM` and `ECH` follow the SUM-1 tempo (see below).
+
+## Anti-Feedback for microphones
+
+If a microphone (for example a webcam mic) picks up the speakers you get that
+howling feedback loop. SUM-1 has a dedicated stage **per input** to calm it down:
+
+1. Select the noisy input (**hold or tap its black key**).
+2. Press **EDIT**. The bottom strip switches to Anti-Feedback.
+3. Turn the knobs:
+
+| Knob | Setting | What it does |
+| --- | --- | --- |
+| **K1** | AMT | Anti-Feedback amount (0 = off) |
+| **K2** | GAT | Noise-gate threshold — silences the mic between sounds |
+| **K3** | SHF | Shifts the mic's pitch by 0–12 Hz so feedback can't build up |
+| **K4** | HPF | Cuts low rumble (60–300 Hz) |
+
+Press **EDIT** again to go back to effects. **Long-press EDIT** (~½ s) resets
+Anti-Feedback for that input.
+
+> [!TIP]
+> Best results: move the mic away from the speakers or lower the volume first;
+> then use `GAT` and a few Hz of `SHF` to stabilise the rest.
+
+## Tempo (BPM) and MIDI clock
+
+- The tempo shown in the top bar drives `GAT`, `TRM` and `ECH`.
+- Turn **PRESETS** (40–240 BPM; faster turns move faster) or tap **ARP** to
+  tap a tempo.
+- **SEQ** starts/stops the clock. While the clock is *on* (GLO → **MIDI CLK**),
+  SUM-1 sends standard **USB-MIDI clock** to every connected device that
+  understands MIDI. Devices without MIDI (microphones, webcams…) are ignored
+  automatically.
+- The other device must be set to follow external USB clock. For another FM-1
+  running Sloop: **GLO → SYSTEM → SYNC = USB**. It will lock on within about a
+  second (Sloop smooths its tempo display, so it may lag a bit).
+
+## Plugging devices in and out
+
+- **Inputs map to hub ports:** port 1 → CH1, port 2 → CH2, port 3 → CH3, port 4 → CH4.
+- **Unplugging** a device mutes just that channel; everything else carries on.
+- **Plugging in** a device: its channel appears automatically (the black key
+  starts to glow). The other channels may pause for roughly a tenth of a second
+  while the hub switches the new port on — this happens once, then audio is
+  smooth again.
+- **Re-plugging into the same port** restores that channel's volume, pan, effects and
+  Anti-Feedback.
+- You don't need to press anything to rescan; the **RESCAN** item in GLO is only a
+  manual fallback.
+
+## Settings (GLO screen)
+
+Press **GLO** to open it (press again to leave). Navigate with the **PRESETS** or **K1**
+knob; change values with **SELECT** (knob or button), **OCT−/OCT+** or **K2**.
+
+| Item | Values | Meaning |
+| --- | --- | --- |
+| **USB ROLE** | `AUTO (HOST)` / `HOST ONLY` / `DEVICE (PC)` | AUTO = host on its own, switches to PC mode when plugged into a computer. Use `DEVICE (PC)` to force flash mode. |
+| **USB POLL** | `BULK-EMU` / `ISO` | Advanced capture method — leave on `BULK-EMU` (see [DESIGN](DESIGN.md#42-multi-device-capture-sof-paced-bulk-emu)). |
+| **USB RESCAN** | action | Restart device detection. |
+| **WIFI** | `OFF` / `SOFTAP` / `STA` | Hotspot, join saved network, or off. Shows the IP address and firmware version. |
+| **DAC OUT** | `ON (3.5MM)` / `MUTED` | Master switch for the 3.5 mm output. |
+| **MIDI CLK** | `ON (24PPQN)` / `OFF` | Send tempo clock to MIDI devices. |
+
+The header shows `SUM-1 v<version>` so you can always see which firmware is running.
+
+## Which devices work
+
+SUM-1 accepts devices that are:
+
+- **USB Audio Class 1** (UAC1) — the "plug in and it just works" class on
+  Windows/macOS/Linux/Chromebooks with no driver.
+- **Full speed** (USB 1.1 / 12 Mbit/s).
+- 16- or 24-bit, mono or stereo (up to 8 channels are decoded), sample rates from
+  8 kHz to 48 kHz. Every input runs at its own rate and is converted internally,
+  so a 16 kHz webcam and a 44.1 kHz FM-1 mix fine together.
+
+✅ Typically works: other FM-1s, USB microphones, many webcams, many USB
+headsets and simple sound cards.
+
+❌ Typically doesn't: most **phones/tablets** (they act as USB-audio-2 or don't
+send audio to a host), **UAC2-only** high-end interfaces, anything that needs a
+vendor driver. A device that is found but isn't compatible is skipped (the
+channel stays greyed out).
+
+## Troubleshooting
+
+| Symptom | Try this |
+| --- | --- |
+| Channel count stays `0/4` and the USB icon is amber | The hub isn't powered — check the power bank is connected to the splitter's power input and switched on ([Setup](SETUP.md#1-hardware-setup)). |
+| Hub powers up but a port shows nothing | Device may not be UAC1/full-speed; try another device or open the **USB Tech** screen. |
+| No sound out | Check **MASTER** knob, **DAC OUT** (GLO), Master mute (**PLAY** in Master scope) and the channel's mute/solo. |
+| Everything is quiet except one channel | A channel may be **soloed** — press **SEL** in Master scope to clear solos. |
+| Howling / feedback | Use [Anti-Feedback](#anti-feedback-for-microphones) and move the mic away from the speakers. |
+| A device briefly disrupts the others when plugged in | Expected: ~0.1 s pause, once, then smooth. |
+| Another FM-1 doesn't follow the tempo | Set its sync to USB and check **MIDI CLK** is ON. |
+| Computer won't see the FM-1 for flashing | Set **USB ROLE** to `DEVICE (PC)` or power-cycle the FM-1 while connected to the computer. |
+
+Still stuck? Capture diagnostics with the [Wi-Fi debugger](TESTING.md#4-wireless-debugger-and-wi-fi-ota)
+and open an issue.
