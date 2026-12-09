@@ -87,16 +87,26 @@ void s1_meter(uint16_t *fb, int x, int y, int w, int h, uint16_t value, uint16_t
     if (v > 96u && fill < 2) fill = 2;
     if (fill > w) fill = w;
 
-    int amber_x = (w * 70) / 100;
-    int red_x   = (w * 90) / 100;
-    uint16_t c_grn = s1_rgb(56, 232, 136);
-    uint16_t c_amb = s1_rgb(255, 184, 68);
-    uint16_t c_red = s1_rgb(255, 76, 76);
+    int mid = (w * 65) / 100;
+    if (mid < 1) mid = 1;
+    int hi_span = (w > mid) ? (w - mid) : 1;
 
-    s1_fill(fb, x, y, w, h, bg);
-    for (int dx = 0; dx < fill; dx += 4) {
-        int sw = (dx + 3 <= fill) ? 3 : (fill - dx);
-        uint16_t c = (dx >= red_x) ? c_red : (dx >= amber_x ? c_amb : c_grn);
-        s1_fill(fb, x + dx, y, sw, h, c);
+    s1_fill(fb, x + fill, y, w - fill, h, bg);
+    for (int dx = 0; dx < fill; dx++) {
+        uint8_t r, g, b;
+        if (dx <= mid) {
+            /* Smooth gradient: emerald green (40,232,120) -> studio yellow (255,224,48) */
+            int t = (dx * 255) / mid;
+            r = (uint8_t)(40  + ((215 * t) >> 8));
+            g = (uint8_t)(232 - ((8   * t) >> 8));
+            b = (uint8_t)(120 - ((72  * t) >> 8));
+        } else {
+            /* Smooth gradient: studio yellow (255,224,48) -> hot red (255,56,56) */
+            int t = ((dx - mid) * 255) / hi_span;
+            r = 255u;
+            g = (uint8_t)(224 - ((168 * t) >> 8));
+            b = (uint8_t)(48  + ((8   * t) >> 8));
+        }
+        s1_fill(fb, x + dx, y, 1, h, s1_rgb(r, g, b));
     }
 }
