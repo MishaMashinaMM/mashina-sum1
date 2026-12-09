@@ -397,23 +397,28 @@ static int s1h_add_channel(const vuh_dev_t *dev, uint8_t addr, uint8_t port) {
 static int s1h_hub_port(uint8_t p) {
     uint8_t b[4], addr = s1h.hub_addr, mps = s1h.hub_mps;
     for (uint8_t attempt = 0u; attempt < 2u; attempt++) {
-        if (s1h_ctl(addr, 0xA3u, 0u, 0u, p, 4u, b, mps) < 4) return -1;      /* GET_PORT_STATUS */
+        if (s1h_ctl(addr, 0xA3u, 0u, 0u, p, 4u, b, mps) < 4) break;          /* GET_PORT_STATUS */
         s1_diag_record_port(&g_s1_diag, p, b);
         uint32_t st = (uint32_t)(b[0] | ((uint32_t)b[1] << 8));
         if (!(st & 0x0001u) || (st & 0x0200u)) return -1;                    /* not connected, or low-speed */
         if (b[2] & 1u) (void)s1h_ctl(addr, 0x23u, 1u, 16u, p, 0u, NULL, mps); /* CLEAR C_PORT_CONNECTION */
-        if (s1h_ctl(addr, 0x23u, 3u, 4u, p, 0u, NULL, mps) < 0) return -1;   /* SET PORT_RESET */
+        if (s1h_ctl(addr, 0x23u, 3u, 4u, p, 0u, NULL, mps) < 0) break;       /* SET PORT_RESET */
         uint32_t t = fm1_ms;
+        bool rst_ok = false;
         for (;;) {
-            if (s1h_ctl(addr, 0xA3u, 0u, 0u, p, 4u, b, mps) >= 4 && (b[2] & 0x10u)) break;
-            if ((uint32_t)(fm1_ms - t) > 500u) return -1;
-            s1h_wait(10u);
+            if (s1h_ctl(addr, 0xA3u, 0u, 0u, p, 4u, b, mps) >= 4 && (b[2] & 0x10u)) {
+                rst_ok = true;
+                break;
+            }
+            if ((uint32_t)(fm1_ms - t) > 500u) break;
+            s1h_wait(5u);
         }
         (void)s1h_ctl(addr, 0x23u, 1u, 20u, p, 0u, NULL, mps);               /* CLEAR C_PORT_RESET */
-        if (s1h_ctl(addr, 0xA3u, 0u, 0u, p, 4u, b, mps) < 4) return -1;
+        if (!rst_ok) break;
+        if (s1h_ctl(addr, 0xA3u, 0u, 0u, p, 4u, b, mps) < 4) break;
         s1_diag_record_port(&g_s1_diag, p, b);
-        if (!(b[0] & 0x02u)) return -1;                                      /* not enabled */
-        s1h_wait(attempt == 0u ? 30u : 80u);                                 /* reset recovery (audio plays!) */
+        if (!(b[0] & 0x02u)) break;                                          /* not enabled */
+        s1h_wait(attempt == 0u ? 15u : 60u);                                 /* reset recovery */
         s1h.probed++;
         s1h.next_addr = (uint8_t)(S1H_FIRST_ADDR + p);                       /* unique address per port */
         vuh_dev_t dev;
@@ -427,7 +432,7 @@ static int s1h_hub_port(uint8_t p) {
             s1h.port_rej_mask &= (uint8_t)~(1u << p);
             return -1; /* MIDI-only device accepted */
         }
-        if (attempt == 0u) s1h_wait(100u);
+        if (attempt == 0u) s1h_wait(60u);
     }
     s1h.port_rej_mask |= (uint8_t)(1u << p);
     return -1;
@@ -753,17 +758,22 @@ static void s1h_handle_hub_change(uint8_t chg_bits) {
             s1h_bus_unlock(was_run);
             s1_diag_log(&g_s1_diag, fm1_ms, "HOT UNPLUG P%u (CH=%u)", (unsigned)p, (unsigned)s1h_sched.n);
         } else if (!(b[1] & 0x02u)) {
-            /* New full-speed device plugged into Port p: enumerate ONLY Port p while audio plays! */
+            /* New full-speed device plugged into Port p:
+             * 1. Keep audio playing cleanly during the 150 ms contact/power debounce.
+             * 2. Hold the Full-Speed hub bus quiet ONLY across PORT_RESET + Address-0 enum
+             *    (~60-80 ms total) so the hub's repeater never hangs on concurrent traffic! */
             if (existing >= 0 || s1h_has_midi_port(p)) {
                 bool was_run = s1h_bus_lock();
                 if (existing >= 0) s1h_remove_channel((uint8_t)existing);
                 else s1h_remove_midi_port(p);
                 s1h_bus_unlock(was_run);
             }
-            s1h_wait(150u); /* power/contact debounce — existing channels stream gaplessly! */
+            s1h_wait(150u); /* audio keeps streaming during debounce! */
+            bool was_run = s1h_bus_lock();
             uint8_t midi_before = s1h_midi_active_count();
             int slot = s1h_hub_port(p);
             if (s1h_midi_active_count() > midi_before) new_midi_ep = true;
+            s1h_bus_unlock(was_run);
             if (slot >= 0) {
                 s1_diag_log(&g_s1_diag, fm1_ms, "HOT PLUG P%u -> CH%u", (unsigned)p, (unsigned)(slot + 1));
             } else {
