@@ -72,6 +72,9 @@ typedef struct {
     uint32_t    phase2[S1_VOC_VOICES];
     int32_t     v_env[S1_VOC_VOICES];  /* Q15 smooth voice amplitude (0..32768) */
     uint8_t     v_note[S1_VOC_VOICES]; /* last nonzero MIDI note for smooth release */
+    int32_t     mod_dc;                /* 1-pole DC/hum blocker on modulator */
+    int32_t     mod_env;               /* smoothed broadband modulator level */
+    int32_t     gate_q15;              /* smooth idle modulator noise gate (0..32768) */
     int32_t     mod_lp;                /* 1-pole LP for sibilance HPF split */
     int32_t     sib_env;               /* smoothed unvoiced high-frequency envelope */
     uint32_t    lfsr;                  /* 32-bit noise generator for WHS + sibilance */

@@ -7,7 +7,7 @@
 const uint8_t s1_ch_black_keys[S1_MAX_CH] = { 1u, 3u, 5u, 8u };
 const uint8_t s1_fx_white_keys[S1_FX_COUNT] = { 0u, 2u, 4u, 6u, 7u, 9u, 11u, 12u, 14u };
 const uint8_t s1_voc_white_keys[S1_VOC_WHITE_KEYS] = {
-    0u, 2u, 4u, 6u, 7u, 9u, 11u, 12u, 14u, 16u, 17u, 19u, 21u, 23u, 24u, 26u
+    0u, 2u, 4u, 6u, 7u, 9u, 11u, 12u, 14u, 16u, 18u, 19u, 21u, 23u, 24u, 26u
 };
 
 static int wrap_i(int v, int mod) {

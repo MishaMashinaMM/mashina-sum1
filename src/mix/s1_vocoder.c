@@ -285,9 +285,32 @@ static int32_t voc_step_22k(s1_voc_state_t *st, const s1_voc_cfg_t *cfg,
                             int32_t mod_in) {
     int32_t mod = vclamp32(mod_in, -28000, 28000);
 
+    /* Remove DC/hum and gate out idle mic room-noise floor */
+    st->mod_dc += (mod - st->mod_dc) >> 7;
+    int32_t mod_ac = mod - st->mod_dc;
+    int32_t amod = (mod_ac < 0) ? -mod_ac : mod_ac;
+    if (amod > st->mod_env) st->mod_env += (amod - st->mod_env) >> 5;
+    else st->mod_env -= (st->mod_env - amod) >> 9;
+
+    int32_t gate_tgt;
+    if (st->mod_env <= 450) {
+        gate_tgt = 0;
+    } else if (st->mod_env >= 1400) {
+        gate_tgt = 32768;
+    } else {
+        gate_tgt = ((st->mod_env - 450) * 32768) / 950;
+    }
+    if (gate_tgt > st->gate_q15) {
+        st->gate_q15 += ((gate_tgt - st->gate_q15) >> 6) + 1;
+        if (st->gate_q15 > gate_tgt) st->gate_q15 = gate_tgt;
+    } else if (gate_tgt < st->gate_q15) {
+        st->gate_q15 -= ((st->gate_q15 - gate_tgt) >> 10) + 1;
+        if (st->gate_q15 < gate_tgt) st->gate_q15 = gate_tgt;
+    }
+
     /* Unvoiced consonant sibilance tracker (> 4 kHz energy) */
-    st->mod_lp += (mod - st->mod_lp) >> 2;
-    int32_t sib = mod - st->mod_lp;
+    st->mod_lp += (mod_ac - st->mod_lp) >> 2;
+    int32_t sib = mod_ac - st->mod_lp;
     int32_t asib = (sib < 0) ? -sib : sib;
     if (asib > st->sib_env) st->sib_env += (asib - st->sib_env) >> 4;
     else st->sib_env -= (st->sib_env - asib) >> 8;
@@ -297,15 +320,16 @@ static int32_t voc_step_22k(s1_voc_state_t *st, const s1_voc_cfg_t *cfg,
 
     int32_t acc = 0;
     for (uint8_t b = 0; b < S1_VOC_BANDS; b++) {
-        int32_t ym = bq_bp_q14(&st->mod_bq[b], b, mod);
+        int32_t ym = bq_bp_q14(&st->mod_bq[b], b, mod_ac);
         int32_t am = (ym < 0) ? -ym : ym;
         int32_t eb = st->env[b];
         if (am > eb) eb += (am - eb) >> 5;
         else eb -= (eb - am) >> 8;
         st->env[b] = eb;
 
+        int32_t eb_eff = (eb > 96) ? (eb - 96) : 0;
         int32_t yc = bq_bp_q14(&st->car_bq[b], b, car);
-        acc += (yc * eb) >> 12;
+        acc += (yc * eb_eff) >> 12;
     }
 
     /* Inject gentle unvoiced sibilance hiss ONLY while carrier voice is active */
@@ -315,6 +339,7 @@ static int32_t voc_step_22k(s1_voc_state_t *st, const s1_voc_cfg_t *cfg,
         acc += hiss >> 1;
     }
 
+    acc = (acc * st->gate_q15) >> 15;
     return vclamp32(acc, -32767, 32767);
 }
 

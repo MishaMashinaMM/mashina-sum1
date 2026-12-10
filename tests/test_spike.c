@@ -1253,6 +1253,35 @@ static void test_vocoder_dsp_and_ui(void) {
         assert(peak > 300);
     }
 
+    /* Idle room-noise modulator (+-350) is gated to silence even while keys are held */
+    s1_voc_reset_state(&st);
+    cfg.mix     = 255u;
+    cfg.carrier = S1_VOC_CAR_SAW;
+    notes[0] = 48u;
+    notes[1] = 55u;
+    notes[2] = 60u;
+    notes[3] = 0u;
+    int32_t max_noise_gate = 0;
+    for (uint32_t n = 0; n < 2000u; n++) {
+        int32_t nz = ((n % 14u) < 7u) ? 350 : -350;
+        int32_t sl = nz, sr = nz;
+        s1_voc_process_sample(&st, &cfg, notes, &sl, &sr);
+        int32_t a = (sl < 0) ? -sl : sl;
+        if (a > max_noise_gate) max_noise_gate = a;
+    }
+    assert(max_noise_gate == 0);
+
+    /* Validate all 16 white-key indices (especially 11th white key B4 == 18u, disjoint from black keys) */
+    assert(s1_voc_white_keys[10] == 18u);
+    for (uint8_t w = 0u; w < S1_VOC_WHITE_KEYS; w++) {
+        assert(s1_voc_white_keys[w] < S1_KEY_COUNT);
+        if (w > 0u) assert(s1_voc_white_keys[w] > s1_voc_white_keys[w - 1u]);
+        assert(s1_voc_white_keys[w] != S1_VOC_HOLD_KEY);
+        for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+            assert(s1_voc_white_keys[w] != s1_ch_black_keys[ch]);
+        }
+    }
+
     /* Dry/wet mix = 128 passes dry signal even with notes silent */
     s1_voc_reset_state(&st);
     notes[0] = notes[1] = notes[2] = notes[3] = 0u;
