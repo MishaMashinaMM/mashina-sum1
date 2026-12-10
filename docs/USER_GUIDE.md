@@ -84,7 +84,7 @@ See [Settings (GLO screen)](#settings-glo-screen).
 | Control | In Master scope | In an input scope (`CH1`–`CH4`) |
 | --- | --- | --- |
 | **Black keys 1–4** | Select an input (hold = peek, tap = lock) | — |
-| **White keys 1–10** (`F3`…`A4`) | Pick one of the 9 effects on **Master** (`F3`–`G4`; `A4` Auto-Tune jumps to first input) and switch K1–K4 to FX mode | Pick one of the 10 effects (`F3`–`A4`) on **that input only** |
+| **White keys 1–11** (`F3`…`B4`) | Pick one of the 9 effects on **Master** (`F3`–`G4`; `A4` Auto-Tune / `B4` Choir jump to first input) and switch K1–K4 to FX mode | Pick one of the 11 effects (`F3`–`B4`) on **that input only** |
 | **K1–K4** | Default (`ENV`): adjust **CH1–CH4 levels simultaneously** (faster turns accelerate); in `FX` mode: edit the focused effect | Same (`ENV` = CH1–CH4 levels, `FX` = that input's effect, `EDIT` = Anti-Feedback) |
 | **ENV** | Tap to toggle/latch K1–K4 between 4-channel levels and FX; **hold** while turning K1–K4 to peek levels and snap back on release | Same |
 | **FX** | Return K1–K4 directly to the last focused effect | Same |
@@ -111,7 +111,7 @@ See [Settings (GLO screen)](#settings-glo-screen).
 
 ## Effects
 
-Ten effects live on the white keys. The first nine are **stackable** per input *and* on Master; the tenth (**TUN** Auto-Tune on `A4`) is **per-input only** (`CH1–CH4`).
+Eleven effects live on the white keys. The first nine are **stackable** per input *and* on Master; the tenth (**TUN** Auto-Tune on `A4`) and eleventh (**CHO** Choir on `B4`) are **per-input only** (`CH1–CH4`).
 
 How effects work:
 
@@ -137,6 +137,7 @@ How effects work:
 | F4 | **KIL** | AMT | MOD | FRQ | MIX | DJ-style band kill / cut |
 | G4 | **ECH** | SND | DIV | FBK | TON | Tempo-synced dub echo send |
 | A4 | **TUN** | MIX | SPD | HUM | FLX | Per-input Auto-Tune (uses `LFO` Root/Scale/Octave) |
+| B4 | **CHO** | MIX | VOI | SPR | MOD | Per-input 4-voice Choir (uses `LFO` Root/Scale) |
 
 `GAT`, `TRM` and `ECH` follow the SUM-1 tempo (see below).
 
@@ -149,6 +150,16 @@ How effects work:
   - **K3 (`HUM`):** Humanize (`0–100%` relaxes correction on long sustained notes).
   - **K4 (`FLX`):** Flex-Tune (`0–100%` preserves expressive vibrato and pitch slides).
 - **Key, scale & vocal range:** Reuses the channel's **Vocoder (`LFO`)** `RT` (Root), `SC` (Scale), and `ALGORITHM` Octave (`-1` = `BAS` 70–420 Hz, `0` = `ALT` 90–700 Hz, `+1` = `SOP` 160–1100 Hz). The bottom strip shows the active key/scale and live target note/cents while singing. When **Vocoder (`LFO`)** is actively running on the same channel, Auto-Tune yields until you exit Vocoder.
+
+### Choir (`B4` / `CHO`)
+
+- **Per-input 4-voice vocal ensemble & harmonizer:** Tap `B4` while an input (`CH1–CH4`) is selected (tapping `B4` from Master jumps to the first active input). Raise **K1 (`MIX`)** above `0%` to blend up to four stereo-panned harmony voices. When stacked with **TUN** (`A4`), Choir harmonies track the pitch-corrected note in a single granular pass without double latency.
+- **Knobs:**
+  - **K1 (`MIX`):** Dry/wet mix (`0%` = off, `100%` = full choir).
+  - **K2 (`VOI`):** Chord/interval voicing (`UNI` unison, `OCT` ±octave, `3RD` diatonic ±3rd, `5TH` power/5th, `TRI` diatonic triad, `7TH` diatonic 7th, `OPN` open cathedral, `SUB` low bass choir).
+  - **K3 (`SPR`):** Voice count & stereo spread (`0–100%`, scaling smoothly from 2 narrow voices up to 4 wide stereo voices).
+  - **K4 (`MOD`):** Ensemble detune & timing drift (`0%` = tight locked harmony, `30–50%` = natural human choir, `100%` = wide lush chorus).
+- **Key & scale:** Scale-aware voicings (`3RD`, `TRI`, `7TH`, `OPN`) follow the channel's **Vocoder (`LFO`)** `RT` (Root) and `SC` (Scale), shown in the bottom strip (`C MAJ TRI (LFO)`). Like Auto-Tune, Choir yields while **Vocoder (`LFO`)** is actively running on the same channel.
 
 ## Vocoder (`LFO`)
 

@@ -9,6 +9,7 @@
 #include "mix/s1_stream.h"
 #include "mix/s1_vocoder.h"
 #include "mix/s1_autotune.h"
+#include "mix/s1_choir.h"
 #include "mix/s1_mixer.h"
 #include "store/s1_store.h"
 #include "ui/s1_text.h"
@@ -651,7 +652,7 @@ static void test_mixer_fx_stress_and_headroom(void) {
     assert(out[255 * 2] > 6291456 && out[255 * 2] <= 8388607);
     assert(out[255 * 2 + 1] < -6291456 && out[255 * 2 + 1] >= -8388608);
 
-    /* 3. Stack all 10 FX + Anti-FB simultaneously at max on all channels + Master, then reset cleanly */
+    /* 3. Stack all 11 FX + Anti-FB simultaneously at max on all channels + Master, then reset cleanly */
     for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
         mix.ch[ch].afb.p[0] = 255u;
         mix.ch[ch].afb.p[1] = 255u;
@@ -1718,6 +1719,150 @@ static void test_autotune_dsp_and_ui(void) {
     assert(mix.ch[0].fx[S1_FX_TUNE].p[0] == 0u);
 }
 
+static void test_choir_dsp_and_ui(void) {
+    /* 1. Diatonic scale-degree shifts in C Major vs A Minor */
+    assert(s1_voc_diatonic_shift(60u,  2, 0u, S1_VOC_SCL_MAJ) ==  4); /* C4 -> E4 (+M3) */
+    assert(s1_voc_diatonic_shift(60u, -2, 0u, S1_VOC_SCL_MAJ) == -3); /* C4 -> A3 (-m3) */
+    assert(s1_voc_diatonic_shift(62u,  2, 0u, S1_VOC_SCL_MAJ) ==  3); /* D4 -> F4 (+m3) */
+    assert(s1_voc_diatonic_shift(69u,  2, 9u, S1_VOC_SCL_MIN) ==  3); /* A4 -> C5 (+m3) */
+    assert(s1_voc_diatonic_shift(60u,  4, 0u, S1_VOC_SCL_MAJ) ==  7); /* C4 -> G4 (+P5) */
+
+    /* 2. All 8 voicings produce bounded, audible stereo output; SPR widens L-R difference */
+    static s1_at_state_t at;
+    static s1_at_scratch_t scr;
+    static s1_cho_state_t cho;
+    s1_voc_cfg_t voc;
+    s1_voc_cfg_default(&voc);
+
+    for (uint8_t voi = 0u; voi < S1_CHO_VOI_COUNT; voi++) {
+        s1_at_reset_state(&at);
+        s1_cho_reset_state(&cho);
+        volatile uint8_t params[4] = { 255u, (uint8_t)(voi * 32u), 220u, 128u };
+        uint32_t ph = 0u;
+        int32_t peak = 0;
+        int64_t diff_acc = 0;
+        for (uint32_t n = 0u; n < 4000u; n++) {
+            int32_t s = gen_tri_sample(&ph, 2616u, 12000);
+            int32_t sl = s, sr = s;
+            s1_at_feed_sample(&at, &scr, &voc, sl, sr, s1_cho_needs_yin(params[1]));
+            s1_cho_process_sample(&cho, &at, params, 0u, &voc, &sl, &sr);
+            assert(sl >= -32767 && sl <= 32767 && sr >= -32767 && sr <= 32767);
+            if (n > 2000u) {
+                int32_t a = (sl < 0) ? -sl : sl;
+                int32_t d = (sl > sr) ? (sl - sr) : (sr - sl);
+                if (a > peak) peak = a;
+                diff_acc += d;
+            }
+        }
+        assert(peak > 1000);
+        assert(diff_acc > 100000); /* Wide stereo image across all voicings */
+        if (voi == S1_CHO_VOI_UNI) {
+            assert(at.voiced == 0u); /* UNI skips YIN */
+        } else {
+            assert(at.voiced == 1u);
+        }
+    }
+
+    /* Narrow spread (SPR=0) has much less L-R spread than wide spread (SPR=255) */
+    int64_t diff_narrow = 0, diff_wide = 0;
+    for (uint8_t pass = 0u; pass < 2u; pass++) {
+        s1_at_reset_state(&at);
+        s1_cho_reset_state(&cho);
+        volatile uint8_t params[4] = { 255u, (uint8_t)(S1_CHO_VOI_TRI * 32u), pass ? 255u : 0u, 160u };
+        uint32_t ph = 0u;
+        int64_t acc = 0;
+        for (uint32_t n = 0u; n < 3600u; n++) {
+            int32_t s = gen_tri_sample(&ph, 2616u, 12000);
+            int32_t sl = s, sr = s;
+            s1_at_feed_sample(&at, &scr, &voc, sl, sr, true);
+            s1_cho_process_sample(&cho, &at, params, 0u, &voc, &sl, &sr);
+            if (n > 1800u) acc += (sl > sr) ? (sl - sr) : (sr - sl);
+        }
+        if (pass == 0u) diff_narrow = acc;
+        else            diff_wide   = acc;
+    }
+    assert(diff_wide > diff_narrow * 2);
+
+    /* 3. Single-pass stacking: TUN + CHO simultaneously produces clean bounded stereo output */
+    s1_at_reset_state(&at);
+    s1_cho_reset_state(&cho);
+    {
+        volatile uint8_t t_params[4] = { 255u, 0u, 0u, 0u };
+        volatile uint8_t c_params[4] = { 160u, (uint8_t)(S1_CHO_VOI_TRI * 32u), 200u, 96u };
+        uint32_t ph = 0u;
+        int32_t peak = 0;
+        for (uint32_t n = 0u; n < 3600u; n++) {
+            int32_t s = gen_tri_sample(&ph, 4550u, 12000);
+            int32_t sl = s, sr = s;
+            s1_at_process_sample(&at, &scr, t_params, &voc, &sl, &sr);
+            s1_cho_process_sample(&cho, &at, c_params, t_params[0], &voc, &sl, &sr);
+            assert(sl >= -32767 && sl <= 32767 && sr >= -32767 && sr <= 32767);
+            if (n > 1800u) {
+                int32_t a = (sl < 0) ? -sl : sl;
+                if (a > peak) peak = a;
+            }
+        }
+        assert(at.voiced == 1u && at.last_target_midi == 69u && peak > 1500);
+    }
+
+    /* 4. UI / LEDs / Master-guard / K2 voicing steps / Vocoder-yield / Long-press reset */
+    static s1_mixer_t mix;
+    static s1_sched_t sched;
+    static s1_ui_t ui;
+    static uint16_t fb[S1_FB_W * S1_FB_H];
+    s1_sys_status_t sys;
+    s1_input_t in;
+    s1_ui_actions_t act;
+    s1_leds_t leds;
+
+    s1_mixer_init(&mix);
+    s1_sched_init(&sched, S1_POLL_BULK_EMU);
+    s1_ui_init(&ui);
+    memset(&sys, 0, sizeof(sys));
+    s1_ch_cfg_t c1 = { .addr = 2u, .ep = 1u, .interval = 1u, .channels = 1u, .subframe = 2u, .mps = 192u, .rate = 44100u, .hub_port = 1u };
+    assert(s1_sched_set_slot(&sched, 0u, &c1));
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+
+    assert(s1_fx_white_keys[S1_FX_CHOIR] == 18u);
+    for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+        assert(s1_fx_white_keys[S1_FX_CHOIR] != s1_ch_black_keys[ch]);
+    }
+
+    /* Pressing W11 from Master auto-selects CH1, focuses CHOIR, K2 steps voicing by 32 */
+    memset(&in, 0, sizeof(in));
+    in.keys = (1u << s1_fx_white_keys[S1_FX_CHOIR]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 100u, &act);
+    assert(s1_ui_active_scope(&ui) == 0 && ui.focused_fx == S1_FX_CHOIR &&
+           s1_ui_active_kmode(&ui) == S1_KMODE_FX);
+
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_K1] = +10; /* MIX = 80 */
+    in.enc[S1_ENC_K2] = +1;  /* 128 + 32 = 160 -> 7TH */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 150u, &act);
+    assert(mix.ch[0].fx[S1_FX_CHOIR].p[0] == 80u && mix.ch[0].fx[S1_FX_CHOIR].p[1] == 160u);
+    s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(leds.key[s1_fx_white_keys[S1_FX_CHOIR]] == 2u);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 160u);
+    assert(fb[215 * S1_FB_W + 20] != 0u);
+
+    /* HOME returns to Master scope where CHO is off/inaccessible */
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_HOME);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 200u, &act);
+    assert(s1_ui_active_scope(&ui) == -1 && ui.focused_fx != S1_FX_CHOIR);
+    assert((s1_mixer_bus_fx_mask(&mix, -1) & S1_FX_BIT(S1_FX_CHOIR)) == 0u);
+    s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(leds.key[s1_fx_white_keys[S1_FX_CHOIR]] == 0u);
+
+    /* Long-press W11 on CH1 resets CHO back to 0% */
+    ui.selected_ch = 0;
+    memset(&in, 0, sizeof(in));
+    in.keys = (1u << s1_fx_white_keys[S1_FX_CHOIR]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 300u, &act);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 900u, &act);
+    assert(mix.ch[0].fx[S1_FX_CHOIR].p[0] == 0u && mix.ch[0].fx[S1_FX_CHOIR].p[1] == 128u);
+}
+
 int main(void) {
     test_fm1_descriptor();
     test_scheduler_round_robin();
@@ -1733,6 +1878,7 @@ int main(void) {
     test_store_persistence_and_usb_profiles();
     test_vocoder_dsp_and_ui();
     test_autotune_dsp_and_ui();
-    printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX, UI/GLO/LEDs, flash persistence, vocoder, autotune)\n");
+    test_choir_dsp_and_ui();
+    printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX, UI/GLO/LEDs, flash persistence, vocoder, autotune, choir)\n");
     return 0;
 }

@@ -377,6 +377,7 @@ void s1_mixer_reset_fx_slot(s1_fx_slot_t *slot, uint8_t fx_id) {
         [S1_FX_KILL]  = { 0u,   0u, 128u, 255u }, /* AMT=0, MOD=FULL,FRQ=50%, MIX=100% */
         [S1_FX_ECHO]  = { 0u, 128u, 145u, 150u }, /* SND=0, DIV=1/8, FBK=57%, TON=59%  */
         [S1_FX_TUNE]  = { 0u,  38u,  64u,  96u }, /* MIX=0, SPD=15ms,HUM=25%, FLX=38%  */
+        [S1_FX_CHOIR] = { 0u, 128u, 160u,  96u }, /* MIX=0, VOI=TRI, SPR=63%, MOD=38%  */
     };
     for (uint8_t i = 0; i < S1_FX_PARAMS; i++) {
         slot->p[i] = k_def[fx_id][i];
@@ -406,7 +407,7 @@ uint16_t s1_mixer_bus_fx_mask(const s1_mixer_t *m, int8_t ch_or_master) {
                                   : m->master_fx;
     uint16_t mask = 0u;
     for (uint8_t i = 0; i < S1_FX_COUNT; i++) {
-        if (ch_or_master < 0 && i == S1_FX_TUNE) continue;
+        if (ch_or_master < 0 && (i == S1_FX_TUNE || i == S1_FX_CHOIR)) continue;
         if (arr[i].p[0] > 0u) mask |= (uint16_t)S1_FX_BIT(i);
     }
     return mask;
@@ -416,8 +417,9 @@ void s1_mixer_reset_fx(s1_mixer_t *m, int8_t ch_or_master, uint8_t fx_id) {
     s1_fx_slot_t *arr = s1_mixer_bus_fx(m, ch_or_master);
     if (!arr || fx_id >= S1_FX_COUNT) return;
     s1_mixer_reset_fx_slot(&arr[fx_id], fx_id);
-    if (ch_or_master >= 0 && ch_or_master < (int8_t)S1_MAX_CH && fx_id == S1_FX_TUNE) {
-        s1_at_reset_state(&m->ch[ch_or_master].at_st);
+    if (ch_or_master >= 0 && ch_or_master < (int8_t)S1_MAX_CH) {
+        if (fx_id == S1_FX_TUNE)       s1_at_reset_state(&m->ch[ch_or_master].at_st);
+        else if (fx_id == S1_FX_CHOIR) s1_cho_reset_state(&m->ch[ch_or_master].cho_st);
     }
 }
 
@@ -433,6 +435,7 @@ void s1_mixer_reset_channel(s1_mixer_t *m, uint8_t idx) {
     c->afb_st.gate_gain = 32768;
     s1_voc_cfg_default(&c->voc);
     s1_at_reset_state(&c->at_st);
+    s1_cho_reset_state(&c->cho_st);
     for (uint8_t i = 0; i < S1_FX_COUNT; i++) {
         s1_mixer_reset_fx_slot(&c->fx[i], i);
     }
@@ -485,6 +488,7 @@ void s1_mixer_set_channel_source(s1_mixer_t *m, uint8_t idx, bool active, uint32
     memset(&c->afb_st, 0, sizeof(c->afb_st));
     c->afb_st.gate_gain = 32768;
     s1_at_reset_state(&c->at_st);
+    s1_cho_reset_state(&c->cho_st);
     __asm__ volatile("" ::: "memory");
     c->active   = active ? 1u : 0u;
 }
@@ -672,18 +676,31 @@ void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames) {
                 apply_afb_sample(&c->afb, &c->afb_st, &sl, &sr);
             }
 
-            /* 1b. Optional channel vocoder (LFO) or Auto-Tune (W10 TUN, after Anti-FB, before FX) */
+            /* 1b. Optional channel vocoder (LFO), Auto-Tune (W10 TUN), and/or Choir (W11 CHO) */
             if (m->voc_ch == (int8_t)ch) {
                 c->at_st.voiced = 0u;
                 s1_voc_process_sample(&m->voc_st, &c->voc, m->voc_notes, &sl, &sr);
-            } else if (c->fx[S1_FX_TUNE].p[0] > 0u) {
-                s1_at_process_sample(&c->at_st, &m->at_scratch, c->fx[S1_FX_TUNE].p, &c->voc, &sl, &sr);
-            } else if (c->at_st.filled > 0u) {
-                s1_at_reset_state(&c->at_st);
+            } else {
+                bool tun_on = (c->fx[S1_FX_TUNE].p[0] > 0u);
+                bool cho_on = (c->fx[S1_FX_CHOIR].p[0] > 0u);
+                if (tun_on) {
+                    s1_at_process_sample(&c->at_st, &m->at_scratch, c->fx[S1_FX_TUNE].p, &c->voc, &sl, &sr);
+                } else if (cho_on) {
+                    s1_at_feed_sample(&c->at_st, &m->at_scratch, &c->voc, sl, sr,
+                                      s1_cho_needs_yin(c->fx[S1_FX_CHOIR].p[1]));
+                } else if (c->at_st.filled > 0u) {
+                    s1_at_reset_state(&c->at_st);
+                }
+                if (cho_on) {
+                    s1_cho_process_sample(&c->cho_st, &c->at_st, c->fx[S1_FX_CHOIR].p,
+                                          c->fx[S1_FX_TUNE].p[0], &c->voc, &sl, &sr);
+                } else if (c->cho_st.active_seen) {
+                    s1_cho_reset_state(&c->cho_st);
+                }
             }
 
-            /* 2. Stackable per-channel FX (skip echo/tune here: tune ran above, echo is post-fader) */
-            if (ch_fx_mask[ch] & ~(S1_FX_BIT(S1_FX_ECHO) | S1_FX_BIT(S1_FX_TUNE))) {
+            /* 2. Stackable per-channel FX (skip echo/tune/choir: tune+choir ran above, echo is post-fader) */
+            if (ch_fx_mask[ch] & ~(S1_FX_BIT(S1_FX_ECHO) | S1_FX_BIT(S1_FX_TUNE) | S1_FX_BIT(S1_FX_CHOIR))) {
                 apply_stack_fx(c->fx, &c->dsp, &sl, &sr, bp, NULL);
             }
 
@@ -760,14 +777,14 @@ void s1_mixer_meter_tick(s1_mixer_t *m) {
 
 const char *s1_fx_name(uint8_t fx_id) {
     static const char *const k_names[S1_FX_COUNT] = {
-        "LPF", "HPF", "CRUSH", "DRIVE", "GATE", "TREM", "MONO", "KILL", "ECHO", "TUNE"
+        "LPF", "HPF", "CRUSH", "DRIVE", "GATE", "TREM", "MONO", "KILL", "ECHO", "TUNE", "CHOIR"
     };
     return (fx_id < S1_FX_COUNT) ? k_names[fx_id] : "---";
 }
 
 const char *s1_fx_tag(uint8_t fx_id) {
     static const char *const k_tags[S1_FX_COUNT] = {
-        "LPF", "HPF", "CRS", "DRV", "GAT", "TRM", "MNO", "KIL", "ECH", "TUN"
+        "LPF", "HPF", "CRS", "DRV", "GAT", "TRM", "MNO", "KIL", "ECH", "TUN", "CHO"
     };
     return (fx_id < S1_FX_COUNT) ? k_tags[fx_id] : "---";
 }
@@ -784,6 +801,7 @@ const char *s1_fx_param_name(uint8_t fx_id, uint8_t param_idx) {
         [S1_FX_KILL]  = { "AMT", "MOD", "FRQ", "MIX" },
         [S1_FX_ECHO]  = { "SND", "DIV", "FBK", "TON" },
         [S1_FX_TUNE]  = { "MIX", "SPD", "HUM", "FLX" },
+        [S1_FX_CHOIR] = { "MIX", "VOI", "SPR", "MOD" },
     };
     return (fx_id < S1_FX_COUNT && param_idx < S1_FX_PARAMS) ? k_p[fx_id][param_idx] : "---";
 }
@@ -819,6 +837,10 @@ void s1_fx_format_param(uint8_t fx_id, uint8_t param_idx, uint8_t val, char *out
     if (fx_id == S1_FX_TUNE && param_idx == 1u) {
         unsigned ms = (unsigned)(((uint32_t)val * 100u + 127u) / 255u);
         snprintf(out, cap, "%ums", ms);
+        return;
+    }
+    if (fx_id == S1_FX_CHOIR && param_idx == 1u) {
+        snprintf(out, cap, "%s", s1_cho_voicing_name((uint8_t)(val >> 5)));
         return;
     }
     snprintf(out, cap, "%u%%", (unsigned)(((int)val * 100 + 127) / 255));

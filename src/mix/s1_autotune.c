@@ -64,7 +64,7 @@ static uint32_t at_log2_q12(uint32_t x) {
     return (msb << 12) + lo + (((hi - lo) * sub) >> 11);
 }
 
-static uint32_t at_shift_to_step_q16(int32_t shift_q8) {
+uint32_t s1_at_shift_to_step_q16(int32_t shift_q8) {
     int32_t s = at_clamp32(shift_q8, -3072, 3072);
     if (s == 0) return 65536u;
     int32_t oct = 0;
@@ -116,7 +116,7 @@ static void at_relax_unvoiced(s1_at_state_t *st) {
     st->prev_tau_q4 = 0u;
     st->shift_q8   -= st->shift_q8 >> 2;
     if (st->shift_q8 > -4 && st->shift_q8 < 4) st->shift_q8 = 0;
-    st->step_q16    = at_shift_to_step_q16(st->shift_q8);
+    st->step_q16    = s1_at_shift_to_step_q16(st->shift_q8);
 }
 
 static void at_analyze_frame(s1_at_state_t *st, s1_at_scratch_t *scr,
@@ -240,6 +240,20 @@ static void at_analyze_frame(s1_at_state_t *st, s1_at_scratch_t *scr,
 
     int32_t err_q8 = at_clamp32((int32_t)tgt_q8 - note_q8, -1536, 1536);
 
+    if (!params) {
+        st->prev_note_q8     = st->det_note_q8;
+        st->det_note_q8      = (int16_t)note_q8;
+        st->tgt_note_q8      = tgt_q8;
+        st->shift_q8         = 0;
+        st->step_q16         = 65536u;
+        st->prev_tau_q4      = tau_q4;
+        st->voiced           = 1u;
+        st->last_target_midi = tgt_midi;
+        int32_t cents        = (-err_q8 * 100) / 256;
+        st->last_cents       = (int8_t)at_clamp32(cents, -50, 50);
+        return;
+    }
+
     /* Flex-Tune (params[3]): relax correction on rapid slides and vibrato oscillations */
     int32_t dnote = st->voiced ? (note_q8 - (int32_t)st->det_note_q8) : 0;
     int32_t adnote = (dnote < 0) ? -dnote : dnote;
@@ -313,7 +327,7 @@ static void at_analyze_frame(s1_at_state_t *st, s1_at_scratch_t *scr,
         st->shift_q8 = (int16_t)((int32_t)st->shift_q8 + step_s);
     }
 
-    st->step_q16         = at_shift_to_step_q16(st->shift_q8);
+    st->step_q16         = s1_at_shift_to_step_q16(st->shift_q8);
     st->prev_tau_q4      = tau_q4;
     st->voiced           = 1u;
     st->last_target_midi = tgt_midi;
@@ -331,45 +345,30 @@ static inline int32_t at_read_ring_q16(const s1_at_state_t *st, uint32_t delay_q
     return s0 + (((s1 - s0) * frac) >> 8);
 }
 
-static int32_t at_step_22k(s1_at_state_t *st, s1_at_scratch_t *scr,
-                           const volatile uint8_t params[4],
-                           const s1_voc_cfg_t *voc, int32_t mono_in) {
-    int32_t x = at_clamp32(mono_in, -28000, 28000);
-    st->dc_lp += (x - st->dc_lp) >> 7;
-    int32_t x_ac = x - st->dc_lp;
-
-    st->ring[st->wr_pos & S1_AT_RING_MASK] = (int16_t)x_ac;
-    st->wr_pos = (uint16_t)((st->wr_pos + 1u) & S1_AT_RING_MASK);
-    if (st->filled < S1_AT_RING_LEN) st->filled++;
-
-    if (++st->hop_cnt >= S1_AT_HOP_22K) {
-        st->hop_cnt = 0u;
-        if (st->filled >= 640u) {
-            at_analyze_frame(st, scr, params, voc);
-        }
-    }
-
-    if (st->filled < 512u || st->shift_q8 == 0) {
-        return x_ac;
-    }
-
-    uint32_t g_len = st->grain_len;
+int32_t s1_at_read_granular_22k(const s1_at_state_t *st, uint32_t *ph_q16,
+                                 uint32_t grain_len, uint32_t step_q16,
+                                 uint32_t base_delay_q16) {
+    if (!st || !ph_q16) return 0;
+    uint32_t g_len = grain_len;
     if (g_len < 64u) g_len = 64u;
     if (g_len > 512u) g_len = 512u;
     uint32_t L_q16 = g_len << 16;
 
-    int32_t ph_delta = 65536 - (int32_t)st->step_q16;
-    int32_t next_ph  = (int32_t)st->ph_q16 + ph_delta;
+    uint32_t max_base = ((S1_AT_RING_LEN - 4u) << 16) - L_q16;
+    if (base_delay_q16 > max_base) base_delay_q16 = max_base;
+
+    int32_t ph_delta = 65536 - (int32_t)step_q16;
+    int32_t next_ph  = (int32_t)(*ph_q16) + ph_delta;
     while (next_ph < 0)               next_ph += (int32_t)L_q16;
     while (next_ph >= (int32_t)L_q16) next_ph -= (int32_t)L_q16;
-    st->ph_q16 = (uint32_t)next_ph;
+    *ph_q16 = (uint32_t)next_ph;
 
-    uint32_t dA = st->ph_q16;
+    uint32_t dA = *ph_q16;
     uint32_t dB = dA + (L_q16 >> 1);
     if (dB >= L_q16) dB -= L_q16;
 
-    int32_t sA = at_read_ring_q16(st, dA);
-    int32_t sB = at_read_ring_q16(st, dB);
+    int32_t sA = at_read_ring_q16(st, base_delay_q16 + dA);
+    int32_t sB = at_read_ring_q16(st, base_delay_q16 + dB);
 
     /* Position u in [0, 64*256) across grain_len using 32-bit math (dA>>8 < 512*256 = 131072) */
     uint32_t u_q8 = ((dA >> 8) * 64u) / g_len;
@@ -383,6 +382,50 @@ static int32_t at_step_22k(s1_at_state_t *st, s1_at_scratch_t *scr,
 
     int32_t wet = (sA * wA + sB * wB) >> 15;
     return at_clamp32(wet, -32767, 32767);
+}
+
+static int32_t at_push_ring_22k(s1_at_state_t *st, s1_at_scratch_t *scr,
+                                const volatile uint8_t params[4],
+                                const s1_voc_cfg_t *voc, int32_t mono_in,
+                                bool run_yin) {
+    int32_t x = at_clamp32(mono_in, -28000, 28000);
+    st->dc_lp += (x - st->dc_lp) >> 7;
+    int32_t x_ac = x - st->dc_lp;
+
+    st->ring[st->wr_pos & S1_AT_RING_MASK] = (int16_t)x_ac;
+    st->wr_pos = (uint16_t)((st->wr_pos + 1u) & S1_AT_RING_MASK);
+    if (st->filled < S1_AT_RING_LEN) st->filled++;
+
+    if (++st->hop_cnt >= S1_AT_HOP_22K) {
+        st->hop_cnt = 0u;
+        if (run_yin && st->filled >= 640u) {
+            at_analyze_frame(st, scr, params, voc);
+        } else if (!run_yin) {
+            st->voiced   = 0u;
+            st->shift_q8 = 0;
+            st->step_q16 = 65536u;
+        }
+    }
+    return x_ac;
+}
+
+static int32_t at_step_22k(s1_at_state_t *st, s1_at_scratch_t *scr,
+                           const volatile uint8_t params[4],
+                           const s1_voc_cfg_t *voc, int32_t mono_in) {
+    int32_t x_ac = at_push_ring_22k(st, scr, params, voc, mono_in, true);
+    if (st->filled < 512u || st->shift_q8 == 0) {
+        return x_ac;
+    }
+    return s1_at_read_granular_22k(st, &st->ph_q16, st->grain_len, st->step_q16, 0u);
+}
+
+void s1_at_feed_sample(s1_at_state_t *st, s1_at_scratch_t *scr,
+                       const s1_voc_cfg_t *voc,
+                       int32_t sl, int32_t sr, bool run_yin) {
+    if (!st || !scr) return;
+    st->half_tick ^= 1u;
+    if (!st->half_tick) return;
+    (void)at_push_ring_22k(st, scr, NULL, voc, (sl + sr) >> 1, run_yin);
 }
 
 void s1_at_reset_state(s1_at_state_t *st) {

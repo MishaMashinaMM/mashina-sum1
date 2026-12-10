@@ -31,6 +31,7 @@ C_SRCS = [
     "src/mix/s1_stream.c",
     "src/mix/s1_vocoder.c",
     "src/mix/s1_autotune.c",
+    "src/mix/s1_choir.c",
     "src/mix/s1_mixer.c",
     "src/store/s1_store.c",
     "src/ui/s1_text.c",

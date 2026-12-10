@@ -35,8 +35,7 @@ typedef struct {
     uint8_t  mute;                          /* 0/1 */
     uint8_t  solo;                          /* 0/1 */
     uint8_t  afb[S1_FX_PARAMS];             /* Anti-Feedback K1..K4 */
-    uint8_t  fx[S1_FX_COUNT][S1_FX_PARAMS];/* 10 stackable FX slots K1..K4 */
-    uint8_t  pad[4];
+    uint8_t  fx[S1_FX_COUNT][S1_FX_PARAMS];/* 11 stackable FX slots K1..K4 */
 } s1_store_profile_t;
 
 /* 4-byte packed per-device vocoder config (backwards-compatible in reserved1) */
@@ -60,7 +59,6 @@ typedef struct {
     int8_t             master_pan;  /* -64..+64 */
     uint8_t            reserved0[2];
     uint8_t            master_fx[S1_FX_COUNT][S1_FX_PARAMS];
-    uint8_t            pad_hdr[4];
     s1_store_profile_t profiles[S1_STORE_MAX_PROFILES];     /* offset 64, 1024 bytes */
     s1_store_voc_t     voc_profiles[S1_STORE_MAX_PROFILES]; /* offset 1088, 64 bytes */
     uint8_t            reserved1[892];

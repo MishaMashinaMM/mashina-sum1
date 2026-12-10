@@ -18,6 +18,7 @@
 #include "s1_stream.h"
 #include "s1_vocoder.h"
 #include "s1_autotune.h"
+#include "s1_choir.h"
 
 #define S1_DAC_RATE      44100u
 #define S1_RING_FRAMES   1024u   /* power of 2: ~23 ms @ 44.1 kHz, ~64 ms @ 16 kHz */
@@ -41,7 +42,8 @@ typedef enum {
     S1_FX_KILL  = 7,  /* W8  (F4): Band Kill / DJ Cut  (AMT / MOD / FRQ / MIX) */
     S1_FX_ECHO  = 8,  /* W9  (G4): BPM Dub Echo Send   (SND / DIV / FBK / TON) */
     S1_FX_TUNE  = 9,  /* W10 (A4): Auto-Tune (ch only) (MIX / SPD / HUM / FLX) */
-    S1_FX_COUNT = 10
+    S1_FX_CHOIR = 10, /* W11 (B4): Choir (ch only)     (MIX / VOI / SPR / MOD) */
+    S1_FX_COUNT = 11
 } s1_fx_id_t;
 
 #define S1_FX_BIT(id) (1u << (uint32_t)(id))
@@ -111,12 +113,13 @@ typedef struct {
     s1_afb_cfg_t      afb;
     s1_afb_state_t    afb_st;
 
-    /* Per-channel vocoder config (activated on one channel at a time via LFO)
-     * and Auto-Tune DSP state (W10 TUN FX, reuses vocoder root/scale/octave) */
+    /* Per-channel vocoder config (activated on one channel at a time via LFO),
+     * Auto-Tune DSP state (W10 TUN FX), and Choir DSP state (W11 CHO FX) */
     s1_voc_cfg_t      voc;
     s1_at_state_t     at_st;
+    s1_cho_state_t    cho_st;
 
-    /* 10 stackable per-channel FX slots (p[0] == 0 -> off) */
+    /* 11 stackable per-channel FX slots (p[0] == 0 -> off) */
     s1_fx_slot_t      fx[S1_FX_COUNT];
     s1_dsp_state_t    dsp;
 

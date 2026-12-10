@@ -115,10 +115,12 @@ static void s1_store_migrate_v1(const s1_store_blob_v1_t *v1, s1_store_blob_t *o
             out->master_fx[f][k] = v1->master_fx[f][k];
         }
     }
-    s1_fx_slot_t tmp_slot;
-    s1_mixer_reset_fx_slot(&tmp_slot, S1_FX_TUNE);
+    s1_fx_slot_t tmp_tun, tmp_cho;
+    s1_mixer_reset_fx_slot(&tmp_tun, S1_FX_TUNE);
+    s1_mixer_reset_fx_slot(&tmp_cho, S1_FX_CHOIR);
     for (uint8_t k = 0u; k < S1_FX_PARAMS; k++) {
-        out->master_fx[S1_FX_TUNE][k] = tmp_slot.p[k];
+        out->master_fx[S1_FX_TUNE][k]  = tmp_tun.p[k];
+        out->master_fx[S1_FX_CHOIR][k] = tmp_cho.p[k];
     }
 
     for (uint8_t i = 0u; i < S1_STORE_MAX_PROFILES; i++) {
@@ -140,7 +142,8 @@ static void s1_store_migrate_v1(const s1_store_blob_v1_t *v1, s1_store_blob_t *o
         }
         if (sp->dev_id != 0ULL) {
             for (uint8_t k = 0u; k < S1_FX_PARAMS; k++) {
-                dp->fx[S1_FX_TUNE][k] = tmp_slot.p[k];
+                dp->fx[S1_FX_TUNE][k]  = tmp_tun.p[k];
+                dp->fx[S1_FX_CHOIR][k] = tmp_cho.p[k];
             }
         }
         out->voc_profiles[i] = v1->voc_profiles[i];
@@ -361,6 +364,10 @@ static void reset_channel_user_controls(s1_mix_ch_t *c) {
     }
 }
 
+static bool slot_is_all_zero(const uint8_t p[S1_FX_PARAMS]) {
+    return (p[0] | p[1] | p[2] | p[3]) == 0u;
+}
+
 bool s1_store_apply_channel(s1_store_t *st, s1_mixer_t *m, uint8_t ch, uint64_t dev_id) {
     if (!m || ch >= S1_MAX_CH) return false;
     s1_mix_ch_t *c = &m->ch[ch];
@@ -381,8 +388,12 @@ bool s1_store_apply_channel(s1_store_t *st, s1_mixer_t *m, uint8_t ch, uint64_t 
         c->afb.p[k] = pr->afb[k];
     }
     for (uint8_t f = 0; f < S1_FX_COUNT; f++) {
-        for (uint8_t k = 0; k < S1_FX_PARAMS; k++) {
-            c->fx[f].p[k] = pr->fx[f][k];
+        if (f == S1_FX_CHOIR && slot_is_all_zero(pr->fx[f])) {
+            s1_mixer_reset_fx_slot(&c->fx[f], f);
+        } else {
+            for (uint8_t k = 0; k < S1_FX_PARAMS; k++) {
+                c->fx[f].p[k] = pr->fx[f][k];
+            }
         }
     }
     unpack_voc(&st->blob.voc_profiles[idx], &c->voc);
@@ -429,7 +440,6 @@ void s1_store_capture_channel(s1_store_t *st, const s1_mixer_t *m, uint8_t ch, u
             pr->fx[f][k] = c->fx[f].p[k];
         }
     }
-    memset(pr->pad, 0, sizeof(pr->pad));
     pack_voc(&c->voc, &st->blob.voc_profiles[target]);
 }
 
@@ -441,6 +451,11 @@ bool s1_store_capture_if_changed(s1_store_t *st, const s1_mixer_t *m, uint8_t ch
     int idx = s1_store_find_profile(st, dev_id);
     if (idx >= 0) {
         exp = st->blob.profiles[idx];
+        if (slot_is_all_zero(exp.fx[S1_FX_CHOIR])) {
+            s1_fx_slot_t slot;
+            s1_mixer_reset_fx_slot(&slot, S1_FX_CHOIR);
+            for (uint8_t k = 0; k < S1_FX_PARAMS; k++) exp.fx[S1_FX_CHOIR][k] = slot.p[k];
+        }
         s1_voc_cfg_t tmp_voc;
         unpack_voc(&st->blob.voc_profiles[idx], &tmp_voc);
         pack_voc(&tmp_voc, &exp_voc);
@@ -616,10 +631,6 @@ int s1_store_save(s1_store_t *st) {
     st->blob.size    = S1_STORE_SLOT_SIZE;
     st->blob.seq     = st->has_valid ? (st->blob.seq + 1u) : 1u;
     memset(st->blob.reserved0, 0, sizeof(st->blob.reserved0));
-    memset(st->blob.pad_hdr, 0, sizeof(st->blob.pad_hdr));
-    for (uint8_t i = 0u; i < S1_STORE_MAX_PROFILES; i++) {
-        memset(st->blob.profiles[i].pad, 0, sizeof(st->blob.profiles[i].pad));
-    }
     memset(st->blob.reserved1, 0, sizeof(st->blob.reserved1));
     st->blob.crc32 = s1_store_crc32(&st->blob, offsetof(s1_store_blob_t, crc32));
 

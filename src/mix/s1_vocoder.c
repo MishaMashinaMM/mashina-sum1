@@ -206,6 +206,46 @@ uint16_t s1_voc_scale_mask(uint8_t root, uint8_t scale) {
     return mask;
 }
 
+int8_t s1_voc_diatonic_shift(uint8_t base_midi, int8_t steps, uint8_t root, uint8_t scale) {
+    if (steps == 0) return 0;
+    uint8_t sidx = (scale < S1_VOC_SCL_COUNT) ? scale : (uint8_t)S1_VOC_SCL_MAJ;
+    const s1_voc_scl_def_t *sd = &k_scales[sidx];
+    if (sd->len == 7u) {
+        int32_t rel = ((int32_t)base_midi - (int32_t)(root % 12u)) % 12;
+        if (rel < 0) rel += 12;
+        uint8_t best_deg = 0u;
+        int32_t best_d = 99;
+        for (uint8_t i = 0u; i < 7u; i++) {
+            int32_t d = (int32_t)sd->iv[i] - rel;
+            if (d < 0) d = -d;
+            if (d > 6) d = 12 - d;
+            if (d < best_d) {
+                best_d = d;
+                best_deg = i;
+            }
+        }
+        int32_t idx = (int32_t)best_deg + (int32_t)steps;
+        int32_t oct_delta = 0;
+        while (idx < 0)  { idx += 7; oct_delta--; }
+        while (idx >= 7) { idx -= 7; oct_delta++; }
+        int32_t sh = oct_delta * 12 + (int32_t)sd->iv[idx] - (int32_t)sd->iv[best_deg];
+        return (int8_t)vclamp32(sh, -12, 12);
+    }
+
+    bool minor_ish = (sidx == S1_VOC_SCL_PMN || sidx == S1_VOC_SCL_BLU);
+    int32_t sh;
+    switch (steps) {
+    case  2: sh = minor_ish ? 3 : 4;  break;
+    case -2: sh = minor_ish ? -4 : -3; break;
+    case  4: sh = 7;                  break;
+    case -4: sh = -7;                 break;
+    case  6: sh = minor_ish ? 10 : 11; break;
+    case -6: sh = -10;                break;
+    default: sh = (int32_t)steps * 2; break;
+    }
+    return (int8_t)vclamp32(sh, -12, 12);
+}
+
 static int32_t synth_carrier_22k(s1_voc_state_t *st, uint8_t carrier,
                                  const volatile uint8_t notes[S1_VOC_VOICES],
                                  int32_t *max_env_out) {

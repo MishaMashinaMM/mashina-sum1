@@ -5,10 +5,14 @@
 #include <string.h>
 
 const uint8_t s1_ch_black_keys[S1_MAX_CH] = { 1u, 3u, 5u, 8u };
-const uint8_t s1_fx_white_keys[S1_FX_COUNT] = { 0u, 2u, 4u, 6u, 7u, 9u, 11u, 12u, 14u, 16u };
+const uint8_t s1_fx_white_keys[S1_FX_COUNT] = { 0u, 2u, 4u, 6u, 7u, 9u, 11u, 12u, 14u, 16u, 18u };
 const uint8_t s1_voc_white_keys[S1_VOC_WHITE_KEYS] = {
     0u, 2u, 4u, 6u, 7u, 9u, 11u, 12u, 14u, 16u, 18u, 19u, 21u, 23u, 24u, 26u
 };
+
+static inline bool fx_is_ch_only(uint8_t fx) {
+    return fx == S1_FX_TUNE || fx == S1_FX_CHOIR;
+}
 
 static int wrap_i(int v, int mod) {
     int r = v % mod;
@@ -195,7 +199,7 @@ void s1_ui_process_input(s1_ui_t *ui,
             /* Pressing HOME on Mixer returns scope cleanly to Master and K1-4 to Mix Levels */
             if (ui->k_mode == S1_KMODE_VOC) voc_exit(ui, mix, S1_KMODE_LEVELS);
             ui->selected_ch = -1;
-            if (ui->focused_fx == S1_FX_TUNE) ui->focused_fx = S1_FX_LPF;
+            if (fx_is_ch_only(ui->focused_fx)) ui->focused_fx = S1_FX_LPF;
             ui->k_mode      = S1_KMODE_LEVELS;
             ui->afb_edit    = 0u;
             ui->env_held    = 0u;
@@ -290,7 +294,7 @@ void s1_ui_process_input(s1_ui_t *ui,
             if (!ui->bk_used_while_held && dur < S1_BK_HOLD_MS) {
                 if (ui->selected_ch == released) {
                     ui->selected_ch = -1;
-                    if (ui->focused_fx == S1_FX_TUNE) ui->focused_fx = S1_FX_LPF;
+                    if (fx_is_ch_only(ui->focused_fx)) ui->focused_fx = S1_FX_LPF;
                     if (ui->k_mode == S1_KMODE_AFB) {
                         ui->k_mode   = S1_KMODE_LEVELS;
                         ui->afb_edit = 0u;
@@ -329,7 +333,7 @@ void s1_ui_process_input(s1_ui_t *ui,
         for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
             uint32_t bit = 1u << s1_fx_white_keys[fx];
             if (k_press & bit) {
-                if (fx == S1_FX_TUNE && scope < 0) {
+                if (fx_is_ch_only(fx) && scope < 0) {
                     ui->selected_ch = pick_first_active_ch(mix);
                     scope = s1_ui_active_scope(ui);
                 }
@@ -401,7 +405,7 @@ void s1_ui_process_input(s1_ui_t *ui,
     /* ---- FX Button (Return K1-K4 directly to last focused FX) ---- */
     if (pressed & (1u << S1_BTN_FX)) {
         if (ui->k_mode == S1_KMODE_VOC) voc_exit(ui, mix, S1_KMODE_FX);
-        if (scope < 0 && ui->focused_fx == S1_FX_TUNE) ui->focused_fx = S1_FX_LPF;
+        if (scope < 0 && fx_is_ch_only(ui->focused_fx)) ui->focused_fx = S1_FX_LPF;
         ui->k_mode   = S1_KMODE_FX;
         ui->afb_edit = 0u;
         ui->env_held = 0u;
@@ -645,11 +649,12 @@ void s1_ui_process_input(s1_ui_t *ui,
             snprintf(msg, sizeof(msg), "CH%d AFB %s:%s", (int)scope + 1, s1_afb_param_name(p), vbuf);
             s1_ui_hud(ui, msg, now_ms);
         } else {
-            if (scope < 0 && ui->focused_fx == S1_FX_TUNE) ui->focused_fx = S1_FX_LPF;
+            if (scope < 0 && fx_is_ch_only(ui->focused_fx)) ui->focused_fx = S1_FX_LPF;
             s1_fx_slot_t *arr = s1_mixer_bus_fx(mix, scope);
             if (!arr) continue;
             int step = (p == 1u && (ui->focused_fx == S1_FX_GATE || ui->focused_fx == S1_FX_TREM ||
-                                    ui->focused_fx == S1_FX_KILL || ui->focused_fx == S1_FX_ECHO))
+                                    ui->focused_fx == S1_FX_KILL || ui->focused_fx == S1_FX_ECHO ||
+                                    ui->focused_fx == S1_FX_CHOIR))
                            ? 32 : 8;
             int v = clamp_i((int)arr[ui->focused_fx].p[p] + (int)d * step, 0, 255);
             arr[ui->focused_fx].p[p] = (uint8_t)v;
@@ -758,11 +763,11 @@ void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, s1_leds_t *led
          * - focused in FX mode (disabled / 0%): 1 (faint glow)
          * - off otherwise: 0 */
         uint16_t active_fx = s1_mixer_bus_fx_mask(mix, scope);
-        uint8_t eff_focus = (scope < 0 && ui->focused_fx == S1_FX_TUNE)
+        uint8_t eff_focus = (scope < 0 && fx_is_ch_only(ui->focused_fx))
                                 ? (uint8_t)S1_FX_LPF : ui->focused_fx;
         for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
             uint8_t k = s1_fx_white_keys[fx];
-            if (scope < 0 && fx == S1_FX_TUNE) {
+            if (scope < 0 && fx_is_ch_only(fx)) {
                 leds->key[k] = 0u;
             } else if (active_fx & S1_FX_BIT(fx)) {
                 leds->key[k] = 2u;
@@ -775,7 +780,7 @@ void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, s1_leds_t *led
     }
 }
 
-/* Draw the subtle 10-FX status row (3-letter tags aligned across all channels & Master).
+/* Draw the subtle 11-FX status row (3-letter tags aligned across all channels & Master).
  * Only enabled FX (p[0] > 0) highlight brightly; disabled FX stay faded (with a
  * thin subtle underline on the active bus's focused K1-K4 FX slot). */
 static void render_fx_tag_row(uint16_t *fb, int y, uint16_t fx_mask, bool bus_active,
@@ -787,8 +792,8 @@ static void render_fx_tag_row(uint16_t *fb, int y, uint16_t fx_mask, bool bus_ac
     uint16_t c_line = s1_rgb(56, 118, 120);
 
     for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
-        int tx = 10 + (int)fx * 22;
-        if (is_master && fx == S1_FX_TUNE) {
+        int tx = 10 + (int)fx * 20;
+        if (is_master && fx_is_ch_only(fx)) {
             s1_text(fb, tx, y, s1_fx_tag(fx), c_na, 1);
             continue;
         }
@@ -1060,8 +1065,8 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
         s1_meter(fb, 22, my + 14, 206, 5, mix->master_peak_l, m_bg);
         s1_meter(fb, 22, my + 21, 206, 5, mix->master_peak_r, m_bg);
 
-        /* Subtle 10-FX enabled row underneath Master meters */
-        uint8_t mst_foc = (ui->focused_fx == S1_FX_TUNE) ? (uint8_t)S1_FX_LPF : ui->focused_fx;
+        /* Subtle 11-FX enabled row underneath Master meters */
+        uint8_t mst_foc = fx_is_ch_only(ui->focused_fx) ? (uint8_t)S1_FX_LPF : ui->focused_fx;
         render_fx_tag_row(fb, my + 30, mfx, true, mst_scope, mst_foc, hide_fx_focus, true);
     }
 
@@ -1077,7 +1082,7 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
         s1_rect(fb, 6, py, 228, 29, strip_brd);
 
         int8_t vch = (mix->voc_ch >= 0 && mix->voc_ch < (int8_t)S1_MAX_CH) ? mix->voc_ch : 0;
-        uint8_t disp_fx = (scope < 0 && ui->focused_fx == S1_FX_TUNE)
+        uint8_t disp_fx = (scope < 0 && fx_is_ch_only(ui->focused_fx))
                               ? (uint8_t)S1_FX_LPF : ui->focused_fx;
         char title[24];
         uint16_t title_col = amber;
@@ -1124,6 +1129,14 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
                          rname, sname, s1_at_range_name(mc->voc.octave));
             }
             s1_text(fb, 118, py + 3, tinfo, tcol, 1);
+        } else if (km == S1_KMODE_FX && scope >= 0 && disp_fx == S1_FX_CHOIR) {
+            const s1_mix_ch_t *mc = &mix->ch[scope];
+            const char *rname = s1_voc_root_name(mc->voc.root);
+            const char *sname = s1_voc_scale_name(mc->voc.scale);
+            const char *vname = s1_cho_voicing_name((uint8_t)(mc->fx[S1_FX_CHOIR].p[1] >> 5));
+            char cinfo[28];
+            snprintf(cinfo, sizeof(cinfo), "%s %s %s (LFO)", rname, sname, vname);
+            s1_text(fb, 118, py + 3, cinfo, (mc->fx[S1_FX_CHOIR].p[0] > 0u) ? acc : dim, 1);
         } else {
             const char *hint = (km == S1_KMODE_LEVELS) ? "FX/KEY:FX EDIT" :
                                (km == S1_KMODE_AFB)    ? "HOLD EDIT:RST"  : "HOLD KEY:RST";

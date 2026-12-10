@@ -190,11 +190,12 @@ the ALNK0 ISR (44.1 kHz, Q23 samples, `HALF_FRAMES` = 256) calls
    rate and absorbs clock drift; linear interpolation; underrun → re-prime.
 2. **Anti-Feedback** (if `AMT > 0`): HPF 60–300 Hz, noise gate, Bode/Hilbert
    frequency shifter (4-stage all-pass quadrature splitter, 0–12 Hz).
-3. **Vocoder / Auto-Tune**: either the 12-band half-rate (22.05 kHz) polyphonic
+3. **Vocoder / Auto-Tune / Choir**: either the 12-band half-rate (22.05 kHz) polyphonic
    vocoder (`s1_vocoder.[ch]`, when `LFO` is active on this channel), or the
    per-channel half-rate fixed-point Auto-Tune (`s1_autotune.[ch]`, `W10` `TUN` FX:
-   11.025 kHz YIN pitch detector + pitch-synchronous dual-head granular shifter,
-   reusing the channel's `LFO` root/scale/octave range).
+   11.025 kHz YIN pitch detector + pitch-synchronous dual-head granular shifter)
+   and/or 4-voice Choir (`s1_choir.[ch]`, `W11` `CHO` FX, sharing the channel's
+   22.05 kHz ring buffer and YIN tracker and reusing `LFO` root/scale/octave).
 4. **9 stackable FX** (only enabled ones run): `LPF`, `HPF`, `CRS` (bit/rate), `DRV`,
    `GAT`/`TRM` (tempo-locked, Q24 `beat_phase`), `MNO`, `KIL`, `ECH` (send only).
 5. **Level, pan, mute, solo**, post-fader echo send, peak metering.
@@ -221,7 +222,7 @@ framebuffer, gradient meters). Fully portable and covered by host tests.
   implement *hybrid* selection: a tap shorter than `S1_BK_HOLD_MS` (350 ms) with no
   other input **latches** the channel; a longer press or any activity while held makes
   it a momentary **peek** that snaps back on release.
-- **White keys 1–10** focus FX slots (`W1..W9` on any scope; `W10` `TUN` auto-selects an input channel from Master); K1–K4 edit that slot's 4 params on the active
+- **White keys 1–11** focus FX slots (`W1..W9` on any scope; `W10` `TUN` and `W11` `CHO` auto-select an input channel from Master); K1–K4 edit that slot's 4 params on the active
   scope. Long-press (`S1_LONG_PRESS_MS` 550 ms) resets the slot. LEDs light only for
   enabled slots (`p[0] > 0`) of the active scope; the focused-but-off slot is shown
   only as a dim underline.
@@ -295,7 +296,8 @@ Details and commands are in [DEVELOPMENT.md](DEVELOPMENT.md). In short:
 | `src/mix/s1_stream.[ch]` | Channel table, round-robin order, hub-port→slot mapping, stats windows, bus-load/delivery maths, PCM peak metering |
 | `src/mix/s1_vocoder.[ch]` | 12-band half-rate (22.05 kHz) fixed-point polyphonic channel vocoder & scale helpers |
 | `src/mix/s1_autotune.[ch]` | Half-rate (22.05 kHz) fixed-point YIN pitch detector & pitch-synchronous granular Auto-Tune |
-| `src/mix/s1_mixer.[ch]` | 4-channel drift-locked mixer, Anti-Feedback, 10 stackable FX, dub echo, limiter |
+| `src/mix/s1_choir.[ch]` | Half-rate (22.05 kHz) 4-voice Choir / Harmonizer sharing Auto-Tune ring & YIN tracker |
+| `src/mix/s1_mixer.[ch]` | 4-channel drift-locked mixer, Anti-Feedback, 11 stackable FX, dub echo, limiter |
 | `src/store/s1_store.[ch]` | Ping-pong flash persistence (v2 2048 B slots with v1 → v2 migration, 16 USB device profiles) |
 | `src/ui/s1_ui.[ch]` | Portable UI state machine, Home/GLO/USB Tech screens, LED logic |
 | `src/ui/s1_text.[ch]` | Framebuffer text, icons, gradient meters |

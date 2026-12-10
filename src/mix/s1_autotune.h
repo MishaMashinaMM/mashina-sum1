@@ -7,6 +7,7 @@
 #define S1_AUTOTUNE_H
 
 #include <stdint.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include "s1_vocoder.h"
 
@@ -59,6 +60,15 @@ void s1_at_process_sample(s1_at_state_t *st, s1_at_scratch_t *scr,
                           const volatile uint8_t params[4],
                           const s1_voc_cfg_t *voc,
                           int32_t *sl, int32_t *sr);
+
+/* Shared ring-buffer & YIN helpers used by Choir when Auto-Tune is off */
+void s1_at_feed_sample(s1_at_state_t *st, s1_at_scratch_t *scr,
+                       const s1_voc_cfg_t *voc,
+                       int32_t sl, int32_t sr, bool run_yin);
+uint32_t s1_at_shift_to_step_q16(int32_t shift_q8);
+int32_t s1_at_read_granular_22k(const s1_at_state_t *st, uint32_t *ph_q16,
+                                 uint32_t grain_len, uint32_t step_q16,
+                                 uint32_t base_delay_q16);
 
 const char *s1_at_range_name(int8_t octave);
 void s1_at_format_note(uint8_t midi, char *out, size_t cap);
