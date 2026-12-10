@@ -16,6 +16,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "s1_stream.h"
+#include "s1_vocoder.h"
 
 #define S1_DAC_RATE      44100u
 #define S1_RING_FRAMES   1024u   /* power of 2: ~23 ms @ 44.1 kHz, ~64 ms @ 16 kHz */
@@ -108,6 +109,9 @@ typedef struct {
     s1_afb_cfg_t      afb;
     s1_afb_state_t    afb_st;
 
+    /* Per-channel vocoder config (activated on one channel at a time via LFO) */
+    s1_voc_cfg_t      voc;
+
     /* 9 stackable per-channel FX slots (p[0] == 0 -> off) */
     s1_fx_slot_t      fx[S1_FX_COUNT];
     s1_dsp_state_t    dsp;
@@ -145,6 +149,11 @@ typedef struct {
     int16_t           echo_buf[S1_ECHO_FRAMES];
     uint32_t          echo_pos;
     int32_t           echo_lp;
+
+    /* Shared polyphonic vocoder engine (assigned to one channel when voc_ch >= 0) */
+    volatile int8_t   voc_ch;
+    volatile uint8_t  voc_notes[S1_VOC_VOICES];
+    s1_voc_state_t    voc_st;
 } s1_mixer_t;
 
 void s1_mixer_init(s1_mixer_t *m);

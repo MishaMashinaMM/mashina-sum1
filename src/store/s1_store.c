@@ -5,6 +5,7 @@
 #include <string.h>
 
 _Static_assert(sizeof(s1_store_profile_t) == 56u, "profile size must be 56B");
+_Static_assert(sizeof(s1_store_voc_t) == 4u, "voc profile must be 4B");
 _Static_assert(sizeof(s1_store_blob_t) == S1_STORE_SLOT_SIZE, "store blob must be 1024B");
 
 static uint32_t s1_store_crc32(const void *data, size_t len) {
@@ -200,12 +201,42 @@ void s1_store_apply_master(const s1_store_t *st, s1_mixer_t *m) {
     }
 }
 
+static void pack_voc(const s1_voc_cfg_t *v, s1_store_voc_t *out) {
+    int oct = v->octave;
+    if (oct < -1) oct = -1;
+    if (oct > 1)  oct = 1;
+    out->mix         = v->mix;
+    out->carrier_oct = (uint8_t)((v->carrier & 0x0Fu) | ((uint8_t)(oct + 1) << 4));
+    out->root_scale  = (uint8_t)((v->root & 0x0Fu) | ((v->scale & 0x0Fu) << 4));
+    out->chord_flags = (uint8_t)((v->chord & 0x0Fu) | 0x80u);
+}
+
+static void unpack_voc(const s1_store_voc_t *in, s1_voc_cfg_t *out) {
+    if (!in || !(in->chord_flags & 0x80u)) {
+        s1_voc_cfg_default(out);
+        return;
+    }
+    uint8_t car = in->carrier_oct & 0x0Fu;
+    int oct     = (int)((in->carrier_oct >> 4) & 0x03u) - 1;
+    uint8_t rt  = in->root_scale & 0x0Fu;
+    uint8_t scl = (in->root_scale >> 4) & 0x0Fu;
+    uint8_t chd = in->chord_flags & 0x0Fu;
+    if (oct < -1 || oct > 1) oct = 0;
+    out->mix     = in->mix;
+    out->carrier = (car < S1_VOC_CAR_COUNT) ? car : S1_VOC_CAR_SAW;
+    out->root    = (rt < 12u) ? rt : 0u;
+    out->scale   = (scl < S1_VOC_SCL_COUNT) ? scl : S1_VOC_SCL_MAJ;
+    out->chord   = (chd < S1_VOC_CHD_COUNT) ? chd : S1_VOC_CHD_OFF;
+    out->octave  = (int8_t)oct;
+}
+
 static void reset_channel_user_controls(s1_mix_ch_t *c) {
     c->level = 200u;
     c->pan   = 0;
     c->mute  = 0u;
     c->solo  = 0u;
     s1_mixer_reset_afb(&c->afb);
+    s1_voc_cfg_default(&c->voc);
     for (uint8_t f = 0; f < S1_FX_COUNT; f++) {
         s1_mixer_reset_fx_slot(&c->fx[f], f);
     }
@@ -235,6 +266,7 @@ bool s1_store_apply_channel(s1_store_t *st, s1_mixer_t *m, uint8_t ch, uint64_t 
             c->fx[f].p[k] = pr->fx[f][k];
         }
     }
+    unpack_voc(&st->blob.voc_profiles[idx], &c->voc);
     pr->seq = ++st->profile_lru_clock;
     return true;
 }
@@ -278,15 +310,20 @@ void s1_store_capture_channel(s1_store_t *st, const s1_mixer_t *m, uint8_t ch, u
             pr->fx[f][k] = c->fx[f].p[k];
         }
     }
+    pack_voc(&c->voc, &st->blob.voc_profiles[target]);
 }
 
 bool s1_store_capture_if_changed(s1_store_t *st, const s1_mixer_t *m, uint8_t ch, uint64_t dev_id) {
     if (!st || !m || ch >= S1_MAX_CH || dev_id == 0ULL) return false;
 
     s1_store_profile_t exp;
+    s1_store_voc_t exp_voc;
     int idx = s1_store_find_profile(st, dev_id);
     if (idx >= 0) {
         exp = st->blob.profiles[idx];
+        s1_voc_cfg_t tmp_voc;
+        unpack_voc(&st->blob.voc_profiles[idx], &tmp_voc);
+        pack_voc(&tmp_voc, &exp_voc);
     } else {
         memset(&exp, 0, sizeof(exp));
         exp.level = 200u;
@@ -298,13 +335,19 @@ bool s1_store_capture_if_changed(s1_store_t *st, const s1_mixer_t *m, uint8_t ch
             s1_mixer_reset_fx_slot(&slot, f);
             for (uint8_t k = 0; k < S1_FX_PARAMS; k++) exp.fx[f][k] = slot.p[k];
         }
+        s1_voc_cfg_t def_voc;
+        s1_voc_cfg_default(&def_voc);
+        pack_voc(&def_voc, &exp_voc);
     }
 
     const s1_mix_ch_t *c = &m->ch[ch];
+    s1_store_voc_t cur_voc;
+    pack_voc(&c->voc, &cur_voc);
     bool differs = (c->level != exp.level) ||
                    (c->pan != exp.pan) ||
                    ((c->mute ? 1u : 0u) != exp.mute) ||
-                   ((c->solo ? 1u : 0u) != exp.solo);
+                   ((c->solo ? 1u : 0u) != exp.solo) ||
+                   (memcmp(&cur_voc, &exp_voc, sizeof(cur_voc)) != 0);
     for (uint8_t k = 0; !differs && k < S1_FX_PARAMS; k++) {
         if (c->afb.p[k] != exp.afb[k]) differs = true;
     }
@@ -384,6 +427,9 @@ static uint32_t s1_store_live_sig(const s1_store_t *st, const s1_mixer_t *m, con
             for (uint8_t k = 0; k < S1_FX_PARAMS; k++) fp[k] = c->fx[f].p[k];
             crc = s1_store_crc32_cont(crc, fp, sizeof(fp));
         }
+        s1_store_voc_t vpak;
+        pack_voc(&c->voc, &vpak);
+        crc = s1_store_crc32_cont(crc, &vpak, sizeof(vpak));
     }
     return ~crc;
 }

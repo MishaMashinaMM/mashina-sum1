@@ -426,6 +426,7 @@ void s1_mixer_reset_channel(s1_mixer_t *m, uint8_t idx) {
     s1_mixer_reset_afb(&c->afb);
     memset(&c->afb_st, 0, sizeof(c->afb_st));
     c->afb_st.gate_gain = 32768;
+    s1_voc_cfg_default(&c->voc);
     for (uint8_t i = 0; i < S1_FX_COUNT; i++) {
         s1_mixer_reset_fx_slot(&c->fx[i], i);
     }
@@ -456,6 +457,8 @@ void s1_mixer_init(s1_mixer_t *m) {
         s1_mixer_reset_channel(m, i);
     }
     s1_mixer_reset_master(m);
+    m->voc_ch = -1;
+    s1_voc_reset_state(&m->voc_st);
 }
 
 void s1_mixer_set_channel_source(s1_mixer_t *m, uint8_t idx, bool active, uint32_t src_rate) {
@@ -660,6 +663,11 @@ void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames) {
             /* 1. Dedicated per-channel Anti-Feedback stage */
             if (c->afb.p[0] > 0u) {
                 apply_afb_sample(&c->afb, &c->afb_st, &sl, &sr);
+            }
+
+            /* 1b. Optional channel vocoder (after Anti-FB, before per-channel FX) */
+            if (m->voc_ch == (int8_t)ch) {
+                s1_voc_process_sample(&m->voc_st, &c->voc, m->voc_notes, &sl, &sr);
             }
 
             /* 2. Stackable per-channel FX (skip echo here so echo send is post-fader) */

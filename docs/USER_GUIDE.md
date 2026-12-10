@@ -88,8 +88,9 @@ See [Settings (GLO screen)](#settings-glo-screen).
 | **K1–K4** | Default (`ENV`): adjust **CH1–CH4 levels simultaneously** (faster turns accelerate); in `FX` mode: edit the focused effect | Same (`ENV` = CH1–CH4 levels, `FX` = that input's effect, `EDIT` = Anti-Feedback) |
 | **ENV** | Tap to toggle/latch K1–K4 between 4-channel levels and FX; **hold** while turning K1–K4 to peek levels and snap back on release | Same |
 | **FX** | Return K1–K4 directly to the last focused effect | Same |
-| **SELECT** knob | Master trim | **Input volume** |
-| **ALGORITHM** knob | Master balance (left ↔ right) | **Input pan** |
+| **LFO** | Toggle Vocoder mode on the first active input | Toggle **Vocoder** mode on this input |
+| **SELECT** knob | Master trim (or Vocoder mix in Vocoder mode) | **Input volume** (or **Vocoder mix** in Vocoder mode) |
+| **ALGORITHM** knob | Master balance (left ↔ right) | **Input pan** (or **Vocoder octave** in Vocoder mode) |
 | **MASTER** knob | Overall output volume (always the main output) | Same |
 | **PLAY** | Mute / unmute Master | Mute / unmute the input |
 | **SEL** | Clear all solos | Solo the input |
@@ -138,6 +139,21 @@ How effects work:
 | G4 | **ECH** | SND | DIV | FBK | TON | Tempo-synced dub echo send |
 
 `GAT`, `TRM` and `ECH` follow the SUM-1 tempo (see below).
+
+## Vocoder (`LFO`)
+
+Press **LFO** to switch the currently selected input (or first active input) into a 12-band polyphonic channel vocoder. Your channel's normal effects stay active after the vocoder. Press **LFO** again (or switch back via **HOME** / **FX** / **EDIT**) to exit cleanly.
+
+- **White keys (all 16):** play scale-quantized melodies (up to 4-voice polyphony with `CHORD = OFF`, or single-finger chords). Root-note keys glow faintly so you can see octaves; active keys glow bright. At `100%` mix, releasing all keys silences the vocoded channel cleanly.
+- **Black keys 1–4:** switch which input feeds the vocoder.
+- **Rightmost black key (`HOLD`):** glows faintly when available; press to latch active chords hands-free (bright glow while latched), press again to release.
+- **Knobs in Vocoder mode:**
+  - **SELECT:** Vocoder dry/wet mix (`0–100%`, defaults to `100%`) — hold **ENV** briefly any time to tweak channel levels without stopping the vocoder.
+  - **ALGORITHM:** Octave shift (`-1`, `0`, `+1`).
+  - **K1 (`CAR`):** Carrier waveform (`SAW`, `SUB`, `SUP` detuned dual-saw, `PLS` 25% pulse, `SQR` square+sub, `SYN` sync buzz, `WHS` whisper noise).
+  - **K2 (`RT`):** Musical root (`C`–`B`).
+  - **K3 (`SC`):** Scale (`CHR`, `MAJ`, `MIN`, `DOR`, `MIX`, `PMJ`, `PMN`, `BLU`).
+  - **K4 (`CH`):** Chord mode (`OFF`, `OCT`, `5TH`, `TRI`, `7TH`, `SS2`, `SS4`).
 
 ## Anti-Feedback for microphones
 
@@ -194,8 +210,8 @@ Anti-Feedback for that input.
 
 - **What gets saved:** tempo (**BPM**), Master controls (**trim**, **balance**,
   **mute**, **Master FX**), and up to **16 remembered USB devices** (each
-  device's **volume**, **pan**, **mute**, **solo**, **effects**, and
-  **Anti-Feedback**). Global setup options (**USB ROLE**, **USB POLL**,
+  device's **volume**, **pan**, **mute**, **solo**, **effects**,
+  **Anti-Feedback**, and **vocoder** settings). Global setup options (**USB ROLE**, **USB POLL**,
   **WIFI**, **DAC OUT**, **MIDI CLK**) intentionally reset to their boot
   defaults on power-up.
 - **How saving works:** settings save only when you press **SAVE** (from any

@@ -384,6 +384,10 @@ static void s1_on_usb_ch_removing(uint8_t ch, uint64_t dev_id) {
         g_s1_store.profile_dirty = 1u;
         g_s1_store.dirty         = 1u;
     }
+    if (g_s1_mixer.voc_ch == (int8_t)ch) {
+        for (uint8_t v = 0; v < S1_VOC_VOICES; v++) g_s1_mixer.voc_notes[v] = 0u;
+        s1_voc_reset_state(&g_s1_mixer.voc_st);
+    }
     s1_mixer_reset_channel(&g_s1_mixer, ch);
 }
 

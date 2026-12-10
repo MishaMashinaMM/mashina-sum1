@@ -7,6 +7,7 @@
 
 #include "usb/uac_host_desc.h"
 #include "mix/s1_stream.h"
+#include "mix/s1_vocoder.h"
 #include "mix/s1_mixer.h"
 #include "store/s1_store.h"
 #include "ui/s1_text.h"
@@ -1181,6 +1182,195 @@ static void test_store_persistence_and_usb_profiles(void) {
     assert(mix2.ch[0].level == 200u && mix2.ch[0].fx[S1_FX_GATE].p[0] == 0u);
     assert(s1_store_apply_channel(&st3, &mix2, 3u, id_c));
     assert(mix2.ch[3].level == 110u && mix2.ch[3].fx[S1_FX_GATE].p[0] == 180u);
+
+    /* 10. Per-USB-device vocoder persistence + backwards compat with zeroed voc_profiles */
+    mix2.ch[3].voc.mix     = 176u;
+    mix2.ch[3].voc.carrier = S1_VOC_CAR_SUP;
+    mix2.ch[3].voc.root    = 5u;
+    mix2.ch[3].voc.scale   = S1_VOC_SCL_BLU;
+    mix2.ch[3].voc.chord   = S1_VOC_CHD_7TH;
+    mix2.ch[3].voc.octave  = -1;
+    assert(s1_store_capture_if_changed(&st3, &mix2, 3u, id_c));
+    assert(s1_store_save(&st3) == 0);
+
+    s1_store_t st4;
+    s1_store_init(&st4, &io);
+    assert(s1_store_load(&st4));
+    assert(s1_store_apply_channel(&st4, &mix2, 1u, id_c));
+    assert(mix2.ch[1].voc.mix == 176u && mix2.ch[1].voc.carrier == S1_VOC_CAR_SUP &&
+           mix2.ch[1].voc.root == 5u && mix2.ch[1].voc.scale == S1_VOC_SCL_BLU &&
+           mix2.ch[1].voc.chord == S1_VOC_CHD_7TH && mix2.ch[1].voc.octave == -1);
+
+    /* Simulate pre-vocoder flash record with chord_flags == 0 -> defaults restored cleanly */
+    memset(st4.blob.voc_profiles, 0, sizeof(st4.blob.voc_profiles));
+    assert(s1_store_apply_channel(&st4, &mix2, 1u, id_c));
+    assert(mix2.ch[1].voc.mix == 255u && mix2.ch[1].voc.carrier == S1_VOC_CAR_SAW &&
+           mix2.ch[1].voc.scale == S1_VOC_SCL_MAJ && mix2.ch[1].voc.chord == S1_VOC_CHD_OFF &&
+           mix2.ch[1].voc.octave == 0);
+}
+
+static void test_vocoder_dsp_and_ui(void) {
+    /* 1. DSP silence when no keys held @ 100% wet, strong output when key pressed across all carriers */
+    s1_voc_cfg_t cfg;
+    s1_voc_cfg_default(&cfg);
+    s1_voc_state_t st;
+    s1_voc_reset_state(&st);
+    volatile uint8_t notes[S1_VOC_VOICES] = { 0u, 0u, 0u, 0u };
+
+    int32_t max_silent = 0;
+    for (uint32_t n = 0; n < 2000u; n++) {
+        int32_t mod = (int32_t)((n % 80u) < 40u ? 10000 : -10000);
+        int32_t sl = mod, sr = mod;
+        s1_voc_process_sample(&st, &cfg, notes, &sl, &sr);
+        if (n > 200u) {
+            int32_t a = (sl < 0) ? -sl : sl;
+            if (a > max_silent) max_silent = a;
+        }
+    }
+    assert(max_silent == 0);
+
+    for (uint8_t car = 0u; car < S1_VOC_CAR_COUNT; car++) {
+        s1_voc_reset_state(&st);
+        cfg.carrier = car;
+        cfg.mix     = 255u;
+        notes[0] = 48u;
+        notes[1] = 55u;
+        notes[2] = 60u;
+        notes[3] = 0u;
+        int32_t peak = 0;
+        for (uint32_t n = 0; n < 4000u; n++) {
+            /* Rich multi-harmonic speech-like modulator */
+            int32_t saw1 = (int32_t)((n * 190u) & 16383u) - 8192;
+            int32_t saw2 = (int32_t)((n * 820u) & 8191u) - 4096;
+            int32_t sl = saw1 + saw2, sr = saw1 + saw2;
+            s1_voc_process_sample(&st, &cfg, notes, &sl, &sr);
+            assert(sl >= -32767 && sl <= 32767 && sr >= -32767 && sr <= 32767);
+            if (n > 1500u) {
+                int32_t a = (sl < 0) ? -sl : sl;
+                if (a > peak) peak = a;
+            }
+        }
+        assert(peak > 300);
+    }
+
+    /* Dry/wet mix = 128 passes dry signal even with notes silent */
+    s1_voc_reset_state(&st);
+    notes[0] = notes[1] = notes[2] = notes[3] = 0u;
+    cfg.mix = 128u;
+    {
+        int32_t sl = 10000, sr = 10000;
+        s1_voc_process_sample(&st, &cfg, notes, &sl, &sr);
+        assert(sl > 4500 && sl < 5500 && sr == sl);
+    }
+
+    /* 2. Scale quantizer, chord builder, and root white-key markers across all scales/chords */
+    s1_voc_cfg_default(&cfg);
+    for (uint8_t scl = 0u; scl < S1_VOC_SCL_COUNT; scl++) {
+        cfg.scale = scl;
+        assert(s1_voc_is_root_wkey(&cfg, 0u));
+        for (uint8_t chd = 0u; chd < S1_VOC_CHD_COUNT; chd++) {
+            cfg.chord  = chd;
+            cfg.octave = (chd & 1u) ? -1 : 1;
+            uint8_t out[S1_VOC_VOICES];
+            s1_voc_build_notes(&cfg, 0x0001u, 0u, out);
+            assert(out[0] >= 24u && out[0] <= 96u);
+            for (uint8_t v = 1u; v < S1_VOC_VOICES; v++) {
+                assert(out[v] == 0u || (out[v] >= 24u && out[v] <= 96u));
+            }
+        }
+    }
+    /* Manual 4-voice polyphony with CHORD=OFF */
+    cfg.chord = S1_VOC_CHD_OFF;
+    cfg.scale = S1_VOC_SCL_MAJ;
+    cfg.root  = 0u;
+    cfg.octave = 0;
+    {
+        uint8_t out[S1_VOC_VOICES];
+        s1_voc_build_notes(&cfg, (uint16_t)((1u << 0) | (1u << 2) | (1u << 4) | (1u << 7)), 7u, out);
+        assert(out[0] == 60u && out[1] == 48u && out[2] == 52u && out[3] == 55u);
+    }
+
+    /* 3. UI & Mixer integration: LFO enter/exit, FX preserved, black keys, HOLD key, knobs, LEDs */
+    s1_mixer_t mix;
+    s1_sched_t sched;
+    s1_ui_t ui;
+    s1_sys_status_t sys;
+    s1_input_t in;
+    s1_ui_actions_t act;
+    s1_leds_t leds;
+    static uint16_t fb[S1_FB_W * S1_FB_H];
+
+    s1_mixer_init(&mix);
+    s1_sched_init(&sched, S1_POLL_BULK_EMU);
+    s1_ui_init(&ui);
+    memset(&sys, 0, sizeof(sys));
+    s1_ch_cfg_t c1 = { .addr = 2u, .ep = 1u, .interval = 1u, .channels = 2u, .subframe = 2u, .mps = 192u, .rate = 44100u, .hub_port = 1u };
+    s1_ch_cfg_t c2 = { .addr = 3u, .ep = 2u, .interval = 1u, .channels = 2u, .subframe = 2u, .mps = 192u, .rate = 44100u, .hub_port = 2u };
+    assert(s1_sched_set_slot(&sched, 0u, &c1));
+    assert(s1_sched_set_slot(&sched, 1u, &c2));
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+    s1_mixer_set_channel_source(&mix, 1u, true, 44100u);
+
+    /* Enable LPF on CH2 and verify it stays intact when entering/using/exiting Vocoder */
+    mix.ch[1].fx[S1_FX_LPF].p[0] = 150u;
+
+    /* Select CH2, then press LFO -> Vocoder starts on CH2 cleanly */
+    ui.selected_ch = 1;
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_LFO);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 100u, &act);
+    assert(ui.k_mode == S1_KMODE_VOC && mix.voc_ch == 1);
+    assert(mix.ch[1].fx[S1_FX_LPF].p[0] == 150u);
+    s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(leds.btn[S1_BTN_LFO] == 2u);
+    assert(leds.key[S1_VOC_HOLD_KEY] == 1u);             /* HOLD key faint when idle */
+    assert(leds.key[s1_voc_white_keys[0]] == 1u);        /* MAJ root key faint */
+    assert(leds.key[s1_voc_white_keys[7]] == 1u);        /* MAJ +1oct root key faint */
+    assert(leds.key[s1_voc_white_keys[1]] == 0u);        /* non-root idle white key off */
+
+    /* Knobs: SELECT = VOC MIX, ALGO = OCTAVE, K1..K4 = CAR/ROOT/SCL/CHD */
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_SELECT] = -4; /* 255 - 64 = 191 */
+    in.enc[S1_ENC_ALGO]   = +1; /* octave +1 */
+    in.enc[S1_ENC_K1]     = +2; /* SUP */
+    in.enc[S1_ENC_K2]     = +2; /* D */
+    in.enc[S1_ENC_K3]     = +1; /* MIN */
+    in.enc[S1_ENC_K4]     = +3; /* TRI */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 150u, &act);
+    assert(mix.ch[1].voc.mix == 191u && mix.ch[1].voc.octave == 1 &&
+           mix.ch[1].voc.carrier == S1_VOC_CAR_SUP && mix.ch[1].voc.root == 2u &&
+           mix.ch[1].voc.scale == S1_VOC_SCL_MIN && mix.ch[1].voc.chord == S1_VOC_CHD_TRI);
+
+    /* Press white key 0 + HOLD key -> releases key yet latched chord remains playing! */
+    memset(&in, 0, sizeof(in));
+    in.keys = (1u << s1_voc_white_keys[0]) | (1u << S1_VOC_HOLD_KEY);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 200u, &act);
+    assert(ui.voc_hold == 1u && mix.voc_notes[0] == 62u && mix.voc_notes[1] == 65u && mix.voc_notes[2] == 69u);
+    s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(leds.key[S1_VOC_HOLD_KEY] == 2u && leds.key[s1_voc_white_keys[0]] == 2u);
+
+    /* Release white key -> latched chord still holds */
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 250u, &act);
+    assert(mix.voc_notes[0] == 62u && mix.voc_notes[1] == 65u);
+
+    /* Render TFT in Vocoder mode (verifies badge + bottom K1-4 strip cleanly) */
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 260u);
+    assert(fb[215 * S1_FB_W + 20] != 0u);
+
+    /* Black key BK1 switches vocoder target to CH1 directly */
+    memset(&in, 0, sizeof(in));
+    in.keys = (1u << s1_ch_black_keys[0]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 300u, &act);
+    assert(ui.selected_ch == 0 && mix.voc_ch == 0);
+    assert(mix.ch[1].fx[S1_FX_LPF].p[0] == 150u); /* CH2 FX intact */
+
+    /* Press LFO again -> exits cleanly (clears hold, notes, voc_ch, restores previous mode) */
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_LFO);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 350u, &act);
+    assert(ui.k_mode != S1_KMODE_VOC && mix.voc_ch == -1 && ui.voc_hold == 0u && mix.voc_notes[0] == 0u);
+    assert(mix.ch[1].fx[S1_FX_LPF].p[0] == 150u);
 }
 
 int main(void) {
@@ -1196,6 +1386,7 @@ int main(void) {
     test_mixer_fx_stress_and_headroom();
     test_ui_controls_leds_and_screens();
     test_store_persistence_and_usb_profiles();
-    printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX, UI/GLO/LEDs, flash persistence)\n");
+    test_vocoder_dsp_and_ui();
+    printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX, UI/GLO/LEDs, flash persistence, vocoder)\n");
     return 0;
 }

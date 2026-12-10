@@ -6,6 +6,39 @@
 
 const uint8_t s1_ch_black_keys[S1_MAX_CH] = { 1u, 3u, 5u, 8u };
 const uint8_t s1_fx_white_keys[S1_FX_COUNT] = { 0u, 2u, 4u, 6u, 7u, 9u, 11u, 12u, 14u };
+const uint8_t s1_voc_white_keys[S1_VOC_WHITE_KEYS] = {
+    0u, 2u, 4u, 6u, 7u, 9u, 11u, 12u, 14u, 16u, 17u, 19u, 21u, 23u, 24u, 26u
+};
+
+static int wrap_i(int v, int mod) {
+    int r = v % mod;
+    return (r < 0) ? (r + mod) : r;
+}
+
+static uint16_t extract_wkey_mask(uint32_t keys) {
+    uint16_t m = 0u;
+    for (uint8_t w = 0u; w < S1_VOC_WHITE_KEYS; w++) {
+        if (keys & (1u << s1_voc_white_keys[w])) m |= (uint16_t)(1u << w);
+    }
+    return m;
+}
+
+static void voc_sync_notes(const s1_ui_t *ui, s1_mixer_t *mix, uint32_t keys_down) {
+    if (!ui || !mix || mix->voc_ch < 0 || mix->voc_ch >= (int8_t)S1_MAX_CH) return;
+    uint16_t held_w = extract_wkey_mask(keys_down);
+    uint16_t act_w  = ui->voc_hold ? (ui->voc_latch_wmask | held_w) : held_w;
+    uint8_t notes[S1_VOC_VOICES];
+    s1_voc_build_notes(&mix->ch[mix->voc_ch].voc, act_w, ui->voc_last_wkey, notes);
+    for (uint8_t v = 0u; v < S1_VOC_VOICES; v++) mix->voc_notes[v] = notes[v];
+}
+
+static void voc_exit(s1_ui_t *ui, s1_mixer_t *mix, s1_kmode_t next_mode) {
+    ui->k_mode          = next_mode;
+    ui->voc_hold        = 0u;
+    ui->voc_latch_wmask = 0u;
+    mix->voc_ch         = -1;
+    for (uint8_t v = 0u; v < S1_VOC_VOICES; v++) mix->voc_notes[v] = 0u;
+}
 
 static inline int clamp_i(int v, int lo, int hi) {
     return (v < lo) ? lo : ((v > hi) ? hi : v);
@@ -39,6 +72,7 @@ void s1_ui_init(s1_ui_t *ui) {
     ui->focused_fx    = S1_FX_LPF;
     ui->k_mode        = S1_KMODE_LEVELS;
     ui->env_prev_mode = S1_KMODE_LEVELS;
+    ui->voc_prev_mode = S1_KMODE_LEVELS;
 }
 
 int8_t s1_ui_active_scope(const s1_ui_t *ui) {
@@ -159,6 +193,7 @@ void s1_ui_process_input(s1_ui_t *ui,
             ui->screen = S1_SCR_MIXER;
         } else {
             /* Pressing HOME on Mixer returns scope cleanly to Master and K1-4 to Mix Levels */
+            if (ui->k_mode == S1_KMODE_VOC) voc_exit(ui, mix, S1_KMODE_LEVELS);
             ui->selected_ch = -1;
             ui->k_mode      = S1_KMODE_LEVELS;
             ui->afb_edit    = 0u;
@@ -195,99 +230,139 @@ void s1_ui_process_input(s1_ui_t *ui,
         return;
     }
 
-    /* ---- Hybrid Black Keys (Tap-to-Lock CH1..4 + Hold-to-Peek) ---- */
-    int8_t cur_bk = -1;
-    for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
-        if (k_down & (1u << s1_ch_black_keys[ch])) {
-            cur_bk = (int8_t)ch;
-            break;
-        }
-    }
-
-    if (cur_bk >= 0 && ui->held_ch != cur_bk) {
-        /* Newly pressed Black Key */
-        ui->held_ch            = cur_bk;
-        ui->bk_down_ms         = now_ms;
-        ui->bk_used_while_held = 0u;
-    } else if (cur_bk < 0 && ui->held_ch >= 0) {
-        /* Black Key released: short tap toggles latched channel; hold snaps back */
-        int8_t released = ui->held_ch;
-        uint32_t dur    = now_ms - ui->bk_down_ms;
-        ui->held_ch = -1;
-        if (!ui->bk_used_while_held && dur < S1_BK_HOLD_MS) {
-            if (ui->selected_ch == released) {
-                ui->selected_ch = -1;
-                if (ui->k_mode == S1_KMODE_AFB) {
-                    ui->k_mode   = S1_KMODE_LEVELS;
-                    ui->afb_edit = 0u;
+    /* ---- Keyboard Input: Vocoder Mode (LFO) vs Normal Mixer/FX Mode ---- */
+    if (ui->k_mode == S1_KMODE_VOC) {
+        /* Black keys 1..4 select target input channel directly (never Master) */
+        for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+            if (k_press & (1u << s1_ch_black_keys[ch])) {
+                ui->selected_ch = (int8_t)ch;
+                ui->held_ch     = -1;
+                if (mix->voc_ch != (int8_t)ch) {
+                    mix->voc_ch = (int8_t)ch;
+                    s1_voc_reset_state(&mix->voc_st);
                 }
-                s1_ui_hud(ui, "SCOPE: MASTER", now_ms);
-            } else {
-                ui->selected_ch = released;
+                voc_sync_notes(ui, mix, k_down);
                 char msg[40];
-                snprintf(msg, sizeof(msg), "SELECTED CH%d", (int)released + 1);
+                snprintf(msg, sizeof(msg), "VOC -> CH%u", (unsigned)(ch + 1u));
                 s1_ui_hud(ui, msg, now_ms);
+                break;
+            }
+        }
+        /* Rightmost black key toggles HOLD latch */
+        if (k_press & (1u << S1_VOC_HOLD_KEY)) {
+            ui->voc_hold = ui->voc_hold ? 0u : 1u;
+            ui->voc_latch_wmask = ui->voc_hold ? extract_wkey_mask(k_down) : 0u;
+            s1_ui_hud(ui, ui->voc_hold ? "VOC HOLD ON" : "VOC HOLD OFF", now_ms);
+        }
+        /* All 16 white keys play melody / chords */
+        uint16_t press_w = extract_wkey_mask(k_press);
+        uint16_t held_w  = extract_wkey_mask(k_down);
+        if (press_w != 0u) {
+            for (uint8_t w = 0u; w < S1_VOC_WHITE_KEYS; w++) {
+                if (press_w & (uint16_t)(1u << w)) ui->voc_last_wkey = w;
+            }
+            if (ui->voc_hold) ui->voc_latch_wmask = held_w;
+        }
+        voc_sync_notes(ui, mix, k_down);
+        ui->wk_held        = -1;
+        ui->wk_reset_fired = 0u;
+    } else {
+        /* ---- Hybrid Black Keys (Tap-to-Lock CH1..4 + Hold-to-Peek) ---- */
+        int8_t cur_bk = -1;
+        for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+            if (k_down & (1u << s1_ch_black_keys[ch])) {
+                cur_bk = (int8_t)ch;
+                break;
+            }
+        }
+
+        if (cur_bk >= 0 && ui->held_ch != cur_bk) {
+            /* Newly pressed Black Key */
+            ui->held_ch            = cur_bk;
+            ui->bk_down_ms         = now_ms;
+            ui->bk_used_while_held = 0u;
+        } else if (cur_bk < 0 && ui->held_ch >= 0) {
+            /* Black Key released: short tap toggles latched channel; hold snaps back */
+            int8_t released = ui->held_ch;
+            uint32_t dur    = now_ms - ui->bk_down_ms;
+            ui->held_ch = -1;
+            if (!ui->bk_used_while_held && dur < S1_BK_HOLD_MS) {
+                if (ui->selected_ch == released) {
+                    ui->selected_ch = -1;
+                    if (ui->k_mode == S1_KMODE_AFB) {
+                        ui->k_mode   = S1_KMODE_LEVELS;
+                        ui->afb_edit = 0u;
+                    }
+                    s1_ui_hud(ui, "SCOPE: MASTER", now_ms);
+                } else {
+                    ui->selected_ch = released;
+                    char msg[40];
+                    snprintf(msg, sizeof(msg), "SELECTED CH%d", (int)released + 1);
+                    s1_ui_hud(ui, msg, now_ms);
+                }
             }
         }
     }
 
     int8_t scope = s1_ui_active_scope(ui);
 
-    /* Track whether user interacted while holding a Black Key (turns it into momentary peek) */
-    bool any_activity = (k_press != 0u) || (pressed != 0u);
-    for (uint32_t e = 0; e < S1_ENC_COUNT; e++) {
-        if (in->enc[e] != 0) any_activity = true;
-    }
-    if (ui->held_ch >= 0 && any_activity) {
-        /* Don't count the Black Key's own initial press as activity */
-        uint32_t bk_bit = 1u << s1_ch_black_keys[ui->held_ch];
-        if ((k_press & ~bk_bit) != 0u || pressed != 0u ||
-            in->enc[S1_ENC_K1] || in->enc[S1_ENC_K2] || in->enc[S1_ENC_K3] || in->enc[S1_ENC_K4] ||
-            in->enc[S1_ENC_SELECT] || in->enc[S1_ENC_ALGO] || in->enc[S1_ENC_PRESETS]) {
-            ui->bk_used_while_held = 1u;
+    if (ui->k_mode != S1_KMODE_VOC) {
+        /* Track whether user interacted while holding a Black Key (turns it into momentary peek) */
+        bool any_activity = (k_press != 0u) || (pressed != 0u);
+        for (uint32_t e = 0; e < S1_ENC_COUNT; e++) {
+            if (in->enc[e] != 0) any_activity = true;
         }
-    }
-
-    /* ---- White Keys (Focus FX for K1-K4 editing; Long-press >= 550 ms resets FX to 0%) ---- */
-    int8_t cur_wk = -1;
-    for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
-        uint32_t bit = 1u << s1_fx_white_keys[fx];
-        if (k_press & bit) {
-            ui->focused_fx     = fx;
-            ui->k_mode         = S1_KMODE_FX;
-            ui->afb_edit       = 0u;
-            ui->env_held       = 0u;
-            ui->wk_held        = (int8_t)fx;
-            ui->wk_down_ms     = now_ms;
-            ui->wk_reset_fired = 0u;
-            char msg[40];
-            if (scope >= 0) {
-                snprintf(msg, sizeof(msg), "CH%d FX: %s", (int)scope + 1, s1_fx_name(fx));
-            } else {
-                snprintf(msg, sizeof(msg), "MST FX: %s", s1_fx_name(fx));
+        if (ui->held_ch >= 0 && any_activity) {
+            /* Don't count the Black Key's own initial press as activity */
+            uint32_t bk_bit = 1u << s1_ch_black_keys[ui->held_ch];
+            if ((k_press & ~bk_bit) != 0u || pressed != 0u ||
+                in->enc[S1_ENC_K1] || in->enc[S1_ENC_K2] || in->enc[S1_ENC_K3] || in->enc[S1_ENC_K4] ||
+                in->enc[S1_ENC_SELECT] || in->enc[S1_ENC_ALGO] || in->enc[S1_ENC_PRESETS]) {
+                ui->bk_used_while_held = 1u;
             }
-            s1_ui_hud(ui, msg, now_ms);
-            cur_wk = (int8_t)fx;
-            break;
         }
-    }
-    if (cur_wk < 0 && ui->wk_held >= 0) {
-        uint32_t bit = 1u << s1_fx_white_keys[ui->wk_held];
-        if (k_down & bit) {
-            if (!ui->wk_reset_fired && (uint32_t)(now_ms - ui->wk_down_ms) >= S1_LONG_PRESS_MS) {
-                ui->wk_reset_fired = 1u;
-                s1_mixer_reset_fx(mix, scope, (uint8_t)ui->wk_held);
+
+        /* ---- White Keys (Focus FX for K1-K4 editing; Long-press >= 550 ms resets FX to 0%) ---- */
+        int8_t cur_wk = -1;
+        for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
+            uint32_t bit = 1u << s1_fx_white_keys[fx];
+            if (k_press & bit) {
+                ui->focused_fx     = fx;
+                ui->k_mode         = S1_KMODE_FX;
+                ui->afb_edit       = 0u;
+                ui->env_held       = 0u;
+                ui->wk_held        = (int8_t)fx;
+                ui->wk_down_ms     = now_ms;
+                ui->wk_reset_fired = 0u;
                 char msg[40];
                 if (scope >= 0) {
-                    snprintf(msg, sizeof(msg), "CH%d %s RESET", (int)scope + 1, s1_fx_tag((uint8_t)ui->wk_held));
+                    snprintf(msg, sizeof(msg), "CH%d FX: %s", (int)scope + 1, s1_fx_name(fx));
                 } else {
-                    snprintf(msg, sizeof(msg), "MST %s RESET", s1_fx_tag((uint8_t)ui->wk_held));
+                    snprintf(msg, sizeof(msg), "MST FX: %s", s1_fx_name(fx));
                 }
                 s1_ui_hud(ui, msg, now_ms);
+                cur_wk = (int8_t)fx;
+                break;
             }
-        } else {
-            ui->wk_held        = -1;
-            ui->wk_reset_fired = 0u;
+        }
+        if (cur_wk < 0 && ui->wk_held >= 0) {
+            uint32_t bit = 1u << s1_fx_white_keys[ui->wk_held];
+            if (k_down & bit) {
+                if (!ui->wk_reset_fired && (uint32_t)(now_ms - ui->wk_down_ms) >= S1_LONG_PRESS_MS) {
+                    ui->wk_reset_fired = 1u;
+                    s1_mixer_reset_fx(mix, scope, (uint8_t)ui->wk_held);
+                    char msg[40];
+                    if (scope >= 0) {
+                        snprintf(msg, sizeof(msg), "CH%d %s RESET", (int)scope + 1, s1_fx_tag((uint8_t)ui->wk_held));
+                    } else {
+                        snprintf(msg, sizeof(msg), "MST %s RESET", s1_fx_tag((uint8_t)ui->wk_held));
+                    }
+                    s1_ui_hud(ui, msg, now_ms);
+                }
+            } else {
+                ui->wk_held        = -1;
+                ui->wk_reset_fired = 0u;
+            }
         }
     }
 
@@ -306,6 +381,7 @@ void s1_ui_process_input(s1_ui_t *ui,
                 ui->afb_edit = 0u;
                 s1_ui_hud(ui, "K1-4: FX EDIT", now_ms);
             } else {
+                if (ui->env_prev_mode == S1_KMODE_VOC) voc_exit(ui, mix, S1_KMODE_LEVELS);
                 ui->k_mode   = S1_KMODE_LEVELS;
                 ui->afb_edit = 0u;
                 s1_ui_hud(ui, "K1-4: MIX LEVELS", now_ms);
@@ -318,6 +394,7 @@ void s1_ui_process_input(s1_ui_t *ui,
 
     /* ---- FX Button (Return K1-K4 directly to last focused FX) ---- */
     if (pressed & (1u << S1_BTN_FX)) {
+        if (ui->k_mode == S1_KMODE_VOC) voc_exit(ui, mix, S1_KMODE_FX);
         ui->k_mode   = S1_KMODE_FX;
         ui->afb_edit = 0u;
         ui->env_held = 0u;
@@ -330,11 +407,38 @@ void s1_ui_process_input(s1_ui_t *ui,
         s1_ui_hud(ui, msg, now_ms);
     }
 
+    /* ---- LFO Button = Toggle Channel Vocoder Mode ---- */
+    if (pressed & (1u << S1_BTN_LFO)) {
+        ui->env_held = 0u;
+        ui->afb_edit = 0u;
+        if (ui->k_mode == S1_KMODE_VOC) {
+            voc_exit(ui, mix, ui->voc_prev_mode);
+            s1_ui_hud(ui, "VOCODER OFF", now_ms);
+        } else {
+            int8_t vch = (scope >= 0) ? scope : pick_first_active_ch(mix);
+            ui->selected_ch     = vch;
+            ui->held_ch         = -1;
+            ui->wk_held         = -1;
+            ui->voc_prev_mode   = ui->k_mode;
+            ui->k_mode          = S1_KMODE_VOC;
+            ui->voc_hold        = 0u;
+            ui->voc_latch_wmask = 0u;
+            ui->voc_last_wkey   = 0u;
+            mix->voc_ch         = vch;
+            s1_voc_reset_state(&mix->voc_st);
+            voc_sync_notes(ui, mix, k_down);
+            char msg[40];
+            snprintf(msg, sizeof(msg), "CH%d VOCODER", (int)vch + 1);
+            s1_ui_hud(ui, msg, now_ms);
+        }
+    }
+
     /* ---- Dedicated Anti-Feedback Button (EDIT): toggle K1-K4 Anti-FB; long-press resets ---- */
     if (pressed & (1u << S1_BTN_EDIT)) {
         ui->edit_down_ms     = now_ms;
         ui->edit_reset_fired = 0u;
         ui->env_held         = 0u;
+        if (ui->k_mode == S1_KMODE_VOC) voc_exit(ui, mix, S1_KMODE_AFB);
         if (ui->k_mode == S1_KMODE_AFB) {
             ui->k_mode   = S1_KMODE_FX;
             ui->afb_edit = 0u;
@@ -419,6 +523,7 @@ void s1_ui_process_input(s1_ui_t *ui,
     if (pressed & (1u << S1_BTN_REC)) {
         if (scope >= 0) {
             s1_mixer_reset_channel(mix, (uint8_t)scope);
+            if (ui->k_mode == S1_KMODE_VOC) voc_sync_notes(ui, mix, k_down);
             char msg[40];
             snprintf(msg, sizeof(msg), "CH%d RESET", (int)scope + 1);
             s1_ui_hud(ui, msg, now_ms);
@@ -447,8 +552,17 @@ void s1_ui_process_input(s1_ui_t *ui,
         s1_ui_hud(ui, msg, now_ms);
     }
 
+    s1_kmode_t km = s1_ui_active_kmode(ui);
+    int8_t vch = (mix->voc_ch >= 0 && mix->voc_ch < (int8_t)S1_MAX_CH) ? mix->voc_ch : scope;
+
     if (in->enc[S1_ENC_SELECT] != 0) {
-        if (scope >= 0) {
+        if (km == S1_KMODE_VOC && vch >= 0) {
+            int v = clamp_i((int)mix->ch[vch].voc.mix + (int)in->enc[S1_ENC_SELECT] * 16, 0, 255);
+            mix->ch[vch].voc.mix = (uint8_t)v;
+            char msg[40];
+            snprintf(msg, sizeof(msg), "VOC MIX %u%%", (unsigned)((v * 100 + 127) / 255));
+            s1_ui_hud(ui, msg, now_ms);
+        } else if (scope >= 0) {
             int v = clamp_i((int)mix->ch[scope].level + (int)in->enc[S1_ENC_SELECT] * 8, 0, 255);
             mix->ch[scope].level = (uint8_t)v;
             char msg[40];
@@ -464,7 +578,14 @@ void s1_ui_process_input(s1_ui_t *ui,
     }
 
     if (in->enc[S1_ENC_ALGO] != 0) {
-        if (scope >= 0) {
+        if (km == S1_KMODE_VOC && vch >= 0) {
+            int8_t oct = (int8_t)clamp_i((int)mix->ch[vch].voc.octave + (int)in->enc[S1_ENC_ALGO], -1, 1);
+            mix->ch[vch].voc.octave = oct;
+            voc_sync_notes(ui, mix, k_down);
+            char msg[40];
+            snprintf(msg, sizeof(msg), "VOC OCT %+d", (int)oct);
+            s1_ui_hud(ui, msg, now_ms);
+        } else if (scope >= 0) {
             mix->ch[scope].pan = (int8_t)clamp_i((int)mix->ch[scope].pan + (int)in->enc[S1_ENC_ALGO] * 4, -64, 64);
             char pbuf[12], msg[40];
             fmt_pan(mix->ch[scope].pan, pbuf, sizeof(pbuf));
@@ -479,14 +600,31 @@ void s1_ui_process_input(s1_ui_t *ui,
         }
     }
 
-    /* K1..K4 -> 4-ch Mix Levels (ENV), focused FX params (FX), or Anti-FB (EDIT) */
-    s1_kmode_t km = s1_ui_active_kmode(ui);
+    /* K1..K4 -> 4-ch Mix Levels (ENV), focused FX params (FX), Anti-FB (EDIT), or Vocoder (LFO) */
     const uint8_t k_enc[S1_FX_PARAMS] = { S1_ENC_K1, S1_ENC_K2, S1_ENC_K3, S1_ENC_K4 };
     for (uint8_t p = 0; p < S1_FX_PARAMS; p++) {
         int8_t d = in->enc[k_enc[p]];
         if (d == 0) continue;
         if (ui->env_held) ui->env_used_while_held = 1u;
-        if (km == S1_KMODE_LEVELS) {
+        if (km == S1_KMODE_VOC && vch >= 0) {
+            s1_voc_cfg_t *vc = &mix->ch[vch].voc;
+            char msg[40];
+            if (p == 0u) {
+                vc->carrier = (uint8_t)wrap_i((int)vc->carrier + (int)d, (int)S1_VOC_CAR_COUNT);
+                snprintf(msg, sizeof(msg), "VOC CAR: %s", s1_voc_carrier_name(vc->carrier));
+            } else if (p == 1u) {
+                vc->root = (uint8_t)wrap_i((int)vc->root + (int)d, 12);
+                snprintf(msg, sizeof(msg), "VOC ROOT: %s", s1_voc_root_name(vc->root));
+            } else if (p == 2u) {
+                vc->scale = (uint8_t)wrap_i((int)vc->scale + (int)d, (int)S1_VOC_SCL_COUNT);
+                snprintf(msg, sizeof(msg), "VOC SCL: %s", s1_voc_scale_name(vc->scale));
+            } else {
+                vc->chord = (uint8_t)wrap_i((int)vc->chord + (int)d, (int)S1_VOC_CHD_COUNT);
+                snprintf(msg, sizeof(msg), "VOC CHD: %s", s1_voc_chord_name(vc->chord));
+            }
+            voc_sync_notes(ui, mix, k_down);
+            s1_ui_hud(ui, msg, now_ms);
+        } else if (km == S1_KMODE_LEVELS) {
             int v = clamp_i((int)mix->ch[p].level + s1_fader_delta(d), 0, 255);
             mix->ch[p].level = (uint8_t)v;
             char msg[40];
@@ -533,12 +671,13 @@ void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, s1_leds_t *led
     leds->btn[S1_BTN_OCT_M] = (ui->screen == S1_SCR_USB_TECH) ? 2u : 1u;
     leds->btn[S1_BTN_OCT_P] = (ui->screen == S1_SCR_USB_TECH) ? 2u : 1u;
 
-    /* K1..K4 mode indicator buttons (ENV = Levels, FX = Focused FX, EDIT = Anti-Feedback) */
+    /* K1..K4 mode indicator buttons (ENV = Levels, FX = Focused FX, EDIT = Anti-FB, LFO = Vocoder) */
     s1_kmode_t km = s1_ui_active_kmode(ui);
     bool afb_on = (scope >= 0) ? (mix->ch[scope].afb.p[0] > 0u) : false;
     leds->btn[S1_BTN_ENV]  = (km == S1_KMODE_LEVELS) ? 2u : 1u;
     leds->btn[S1_BTN_FX]   = (km == S1_KMODE_FX)     ? 2u : 1u;
     leds->btn[S1_BTN_EDIT] = (km == S1_KMODE_AFB || afb_on) ? 2u : 1u;
+    leds->btn[S1_BTN_LFO]  = (ui->k_mode == S1_KMODE_VOC) ? 2u : 1u;
 
     /* SEQ = MIDI Clock run indicator (pulses bright on each beat while running) */
     if (mix->bpm_running) {
@@ -587,19 +726,39 @@ void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, s1_leds_t *led
         }
     }
 
-    /* First 9 White Keys = FX status & K1..K4 focus on active scope (selected/held CH or Master):
-     * - enabled (p[0] > 0): 2 (full bright)
-     * - focused in FX mode (disabled / 0%): 1 (faint glow)
-     * - off otherwise: 0 */
-    uint16_t active_fx = s1_mixer_bus_fx_mask(mix, scope);
-    for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
-        uint8_t k = s1_fx_white_keys[fx];
-        if (active_fx & S1_FX_BIT(fx)) {
-            leds->key[k] = 2u;
-        } else if (km == S1_KMODE_FX && fx == ui->focused_fx) {
-            leds->key[k] = 1u;
-        } else {
-            leds->key[k] = 0u;
+    if (ui->k_mode == S1_KMODE_VOC) {
+        /* Vocoder Keyboard: rightmost black key = HOLD (1 dim / 2 latched);
+         * 16 white keys = root hints (1 dim) + playing notes/chords (2 bright) */
+        leds->key[S1_VOC_HOLD_KEY] = ui->voc_hold ? 2u : 1u;
+        uint16_t held_w = extract_wkey_mask(ui->prev_keys);
+        uint16_t act_w  = ui->voc_hold ? (ui->voc_latch_wmask | held_w) : held_w;
+        uint8_t vch = (mix->voc_ch >= 0 && mix->voc_ch < (int8_t)S1_MAX_CH)
+                          ? (uint8_t)mix->voc_ch : 0u;
+        for (uint8_t w = 0u; w < S1_VOC_WHITE_KEYS; w++) {
+            uint8_t k = s1_voc_white_keys[w];
+            if (act_w & (uint16_t)(1u << w)) {
+                leds->key[k] = 2u;
+            } else if (s1_voc_is_root_wkey(&mix->ch[vch].voc, w)) {
+                leds->key[k] = 1u;
+            } else {
+                leds->key[k] = 0u;
+            }
+        }
+    } else {
+        /* First 9 White Keys = FX status & K1..K4 focus on active scope (selected/held CH or Master):
+         * - enabled (p[0] > 0): 2 (full bright)
+         * - focused in FX mode (disabled / 0%): 1 (faint glow)
+         * - off otherwise: 0 */
+        uint16_t active_fx = s1_mixer_bus_fx_mask(mix, scope);
+        for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
+            uint8_t k = s1_fx_white_keys[fx];
+            if (active_fx & S1_FX_BIT(fx)) {
+                leds->key[k] = 2u;
+            } else if (km == S1_KMODE_FX && fx == ui->focused_fx) {
+                leds->key[k] = 1u;
+            } else {
+                leds->key[k] = 0u;
+            }
         }
     }
 }
@@ -830,6 +989,11 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
         if (mc->afb.p[0] > 0u) {
             s1_fill(fb, bx, cy + 2, 17, 9, s1_rgb(28, 88, 92));
             s1_text(fb, bx + 3, cy + 3, "FB", acc, 1);
+            bx += 19;
+        }
+        if (mix->voc_ch == (int8_t)ch) {
+            s1_fill(fb, bx, cy + 2, 23, 9, s1_rgb(120, 46, 175));
+            s1_text(fb, bx + 3, cy + 3, "VOC", fg, 1);
         }
 
         char pbuf[8], rbuf[16];
@@ -886,14 +1050,20 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
     {
         int py = 209;
         bool hud_on = (ui->hud_msg[0] != '\0' && (int32_t)(ui->hud_until_ms - now_ms) > 0);
-        uint16_t strip_brd = (km == S1_KMODE_AFB) ? cyan :
+        uint16_t mag = s1_rgb(210, 120, 255);
+        uint16_t strip_brd = (km == S1_KMODE_VOC) ? mag :
+                             (km == S1_KMODE_AFB) ? cyan :
                              (km == S1_KMODE_LEVELS || hud_on) ? acc : brd_on;
         s1_fill(fb, 6, py, 228, 29, s1_rgb(13, 24, 28));
         s1_rect(fb, 6, py, 228, 29, strip_brd);
 
+        int8_t vch = (mix->voc_ch >= 0 && mix->voc_ch < (int8_t)S1_MAX_CH) ? mix->voc_ch : 0;
         char title[24];
         uint16_t title_col = amber;
-        if (km == S1_KMODE_LEVELS) {
+        if (km == S1_KMODE_VOC) {
+            snprintf(title, sizeof(title), "CH%d VOC", (int)vch + 1);
+            title_col = mag;
+        } else if (km == S1_KMODE_LEVELS) {
             snprintf(title, sizeof(title),
                      (ui->env_held && ui->k_mode != S1_KMODE_LEVELS) ? "LEVELS (HOLD)" : "MIX LEVELS");
             title_col = acc;
@@ -909,6 +1079,13 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
 
         if (hud_on) {
             s1_text(fb, 94, py + 3, ui->hud_msg, fg, 1);
+        } else if (km == S1_KMODE_VOC) {
+            const s1_voc_cfg_t *vc = &mix->ch[vch].voc;
+            char vinfo[28];
+            unsigned mpct = (unsigned)(((int)vc->mix * 100 + 127) / 255);
+            snprintf(vinfo, sizeof(vinfo), "%s:%u%% O:%+d",
+                     ui->voc_hold ? "HLD" : "MIX", mpct, (int)vc->octave);
+            s1_text(fb, 118, py + 3, vinfo, ui->voc_hold ? amber : dim, 1);
         } else {
             const char *hint = (km == S1_KMODE_LEVELS) ? "FX/KEY:FX EDIT" :
                                (km == S1_KMODE_AFB)    ? "HOLD EDIT:RST"  : "HOLD KEY:RST";
@@ -919,6 +1096,15 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
         for (uint8_t p = 0; p < S1_FX_PARAMS; p++) {
             int kx = 10 + (int)p * 56;
             char vbuf[12], cell[16];
+            if (km == S1_KMODE_VOC) {
+                const s1_voc_cfg_t *vc = &mix->ch[vch].voc;
+                if (p == 0u)      snprintf(cell, sizeof(cell), "CAR:%s", s1_voc_carrier_name(vc->carrier));
+                else if (p == 1u) snprintf(cell, sizeof(cell), "RT:%s",  s1_voc_root_name(vc->root));
+                else if (p == 2u) snprintf(cell, sizeof(cell), "SC:%s",  s1_voc_scale_name(vc->scale));
+                else              snprintf(cell, sizeof(cell), "CH:%s",  s1_voc_chord_name(vc->chord));
+                s1_text(fb, kx, py + 16, cell, (p == 0u) ? mag : fg, 1);
+                continue;
+            }
             if (km == S1_KMODE_LEVELS) {
                 unsigned pct = (unsigned)(((int)mix->ch[p].level * 100 + 100) / 200);
                 snprintf(cell, sizeof(cell), "C%u:%3u%%", (unsigned)(p + 1u), pct);

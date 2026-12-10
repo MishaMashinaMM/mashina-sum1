@@ -35,6 +35,14 @@ typedef struct {
     uint8_t  fx[S1_FX_COUNT][S1_FX_PARAMS];/* 9 stackable FX slots K1..K4 */
 } s1_store_profile_t;
 
+/* 4-byte packed per-device vocoder config (backwards-compatible in reserved1) */
+typedef struct {
+    uint8_t mix;         /* 0..255 */
+    uint8_t carrier_oct; /* bits 0..3: carrier (0..6), bits 4..5: oct + 1 (0..2) */
+    uint8_t root_scale;  /* bits 0..3: root (0..11), bits 4..7: scale (0..7) */
+    uint8_t chord_flags; /* bits 0..3: chord (0..6), bit 7 (0x80): valid */
+} s1_store_voc_t;
+
 /* 1024-byte flash commit slot (fits 4 per 4 KiB sector) */
 typedef struct {
     uint32_t           magic;       /* S1_STORE_MAGIC */
@@ -48,8 +56,9 @@ typedef struct {
     int8_t             master_pan;  /* -64..+64 */
     uint8_t            reserved0[2];
     uint8_t            master_fx[S1_FX_COUNT][S1_FX_PARAMS];
-    s1_store_profile_t profiles[S1_STORE_MAX_PROFILES]; /* offset 56, 896 bytes */
-    uint8_t            reserved1[68];
+    s1_store_profile_t profiles[S1_STORE_MAX_PROFILES];     /* offset 56, 896 bytes */
+    s1_store_voc_t     voc_profiles[S1_STORE_MAX_PROFILES]; /* offset 952, 64 bytes */
+    uint8_t            reserved1[4];
     uint32_t           crc32;       /* IEEE CRC-32 of bytes [0..1019] */
 } s1_store_blob_t;
 

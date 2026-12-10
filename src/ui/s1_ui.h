@@ -14,7 +14,8 @@
 typedef enum {
     S1_KMODE_LEVELS = 0, /* ENV:  K1..K4 = CH1..CH4 volumes (default on boot) */
     S1_KMODE_FX     = 1, /* FX:   K1..K4 = focused FX params */
-    S1_KMODE_AFB    = 2  /* EDIT: K1..K4 = per-channel Anti-Feedback */
+    S1_KMODE_AFB    = 2, /* EDIT: K1..K4 = per-channel Anti-Feedback */
+    S1_KMODE_VOC    = 3  /* LFO:  Polyphonic channel vocoder + white-key melody */
 } s1_kmode_t;
 
 enum {
@@ -51,9 +52,11 @@ enum {
 #define S1_BK_HOLD_MS       350u   /* black key held >= 350 ms -> momentary peek */
 #define S1_LONG_PRESS_MS    550u   /* white key / EDIT held >= 550 ms -> reset FX/AFB */
 
-/* First 4 black keys select inputs CH1..CH4; first 9 white keys focus/reset FX 0..8 */
+/* First 4 black keys select inputs CH1..CH4; first 9 white keys focus/reset FX 0..8;
+ * all 16 white keys play notes/chords when Vocoder mode (LFO) is active */
 extern const uint8_t s1_ch_black_keys[S1_MAX_CH];
 extern const uint8_t s1_fx_white_keys[S1_FX_COUNT];
+extern const uint8_t s1_voc_white_keys[S1_VOC_WHITE_KEYS];
 
 typedef enum {
     S1_SCR_MIXER    = 0,  /* Home: 4-ch mixer + Master + FX strips + K1-4 HUD */
@@ -177,6 +180,12 @@ typedef struct {
     uint8_t     wk_reset_fired;
     uint32_t    edit_down_ms;
     uint8_t     edit_reset_fired;
+
+    /* Vocoder mode state (LFO button + HOLD right-most black key + 16 white keys) */
+    uint8_t     voc_hold;
+    uint16_t    voc_latch_wmask;
+    uint8_t     voc_last_wkey;
+    s1_kmode_t  voc_prev_mode;
 
     /* Tap-tempo state (ARP button) */
     uint32_t    last_tap_ms;
