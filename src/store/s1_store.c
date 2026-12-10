@@ -4,9 +4,42 @@
 #include "s1_store.h"
 #include <string.h>
 
-_Static_assert(sizeof(s1_store_profile_t) == 56u, "profile size must be 56B");
+#define S1_STORE_FX_V1 9u
+
+typedef struct {
+    uint64_t dev_id;
+    uint32_t seq;
+    uint8_t  level;
+    int8_t   pan;
+    uint8_t  mute;
+    uint8_t  solo;
+    uint8_t  afb[S1_FX_PARAMS];
+    uint8_t  fx[S1_STORE_FX_V1][S1_FX_PARAMS];
+} s1_store_profile_v1_t;
+
+typedef struct {
+    uint32_t              magic;
+    uint16_t              version;
+    uint16_t              size;
+    uint32_t              seq;
+    uint16_t              bpm;
+    uint8_t               master_vol;
+    uint8_t               master_trim;
+    uint8_t               master_mute;
+    int8_t                master_pan;
+    uint8_t               reserved0[2];
+    uint8_t               master_fx[S1_STORE_FX_V1][S1_FX_PARAMS];
+    s1_store_profile_v1_t profiles[S1_STORE_MAX_PROFILES];
+    s1_store_voc_t        voc_profiles[S1_STORE_MAX_PROFILES];
+    uint8_t               reserved1[4];
+    uint32_t              crc32;
+} s1_store_blob_v1_t;
+
+_Static_assert(sizeof(s1_store_profile_v1_t) == 56u, "v1 profile size must be 56B");
+_Static_assert(sizeof(s1_store_blob_v1_t) == S1_STORE_SLOT_SIZE_V1, "v1 store blob must be 1024B");
+_Static_assert(sizeof(s1_store_profile_t) == 64u, "profile size must be 64B");
 _Static_assert(sizeof(s1_store_voc_t) == 4u, "voc profile must be 4B");
-_Static_assert(sizeof(s1_store_blob_t) == S1_STORE_SLOT_SIZE, "store blob must be 1024B");
+_Static_assert(sizeof(s1_store_blob_t) == S1_STORE_SLOT_SIZE, "store blob must be 2048B");
 
 static uint32_t s1_store_crc32(const void *data, size_t len) {
     const uint8_t *p = (const uint8_t *)data;
@@ -55,6 +88,63 @@ static bool s1_store_blob_valid(const s1_store_blob_t *b) {
     if (b->size != S1_STORE_SLOT_SIZE) return false;
     uint32_t want = s1_store_crc32(b, offsetof(s1_store_blob_t, crc32));
     return b->crc32 == want;
+}
+
+static bool s1_store_blob_v1_valid(const s1_store_blob_v1_t *b) {
+    if (b->magic != S1_STORE_MAGIC) return false;
+    if (b->version != S1_STORE_VERSION_V1) return false;
+    if (b->size != S1_STORE_SLOT_SIZE_V1) return false;
+    uint32_t want = s1_store_crc32(b, offsetof(s1_store_blob_v1_t, crc32));
+    return b->crc32 == want;
+}
+
+static void s1_store_migrate_v1(const s1_store_blob_v1_t *v1, s1_store_blob_t *out) {
+    memset(out, 0, sizeof(*out));
+    out->magic       = S1_STORE_MAGIC;
+    out->version     = S1_STORE_VERSION;
+    out->size        = S1_STORE_SLOT_SIZE;
+    out->seq         = v1->seq;
+    out->bpm         = v1->bpm;
+    out->master_vol  = v1->master_vol;
+    out->master_trim = v1->master_trim;
+    out->master_mute = v1->master_mute;
+    out->master_pan  = v1->master_pan;
+
+    for (uint8_t f = 0u; f < S1_STORE_FX_V1; f++) {
+        for (uint8_t k = 0u; k < S1_FX_PARAMS; k++) {
+            out->master_fx[f][k] = v1->master_fx[f][k];
+        }
+    }
+    s1_fx_slot_t tmp_slot;
+    s1_mixer_reset_fx_slot(&tmp_slot, S1_FX_TUNE);
+    for (uint8_t k = 0u; k < S1_FX_PARAMS; k++) {
+        out->master_fx[S1_FX_TUNE][k] = tmp_slot.p[k];
+    }
+
+    for (uint8_t i = 0u; i < S1_STORE_MAX_PROFILES; i++) {
+        const s1_store_profile_v1_t *sp = &v1->profiles[i];
+        s1_store_profile_t *dp = &out->profiles[i];
+        dp->dev_id = sp->dev_id;
+        dp->seq    = sp->seq;
+        dp->level  = sp->level;
+        dp->pan    = sp->pan;
+        dp->mute   = sp->mute;
+        dp->solo   = sp->solo;
+        for (uint8_t k = 0u; k < S1_FX_PARAMS; k++) {
+            dp->afb[k] = sp->afb[k];
+        }
+        for (uint8_t f = 0u; f < S1_STORE_FX_V1; f++) {
+            for (uint8_t k = 0u; k < S1_FX_PARAMS; k++) {
+                dp->fx[f][k] = sp->fx[f][k];
+            }
+        }
+        if (sp->dev_id != 0ULL) {
+            for (uint8_t k = 0u; k < S1_FX_PARAMS; k++) {
+                dp->fx[S1_FX_TUNE][k] = tmp_slot.p[k];
+            }
+        }
+        out->voc_profiles[i] = v1->voc_profiles[i];
+    }
 }
 
 static uint64_t fnv1a_byte(uint64_t h, uint8_t b) {
@@ -142,6 +232,35 @@ bool s1_store_load(s1_store_t *st) {
                 best_slot = slot;
                 found     = true;
             }
+        }
+    }
+
+    if (!found) {
+        s1_store_blob_v1_t v1_cand, v1_best;
+        uint32_t v1_seq = 0u;
+        uint8_t v1_sec = 0u;
+        bool v1_found = false;
+        uint32_t v1_per_sec = S1_STORE_SECTOR_SIZE / S1_STORE_SLOT_SIZE_V1;
+
+        for (uint8_t sec = 0; sec < 2u; sec++) {
+            uint32_t base = s1_store_sec_addr(sec);
+            for (uint32_t slot = 0u; slot < v1_per_sec; slot++) {
+                uint32_t off = base + slot * S1_STORE_SLOT_SIZE_V1;
+                if (st->io.read(off, (uint8_t *)&v1_cand, sizeof(v1_cand), st->io.ctx) != 0) continue;
+                if (!s1_store_blob_v1_valid(&v1_cand)) continue;
+                if (!v1_found || v1_cand.seq >= v1_seq) {
+                    v1_best  = v1_cand;
+                    v1_seq   = v1_cand.seq;
+                    v1_sec   = sec;
+                    v1_found = true;
+                }
+            }
+        }
+        if (v1_found) {
+            s1_store_migrate_v1(&v1_best, &st->blob);
+            best_sec  = v1_sec;
+            best_slot = (uint8_t)(S1_STORE_SLOTS_PER_SEC - 1u); /* next save rolls to alternate sector */
+            found     = true;
         }
     }
 
@@ -310,6 +429,7 @@ void s1_store_capture_channel(s1_store_t *st, const s1_mixer_t *m, uint8_t ch, u
             pr->fx[f][k] = c->fx[f].p[k];
         }
     }
+    memset(pr->pad, 0, sizeof(pr->pad));
     pack_voc(&c->voc, &st->blob.voc_profiles[target]);
 }
 
@@ -496,6 +616,10 @@ int s1_store_save(s1_store_t *st) {
     st->blob.size    = S1_STORE_SLOT_SIZE;
     st->blob.seq     = st->has_valid ? (st->blob.seq + 1u) : 1u;
     memset(st->blob.reserved0, 0, sizeof(st->blob.reserved0));
+    memset(st->blob.pad_hdr, 0, sizeof(st->blob.pad_hdr));
+    for (uint8_t i = 0u; i < S1_STORE_MAX_PROFILES; i++) {
+        memset(st->blob.profiles[i].pad, 0, sizeof(st->blob.profiles[i].pad));
+    }
     memset(st->blob.reserved1, 0, sizeof(st->blob.reserved1));
     st->blob.crc32 = s1_store_crc32(&st->blob, offsetof(s1_store_blob_t, crc32));
 

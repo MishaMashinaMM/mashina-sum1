@@ -8,6 +8,7 @@
 #include "usb/uac_host_desc.h"
 #include "mix/s1_stream.h"
 #include "mix/s1_vocoder.h"
+#include "mix/s1_autotune.h"
 #include "mix/s1_mixer.h"
 #include "store/s1_store.h"
 #include "ui/s1_text.h"
@@ -650,7 +651,7 @@ static void test_mixer_fx_stress_and_headroom(void) {
     assert(out[255 * 2] > 6291456 && out[255 * 2] <= 8388607);
     assert(out[255 * 2 + 1] < -6291456 && out[255 * 2 + 1] >= -8388608);
 
-    /* 3. Stack all 9 FX + Anti-FB simultaneously at max on all channels + Master, then reset cleanly */
+    /* 3. Stack all 10 FX + Anti-FB simultaneously at max on all channels + Master, then reset cleanly */
     for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
         mix.ch[ch].afb.p[0] = 255u;
         mix.ch[ch].afb.p[1] = 255u;
@@ -1115,34 +1116,33 @@ static void test_store_persistence_and_usb_profiles(void) {
     assert(!s1_store_apply_channel(&st2, &mix2, 2u, id_c));
     assert(mix2.ch[2].level == 200u && mix2.ch[2].pan == 0 && mix2.ch[2].afb.p[0] == 0u && mix2.ch[2].fx[S1_FX_LPF].p[0] == 0u);
 
-    /* 5. Append slots 1..3 in SEC0, slots 0..3 in SEC1 (already 0xFF), then roll over to SEC0 with 1 erase */
-    for (uint32_t k = 2u; k <= 4u; k++) {
+    /* 5. Append slot 1 in SEC0, slots 0..1 in SEC1 (already 0xFF), then roll over to SEC0 with 1 erase */
+    mix2.bpm = 102u;
+    s1_store_capture_all(&st2, &mix2, NULL);
+    assert(s1_store_save(&st2) == 0);
+    assert(mf.erase_calls == 0u);
+    assert(st2.active_sec == 0u && st2.active_slot == 1u && st2.blob.seq == 2u);
+
+    for (uint32_t k = 3u; k <= 4u; k++) {
         mix2.bpm = (uint16_t)(100u + k);
         s1_store_capture_all(&st2, &mix2, NULL);
         assert(s1_store_save(&st2) == 0);
         assert(mf.erase_calls == 0u);
-        assert(st2.active_sec == 0u && st2.active_slot == k - 1u);
+        assert(st2.active_sec == 1u && st2.active_slot == k - 3u && st2.blob.seq == k);
     }
-    for (uint32_t k = 5u; k <= 8u; k++) {
-        mix2.bpm = (uint16_t)(100u + k);
-        s1_store_capture_all(&st2, &mix2, NULL);
-        assert(s1_store_save(&st2) == 0);
-        assert(mf.erase_calls == 0u);
-        assert(st2.active_sec == 1u && st2.active_slot == k - 5u && st2.blob.seq == k);
-    }
-    mix2.bpm = 109u;
+    mix2.bpm = 105u;
     s1_store_capture_all(&st2, &mix2, NULL);
     assert(s1_store_save(&st2) == 0);
     assert(mf.erase_calls == 1u && mf.before_erase_calls == 1u);
-    assert(st2.active_sec == 0u && st2.active_slot == 0u && st2.blob.seq == 9u);
+    assert(st2.active_sec == 0u && st2.active_slot == 0u && st2.blob.seq == 5u);
 
-    /* 6. Power-loss corruption of newest slot (SEC0 slot 0) falls back to seq=8 in SEC1 slot 3 */
+    /* 6. Power-loss corruption of newest slot (SEC0 slot 0) falls back to seq=4 in SEC1 slot 1 */
     mf.mem[16u] ^= 0x5Au;
     s1_store_t st3;
     s1_store_init(&st3, &io);
     assert(s1_store_load(&st3));
-    assert(st3.blob.seq == 8u && st3.active_sec == 1u && st3.active_slot == 3u);
-    assert(st3.blob.bpm == 108u);
+    assert(st3.blob.seq == 4u && st3.active_sec == 1u && st3.active_slot == 1u);
+    assert(st3.blob.bpm == 104u);
 
     /* 7. 16-profile LRU eviction */
     for (uint32_t i = 0u; i < 17u; i++) {
@@ -1207,6 +1207,118 @@ static void test_store_persistence_and_usb_profiles(void) {
     assert(mix2.ch[1].voc.mix == 255u && mix2.ch[1].voc.carrier == S1_VOC_CAR_SAW &&
            mix2.ch[1].voc.scale == S1_VOC_SCL_MAJ && mix2.ch[1].voc.chord == S1_VOC_CHD_OFF &&
            mix2.ch[1].voc.octave == 0);
+
+    /* 11. Automatic v1 (1024 B) -> v2 (2048 B) migration on load + safe rollover save */
+    {
+        typedef struct {
+            uint64_t dev_id;
+            uint32_t seq;
+            uint8_t  level;
+            int8_t   pan;
+            uint8_t  mute;
+            uint8_t  solo;
+            uint8_t  afb[S1_FX_PARAMS];
+            uint8_t  fx[9][S1_FX_PARAMS];
+        } test_v1_prof_t;
+        typedef struct {
+            uint32_t       magic;
+            uint16_t       version;
+            uint16_t       size;
+            uint32_t       seq;
+            uint16_t       bpm;
+            uint8_t        master_vol;
+            uint8_t        master_trim;
+            uint8_t        master_mute;
+            int8_t         master_pan;
+            uint8_t        reserved0[2];
+            uint8_t        master_fx[9][S1_FX_PARAMS];
+            test_v1_prof_t profiles[S1_STORE_MAX_PROFILES];
+            s1_store_voc_t voc_profiles[S1_STORE_MAX_PROFILES];
+            uint8_t        reserved1[4];
+            uint32_t       crc32;
+        } test_v1_blob_t;
+
+        mock_flash_t mf_v1;
+        memset(mf_v1.mem, 0xFF, sizeof(mf_v1.mem));
+        mf_v1.erase_calls = mf_v1.write_calls = mf_v1.before_erase_calls = mf_v1.lock_depth = 0u;
+        s1_store_io_t io_v1 = io;
+        io_v1.ctx = &mf_v1;
+
+        test_v1_blob_t b_old, b_new;
+        memset(&b_old, 0, sizeof(b_old));
+        b_old.magic   = S1_STORE_MAGIC;
+        b_old.version = S1_STORE_VERSION_V1;
+        b_old.size    = S1_STORE_SLOT_SIZE_V1;
+        b_old.seq     = 3u;
+        b_old.bpm     = 112u;
+        {
+            const uint8_t *p = (const uint8_t *)&b_old;
+            uint32_t crc = 0xFFFFFFFFu;
+            for (size_t i = 0; i < offsetof(test_v1_blob_t, crc32); i++) {
+                crc ^= p[i];
+                for (uint8_t b = 0; b < 8u; b++) crc = (crc >> 1) ^ (0xEDB88320u & -(crc & 1u));
+            }
+            b_old.crc32 = ~crc;
+        }
+
+        memset(&b_new, 0, sizeof(b_new));
+        b_new.magic   = S1_STORE_MAGIC;
+        b_new.version = S1_STORE_VERSION_V1;
+        b_new.size    = S1_STORE_SLOT_SIZE_V1;
+        b_new.seq     = 7u;
+        b_new.bpm     = 136u;
+        b_new.master_vol  = 210u;
+        b_new.master_trim = 190u;
+        b_new.master_fx[S1_FX_ECHO][0] = 88u;
+        b_new.profiles[0].dev_id = id_a;
+        b_new.profiles[0].seq    = 4u;
+        b_new.profiles[0].level  = 164u;
+        b_new.profiles[0].pan    = -16;
+        b_new.profiles[0].fx[S1_FX_LPF][0] = 132u;
+        b_new.voc_profiles[0].mix         = 200u;
+        b_new.voc_profiles[0].carrier_oct = (uint8_t)(S1_VOC_CAR_PLS | (2u << 4));
+        b_new.voc_profiles[0].root_scale  = (uint8_t)(4u | (S1_VOC_SCL_DOR << 4));
+        b_new.voc_profiles[0].chord_flags = (uint8_t)(S1_VOC_CHD_5TH | 0x80u);
+        {
+            const uint8_t *p = (const uint8_t *)&b_new;
+            uint32_t crc = 0xFFFFFFFFu;
+            for (size_t i = 0; i < offsetof(test_v1_blob_t, crc32); i++) {
+                crc ^= p[i];
+                for (uint8_t b = 0; b < 8u; b++) crc = (crc >> 1) ^ (0xEDB88320u & -(crc & 1u));
+            }
+            b_new.crc32 = ~crc;
+        }
+
+        memcpy(&mf_v1.mem[0], &b_new, sizeof(b_new));
+        memcpy(&mf_v1.mem[1024], &b_old, sizeof(b_old));
+
+        s1_store_t st_mig;
+        static s1_mixer_t mix_mig;
+        s1_store_init(&st_mig, &io_v1);
+        s1_mixer_init(&mix_mig);
+        assert(s1_store_load(&st_mig));
+        assert(st_mig.blob.version == S1_STORE_VERSION && st_mig.blob.size == S1_STORE_SLOT_SIZE);
+        assert(st_mig.blob.seq == 7u);
+        s1_store_apply_master(&st_mig, &mix_mig);
+        assert(mix_mig.bpm == 136u && mix_mig.master_vol == 210u && mix_mig.master_fx[S1_FX_ECHO].p[0] == 88u);
+        assert(s1_store_apply_channel(&st_mig, &mix_mig, 0u, id_a));
+        assert(mix_mig.ch[0].level == 164u && mix_mig.ch[0].pan == -16);
+        assert(mix_mig.ch[0].fx[S1_FX_LPF].p[0] == 132u);
+        assert(mix_mig.ch[0].fx[S1_FX_TUNE].p[0] == 0u && mix_mig.ch[0].fx[S1_FX_TUNE].p[1] == 38u);
+        assert(mix_mig.ch[0].voc.root == 4u && mix_mig.ch[0].voc.scale == S1_VOC_SCL_DOR &&
+               mix_mig.ch[0].voc.octave == 1);
+
+        /* Next save writes v2 cleanly to SEC1 slot 0 without erasing SEC0 */
+        mix_mig.ch[0].fx[S1_FX_TUNE].p[0] = 200u;
+        s1_store_capture_channel(&st_mig, &mix_mig, 0u, id_a);
+        assert(s1_store_save(&st_mig) == 0);
+        assert(st_mig.active_sec == 1u && st_mig.active_slot == 0u && st_mig.blob.seq == 8u);
+
+        s1_store_t st_mig2;
+        s1_store_init(&st_mig2, &io_v1);
+        assert(s1_store_load(&st_mig2));
+        assert(st_mig2.blob.seq == 8u && st_mig2.blob.profiles[0].fx[S1_FX_TUNE][0] == 200u);
+    }
 }
 
 static void test_vocoder_dsp_and_ui(void) {
@@ -1402,6 +1514,210 @@ static void test_vocoder_dsp_and_ui(void) {
     assert(mix.ch[1].fx[S1_FX_LPF].p[0] == 150u);
 }
 
+static int32_t gen_tri_sample(uint32_t *ph, uint32_t hz_x10, int32_t amp) {
+    uint32_t inc = (uint32_t)(((uint64_t)hz_x10 << 32) / 441000ULL);
+    *ph += inc;
+    uint32_t p = *ph >> 16; /* 0..65535 */
+    int32_t tri = (p < 32768u) ? ((int32_t)p - 16384) : (49152 - (int32_t)p);
+    return (tri * amp) >> 14;
+}
+
+static void test_autotune_dsp_and_ui(void) {
+    /* 1. Scale mask helper */
+    assert(s1_voc_scale_mask(0u, S1_VOC_SCL_CHR) == 0x0FFFu);
+    assert(s1_voc_scale_mask(0u, S1_VOC_SCL_MAJ) == 0x0AB5u); /* C D E F G A B */
+
+    /* 2. YIN pitch detection across BAS / ALT / SOP vocal ranges */
+    static s1_at_state_t st;
+    static s1_at_scratch_t scr;
+    s1_voc_cfg_t voc;
+    s1_voc_cfg_default(&voc);
+    volatile uint8_t params[4] = { 255u, 0u, 0u, 0u }; /* MIX=100%, SPD=0ms, HUM=0%, FLX=0% */
+
+    static const struct { int8_t oct; uint32_t hz_x10; uint8_t want_midi; } k_ranges[3] = {
+        { -1, 1100u, 45u }, /* BAS: A2 110.0 Hz */
+        {  0, 2616u, 60u }, /* ALT: C4 261.6 Hz */
+        {  1, 8800u, 81u }, /* SOP: A5 880.0 Hz */
+    };
+    for (uint8_t r = 0u; r < 3u; r++) {
+        s1_at_reset_state(&st);
+        voc.octave = k_ranges[r].oct;
+        uint32_t ph = 0u;
+        for (uint32_t n = 0u; n < 3200u; n++) {
+            int32_t s = gen_tri_sample(&ph, k_ranges[r].hz_x10, 14000);
+            int32_t sl = s, sr = s;
+            s1_at_process_sample(&st, &scr, params, &voc, &sl, &sr);
+            assert(sl >= -32767 && sl <= 32767 && sr >= -32767 && sr <= 32767);
+        }
+        assert(st.voiced == 1u);
+        assert(st.last_target_midi == k_ranges[r].want_midi);
+        assert(st.last_cents >= -4 && st.last_cents <= 4);
+    }
+
+    /* 3. Sharp off-pitch 455 Hz: in C Major snaps down to A4 (MIDI 69); in Chromatic snaps up to A#4 (MIDI 70) */
+    s1_at_reset_state(&st);
+    voc.octave = 0;
+    voc.root   = 0u;
+    voc.scale  = S1_VOC_SCL_MAJ;
+    {
+        uint32_t ph = 0u;
+        for (uint32_t n = 0u; n < 3200u; n++) {
+            int32_t s = gen_tri_sample(&ph, 4550u, 14000);
+            int32_t sl = s, sr = s;
+            s1_at_process_sample(&st, &scr, params, &voc, &sl, &sr);
+        }
+        assert(st.voiced == 1u && st.last_target_midi == 69u);
+        assert(st.shift_q8 < -100 && st.step_q16 < 65536u);
+    }
+    voc.scale = S1_VOC_SCL_CHR;
+    s1_at_reset_state(&st);
+    {
+        uint32_t ph = 0u;
+        for (uint32_t n = 0u; n < 3200u; n++) {
+            int32_t s = gen_tri_sample(&ph, 4550u, 14000);
+            int32_t sl = s, sr = s;
+            s1_at_process_sample(&st, &scr, params, &voc, &sl, &sr);
+        }
+        assert(st.voiced == 1u && st.last_target_midi == 70u);
+        assert(st.shift_q8 > 80 && st.step_q16 > 65536u);
+    }
+
+    /* 4. Unvoiced white noise -> voiced == 0, shift decays to 0, output bounded */
+    voc.scale = S1_VOC_SCL_MAJ;
+    {
+        uint32_t lfsr = 0xACE1u;
+        for (uint32_t n = 0u; n < 4000u; n++) {
+            lfsr ^= lfsr << 13; lfsr ^= lfsr >> 17; lfsr ^= lfsr << 5;
+            int32_t s = (int32_t)(int16_t)(lfsr & 0xFFFFu) >> 2;
+            int32_t sl = s, sr = s;
+            s1_at_process_sample(&st, &scr, params, &voc, &sl, &sr);
+            assert(sl >= -32767 && sl <= 32767);
+        }
+        assert(st.voiced == 0u && st.shift_q8 == 0 && st.step_q16 == 65536u);
+    }
+
+    /* 5. Retune Speed (SPD=0 snaps faster than SPD=200) and Humanize (relaxes long hold) */
+    s1_at_reset_state(&st);
+    params[1] = 200u;
+    {
+        uint32_t ph = 0u;
+        for (uint32_t n = 0u; n < 1800u; n++) {
+            int32_t s = gen_tri_sample(&ph, 4550u, 14000);
+            int32_t sl = s, sr = s;
+            s1_at_process_sample(&st, &scr, params, &voc, &sl, &sr);
+        }
+        assert(st.voiced == 1u && st.shift_q8 < 0 && st.shift_q8 > -120);
+    }
+    s1_at_reset_state(&st);
+    params[1] = 0u;
+    params[2] = 255u; /* HUM=100% */
+    {
+        uint32_t ph = 0u;
+        for (uint32_t n = 0u; n < 42000u; n++) {
+            int32_t s = gen_tri_sample(&ph, 4550u, 14000);
+            int32_t sl = s, sr = s;
+            s1_at_process_sample(&st, &scr, params, &voc, &sl, &sr);
+        }
+        assert(st.hold_frames > 80u);
+        assert(st.shift_q8 > -100 && st.shift_q8 < 0); /* Humanize relaxed full ~-148 Q8 shift */
+    }
+
+    /* 6. Flex-Tune detects smooth ~6 Hz vibrato and reduces correction strength */
+    s1_at_reset_state(&st);
+    params[1] = 0u;
+    params[2] = 0u;
+    params[3] = 255u; /* FLX=100% */
+    {
+        uint32_t ph = 0u;
+        for (uint32_t n = 0u; n < 24000u; n++) {
+            uint32_t m = n % 7200u;
+            int32_t offset = (m < 3600u) ? ((int32_t)m * 240 / 3600 - 120)
+                                         : (120 - ((int32_t)(m - 3600u) * 240 / 3600));
+            uint32_t hz_x10 = (uint32_t)(4400 + offset); /* +-47 cents smooth triangle vibrato */
+            int32_t s = gen_tri_sample(&ph, hz_x10, 14000);
+            int32_t sl = s, sr = s;
+            s1_at_process_sample(&st, &scr, params, &voc, &sl, &sr);
+        }
+        assert(st.vibrato_cnt >= 3u);
+    }
+
+    /* 7. UI / Mixer / LEDs / Vocoder-override integration */
+    static s1_mixer_t mix;
+    static s1_sched_t sched;
+    static s1_ui_t ui;
+    static uint16_t fb[S1_FB_W * S1_FB_H];
+    s1_sys_status_t sys;
+    s1_input_t in;
+    s1_ui_actions_t act;
+    s1_leds_t leds;
+
+    s1_mixer_init(&mix);
+    s1_sched_init(&sched, S1_POLL_BULK_EMU);
+    s1_ui_init(&ui);
+    memset(&sys, 0, sizeof(sys));
+    s1_ch_cfg_t c1 = { .addr = 2u, .ep = 1u, .interval = 1u, .channels = 1u, .subframe = 2u, .mps = 192u, .rate = 44100u, .hub_port = 1u };
+    assert(s1_sched_set_slot(&sched, 0u, &c1));
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+
+    /* Validate White Key 10 index is 16 (A4), disjoint from black keys */
+    assert(s1_fx_white_keys[S1_FX_TUNE] == 16u);
+    for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+        assert(s1_fx_white_keys[S1_FX_TUNE] != s1_ch_black_keys[ch]);
+    }
+
+    /* Pressing W10 from Master scope auto-selects CH1 */
+    memset(&in, 0, sizeof(in));
+    in.keys = (1u << s1_fx_white_keys[S1_FX_TUNE]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 100u, &act);
+    assert(s1_ui_active_scope(&ui) == 0 && ui.focused_fx == S1_FX_TUNE &&
+           s1_ui_active_kmode(&ui) == S1_KMODE_FX);
+
+    /* Release W10, turn K1 +10 -> TUN MIX = 80, W10 LED bright */
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_K1] = +10;
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 150u, &act);
+    assert(mix.ch[0].fx[S1_FX_TUNE].p[0] == 80u);
+    s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(leds.key[s1_fx_white_keys[S1_FX_TUNE]] == 2u);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 160u);
+    assert(fb[215 * S1_FB_W + 20] != 0u);
+
+    /* HOME returns to Master scope where TUN is unavailable/off */
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_HOME);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 200u, &act);
+    assert(s1_ui_active_scope(&ui) == -1 && ui.focused_fx != S1_FX_TUNE);
+    assert((s1_mixer_bus_fx_mask(&mix, -1) & S1_FX_BIT(S1_FX_TUNE)) == 0u);
+    s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(leds.key[s1_fx_white_keys[S1_FX_TUNE]] == 0u);
+
+    /* Re-select CH1, enter Vocoder (LFO) -> TUN yields while LFO active, resumes after LFO exit */
+    ui.selected_ch = 0;
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_LFO);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 250u, &act);
+    assert(mix.voc_ch == 0 && mix.ch[0].fx[S1_FX_TUNE].p[0] == 80u);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 260u, &act);
+    {
+        int32_t out[512];
+        push_const_pcm16(&mix, 0u, 8000, 8000, 512u, 2u);
+        s1_mixer_render(&mix, out, 256u);
+        assert(mix.ch[0].at_st.voiced == 0u);
+    }
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_LFO);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 300u, &act);
+    assert(mix.voc_ch == -1 && mix.ch[0].fx[S1_FX_TUNE].p[0] == 80u);
+
+    /* Long-press W10 resets TUN back to 0% */
+    memset(&in, 0, sizeof(in));
+    in.keys = (1u << s1_fx_white_keys[S1_FX_TUNE]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 350u, &act);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 950u, &act);
+    assert(mix.ch[0].fx[S1_FX_TUNE].p[0] == 0u);
+}
+
 int main(void) {
     test_fm1_descriptor();
     test_scheduler_round_robin();
@@ -1416,6 +1732,7 @@ int main(void) {
     test_ui_controls_leds_and_screens();
     test_store_persistence_and_usb_profiles();
     test_vocoder_dsp_and_ui();
-    printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX, UI/GLO/LEDs, flash persistence, vocoder)\n");
+    test_autotune_dsp_and_ui();
+    printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX, UI/GLO/LEDs, flash persistence, vocoder, autotune)\n");
     return 0;
 }

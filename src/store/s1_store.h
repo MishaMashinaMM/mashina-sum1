@@ -3,8 +3,9 @@
  *
  * Uses two 4 KiB sectors in the FM-1 FL_GLOB region (0x0FD000 and 0x0FE000),
  * far from Wi-Fi config (0x097000), MAC (0x0E9000), and code slots (0x004000..).
- * Append-only 1024-byte slots (4 per sector, 8 total) avoid erasing on 3 of 4 saves;
+ * Append-only 2048-byte slots (2 per sector, 4 total) avoid erasing on 1 of 2 saves;
  * CRC-32 validation + monotonic sequence numbers protect against power loss mid-write.
+ * Automatically migrates legacy v1 (1024-byte) records on load.
  */
 #ifndef S1_STORE_H
 #define S1_STORE_H
@@ -15,15 +16,17 @@
 #include "../mix/s1_mixer.h"
 
 #define S1_STORE_MAGIC          0x46433153u  /* "S1CF" LE */
-#define S1_STORE_VERSION        1u
-#define S1_STORE_SLOT_SIZE      1024u
+#define S1_STORE_VERSION_V1     1u
+#define S1_STORE_VERSION        2u
+#define S1_STORE_SLOT_SIZE_V1   1024u
+#define S1_STORE_SLOT_SIZE      2048u
 #define S1_STORE_SECTOR_SIZE    4096u
 #define S1_STORE_SLOTS_PER_SEC  (S1_STORE_SECTOR_SIZE / S1_STORE_SLOT_SIZE)
 #define S1_STORE_SEC0           0x0FD000u
 #define S1_STORE_SEC1           0x0FE000u
 #define S1_STORE_MAX_PROFILES   16u
 
-/* 56-byte per-USB-device channel settings record (zero padding, 8-byte aligned) */
+/* 64-byte per-USB-device channel settings record (zero padding, 8-byte aligned) */
 typedef struct {
     uint64_t dev_id;                        /* 64-bit device fingerprint (0 = empty) */
     uint32_t seq;                           /* LRU recency counter (higher = newer) */
@@ -32,7 +35,8 @@ typedef struct {
     uint8_t  mute;                          /* 0/1 */
     uint8_t  solo;                          /* 0/1 */
     uint8_t  afb[S1_FX_PARAMS];             /* Anti-Feedback K1..K4 */
-    uint8_t  fx[S1_FX_COUNT][S1_FX_PARAMS];/* 9 stackable FX slots K1..K4 */
+    uint8_t  fx[S1_FX_COUNT][S1_FX_PARAMS];/* 10 stackable FX slots K1..K4 */
+    uint8_t  pad[4];
 } s1_store_profile_t;
 
 /* 4-byte packed per-device vocoder config (backwards-compatible in reserved1) */
@@ -43,11 +47,11 @@ typedef struct {
     uint8_t chord_flags; /* bits 0..3: chord (0..6), bit 7 (0x80): valid */
 } s1_store_voc_t;
 
-/* 1024-byte flash commit slot (fits 4 per 4 KiB sector) */
+/* 2048-byte flash commit slot (fits 2 per 4 KiB sector) */
 typedef struct {
     uint32_t           magic;       /* S1_STORE_MAGIC */
     uint16_t           version;     /* S1_STORE_VERSION */
-    uint16_t           size;        /* sizeof(s1_store_blob_t) == 1024 */
+    uint16_t           size;        /* sizeof(s1_store_blob_t) == 2048 */
     uint32_t           seq;         /* monotonic save sequence number */
     uint16_t           bpm;         /* 40..240 */
     uint8_t            master_vol;  /* 0..255 */
@@ -56,10 +60,11 @@ typedef struct {
     int8_t             master_pan;  /* -64..+64 */
     uint8_t            reserved0[2];
     uint8_t            master_fx[S1_FX_COUNT][S1_FX_PARAMS];
-    s1_store_profile_t profiles[S1_STORE_MAX_PROFILES];     /* offset 56, 896 bytes */
-    s1_store_voc_t     voc_profiles[S1_STORE_MAX_PROFILES]; /* offset 952, 64 bytes */
-    uint8_t            reserved1[4];
-    uint32_t           crc32;       /* IEEE CRC-32 of bytes [0..1019] */
+    uint8_t            pad_hdr[4];
+    s1_store_profile_t profiles[S1_STORE_MAX_PROFILES];     /* offset 64, 1024 bytes */
+    s1_store_voc_t     voc_profiles[S1_STORE_MAX_PROFILES]; /* offset 1088, 64 bytes */
+    uint8_t            reserved1[892];
+    uint32_t           crc32;       /* IEEE CRC-32 of bytes [0..2043] */
 } s1_store_blob_t;
 
 typedef struct {

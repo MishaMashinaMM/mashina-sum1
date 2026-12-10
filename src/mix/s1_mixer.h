@@ -17,6 +17,7 @@
 #include <stddef.h>
 #include "s1_stream.h"
 #include "s1_vocoder.h"
+#include "s1_autotune.h"
 
 #define S1_DAC_RATE      44100u
 #define S1_RING_FRAMES   1024u   /* power of 2: ~23 ms @ 44.1 kHz, ~64 ms @ 16 kHz */
@@ -37,9 +38,10 @@ typedef enum {
     S1_FX_GATE  = 4,  /* W5 (C4): BPM Rhythmic Gate   (AMT / DIV / DTY / SMH) */
     S1_FX_TREM  = 5,  /* W6 (D4): BPM Auto-Pan/Trem   (AMT / DIV / PAN / SHP) */
     S1_FX_MONO  = 6,  /* W7 (E4): Mono / Width        (AMT / BAS / BAL / SID) */
-    S1_FX_KILL  = 7,  /* W8 (F4): Band Kill / DJ Cut  (AMT / MOD / FRQ / MIX) */
-    S1_FX_ECHO  = 8,  /* W9 (G4): BPM Dub Echo Send   (SND / DIV / FBK / TON) */
-    S1_FX_COUNT = 9
+    S1_FX_KILL  = 7,  /* W8  (F4): Band Kill / DJ Cut  (AMT / MOD / FRQ / MIX) */
+    S1_FX_ECHO  = 8,  /* W9  (G4): BPM Dub Echo Send   (SND / DIV / FBK / TON) */
+    S1_FX_TUNE  = 9,  /* W10 (A4): Auto-Tune (ch only) (MIX / SPD / HUM / FLX) */
+    S1_FX_COUNT = 10
 } s1_fx_id_t;
 
 #define S1_FX_BIT(id) (1u << (uint32_t)(id))
@@ -109,10 +111,12 @@ typedef struct {
     s1_afb_cfg_t      afb;
     s1_afb_state_t    afb_st;
 
-    /* Per-channel vocoder config (activated on one channel at a time via LFO) */
+    /* Per-channel vocoder config (activated on one channel at a time via LFO)
+     * and Auto-Tune DSP state (W10 TUN FX, reuses vocoder root/scale/octave) */
     s1_voc_cfg_t      voc;
+    s1_at_state_t     at_st;
 
-    /* 9 stackable per-channel FX slots (p[0] == 0 -> off) */
+    /* 10 stackable per-channel FX slots (p[0] == 0 -> off) */
     s1_fx_slot_t      fx[S1_FX_COUNT];
     s1_dsp_state_t    dsp;
 
@@ -154,6 +158,9 @@ typedef struct {
     volatile int8_t   voc_ch;
     volatile uint8_t  voc_notes[S1_VOC_VOICES];
     s1_voc_state_t    voc_st;
+
+    /* Shared YIN analysis scratch for per-channel Auto-Tune (used inside ALNK0 ISR) */
+    s1_at_scratch_t   at_scratch;
 } s1_mixer_t;
 
 void s1_mixer_init(s1_mixer_t *m);

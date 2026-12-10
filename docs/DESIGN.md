@@ -34,7 +34,7 @@ one of four mixer channels, mixed into the CS4344 3.5 mm DAC.
                   4 × lock-free PCM ring (1024 frames, SPSC)
                            │
                            ▼  ALNK0 ISR (44.1 kHz, I²S → CS4344)
-        per channel: drift-locked resampler → Anti-FB → 9 stackable FX
+        per channel: drift-locked resampler → Anti-FB → Vocoder/Auto-Tune → 9 stackable FX
                      → level / pan / mute / solo → meters
                            │ sum
                            ▼
@@ -190,10 +190,15 @@ the ALNK0 ISR (44.1 kHz, Q23 samples, `HALF_FRAMES` = 256) calls
    rate and absorbs clock drift; linear interpolation; underrun → re-prime.
 2. **Anti-Feedback** (if `AMT > 0`): HPF 60–300 Hz, noise gate, Bode/Hilbert
    frequency shifter (4-stage all-pass quadrature splitter, 0–12 Hz).
-3. **9 stackable FX** (only enabled ones run): `LPF`, `HPF`, `CRS` (bit/rate), `DRV`,
+3. **Vocoder / Auto-Tune**: either the 12-band half-rate (22.05 kHz) polyphonic
+   vocoder (`s1_vocoder.[ch]`, when `LFO` is active on this channel), or the
+   per-channel half-rate fixed-point Auto-Tune (`s1_autotune.[ch]`, `W10` `TUN` FX:
+   11.025 kHz YIN pitch detector + pitch-synchronous dual-head granular shifter,
+   reusing the channel's `LFO` root/scale/octave range).
+4. **9 stackable FX** (only enabled ones run): `LPF`, `HPF`, `CRS` (bit/rate), `DRV`,
    `GAT`/`TRM` (tempo-locked, Q24 `beat_phase`), `MNO`, `KIL`, `ECH` (send only).
-4. **Level, pan, mute, solo**, post-fader echo send, peak metering.
-5. Summed into the **Master bus**, which runs the same 9 FX, adds the shared
+5. **Level, pan, mute, solo**, post-fader echo send, peak metering.
+6. Summed into the **Master bus**, which runs the same 9 FX, adds the shared
    **dub echo** (16384-sample mono delay, tempo-divided, damped feedback ≤ ≈ 0.875),
    applies the master pot × trim × balance, and a **Q23 soft limiter** (`soft_clip_q23`).
 
@@ -216,7 +221,7 @@ framebuffer, gradient meters). Fully portable and covered by host tests.
   implement *hybrid* selection: a tap shorter than `S1_BK_HOLD_MS` (350 ms) with no
   other input **latches** the channel; a longer press or any activity while held makes
   it a momentary **peek** that snaps back on release.
-- **White keys 1–9** focus FX slots; K1–K4 edit that slot's 4 params on the active
+- **White keys 1–10** focus FX slots (`W1..W9` on any scope; `W10` `TUN` auto-selects an input channel from Master); K1–K4 edit that slot's 4 params on the active
   scope. Long-press (`S1_LONG_PRESS_MS` 550 ms) resets the slot. LEDs light only for
   enabled slots (`p[0] > 0`) of the active scope; the focused-but-off slot is shown
   only as a dim underline.
@@ -288,7 +293,10 @@ Details and commands are in [DEVELOPMENT.md](DEVELOPMENT.md). In short:
 | `src/platform/fm1/wifi/*` | Portable MPL-2.0 Wi-Fi core (`wifi_sta`, `wifi_ap`, `wifi_ap_dhcp`, `wifi_ip`, `wifi_crypto`, `fm1_wifi_wlc.h`) |
 | `src/platform/fm1/s1_libc.c`, `s1_softfp.c`, `freestanding/`, `sum1_fm1.ld` | Minimal freestanding libc/soft-float runtime, headers and linker script |
 | `src/mix/s1_stream.[ch]` | Channel table, round-robin order, hub-port→slot mapping, stats windows, bus-load/delivery maths, PCM peak metering |
-| `src/mix/s1_mixer.[ch]` | 4-channel drift-locked mixer, Anti-Feedback, 9 stackable FX, dub echo, limiter |
+| `src/mix/s1_vocoder.[ch]` | 12-band half-rate (22.05 kHz) fixed-point polyphonic channel vocoder & scale helpers |
+| `src/mix/s1_autotune.[ch]` | Half-rate (22.05 kHz) fixed-point YIN pitch detector & pitch-synchronous granular Auto-Tune |
+| `src/mix/s1_mixer.[ch]` | 4-channel drift-locked mixer, Anti-Feedback, 10 stackable FX, dub echo, limiter |
+| `src/store/s1_store.[ch]` | Ping-pong flash persistence (v2 2048 B slots with v1 → v2 migration, 16 USB device profiles) |
 | `src/ui/s1_ui.[ch]` | Portable UI state machine, Home/GLO/USB Tech screens, LED logic |
 | `src/ui/s1_text.[ch]` | Framebuffer text, icons, gradient meters |
 | `src/usb/uac_host_desc.h` | UAC1 + USB-MIDI descriptor parser |

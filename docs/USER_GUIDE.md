@@ -84,7 +84,7 @@ See [Settings (GLO screen)](#settings-glo-screen).
 | Control | In Master scope | In an input scope (`CH1`–`CH4`) |
 | --- | --- | --- |
 | **Black keys 1–4** | Select an input (hold = peek, tap = lock) | — |
-| **White keys 1–9** (`F3`…`G4`) | Pick one of the 9 effects on **Master** and switch K1–K4 to FX mode | Same effects, on **that input only** |
+| **White keys 1–10** (`F3`…`A4`) | Pick one of the 9 effects on **Master** (`F3`–`G4`; `A4` Auto-Tune jumps to first input) and switch K1–K4 to FX mode | Pick one of the 10 effects (`F3`–`A4`) on **that input only** |
 | **K1–K4** | Default (`ENV`): adjust **CH1–CH4 levels simultaneously** (faster turns accelerate); in `FX` mode: edit the focused effect | Same (`ENV` = CH1–CH4 levels, `FX` = that input's effect, `EDIT` = Anti-Feedback) |
 | **ENV** | Tap to toggle/latch K1–K4 between 4-channel levels and FX; **hold** while turning K1–K4 to peek levels and snap back on release | Same |
 | **FX** | Return K1–K4 directly to the last focused effect | Same |
@@ -111,14 +111,13 @@ See [Settings (GLO screen)](#settings-glo-screen).
 
 ## Effects
 
-Nine effects live on the white keys. They are **stackable**: you can switch on
-as many as you like at once, per input *and* on Master.
+Ten effects live on the white keys. The first nine are **stackable** per input *and* on Master; the tenth (**TUN** Auto-Tune on `A4`) is **per-input only** (`CH1–CH4`).
 
 How effects work:
 
 1. Every effect **starts off (0 %)**.
 2. **Tap its white key** to focus it, then **turn K1** — the first knob is the
-   *amount*; above 0 % the effect is on and its white-key light turns on.
+   *amount* (or *mix*); above 0 % the effect is on and its white-key light turns on.
 3. K2–K4 shape the sound.
 4. The effect **stays on** until you turn K1 back to 0 or **long-press its white
    key (~½ s)** to reset it.
@@ -137,8 +136,19 @@ How effects work:
 | E4 | **MNO** | AMT | BAS | BAL | SID | Mono / stereo width |
 | F4 | **KIL** | AMT | MOD | FRQ | MIX | DJ-style band kill / cut |
 | G4 | **ECH** | SND | DIV | FBK | TON | Tempo-synced dub echo send |
+| A4 | **TUN** | MIX | SPD | HUM | FLX | Per-input Auto-Tune (uses `LFO` Root/Scale/Octave) |
 
 `GAT`, `TRM` and `ECH` follow the SUM-1 tempo (see below).
+
+### Auto-Tune (`A4` / `TUN`)
+
+- **Per-input pitch correction:** Tap `A4` while an input (`CH1–CH4`) is selected (tapping `A4` from Master automatically jumps to the first active input). Raise **K1 (`MIX`)** above `0%` to enable Auto-Tune; it runs after Anti-Feedback and before the channel's other effects (`DRV`, `ECH`, etc.).
+- **Knobs:**
+  - **K1 (`MIX`):** Dry/wet mix (`0%` = off, `100%` = full tuned vocal).
+  - **K2 (`SPD`):** Retune speed (`0ms` = hard snap, higher `ms` = smoother glide).
+  - **K3 (`HUM`):** Humanize (`0–100%` relaxes correction on long sustained notes).
+  - **K4 (`FLX`):** Flex-Tune (`0–100%` preserves expressive vibrato and pitch slides).
+- **Key, scale & vocal range:** Reuses the channel's **Vocoder (`LFO`)** `RT` (Root), `SC` (Scale), and `ALGORITHM` Octave (`-1` = `BAS` 70–420 Hz, `0` = `ALT` 90–700 Hz, `+1` = `SOP` 160–1100 Hz). The bottom strip shows the active key/scale and live target note/cents while singing. When **Vocoder (`LFO`)** is actively running on the same channel, Auto-Tune yields until you exit Vocoder.
 
 ## Vocoder (`LFO`)
 

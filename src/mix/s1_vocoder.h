@@ -99,6 +99,9 @@ void s1_voc_build_notes(const s1_voc_cfg_t *cfg, uint16_t wkey_mask,
 /* True if white key wkey_idx (0..15) falls on the active root degree */
 bool s1_voc_is_root_wkey(const s1_voc_cfg_t *cfg, uint8_t wkey_idx);
 
+/* 12-bit pitch-class mask (bit 0 = C .. bit 11 = B) for root + scale */
+uint16_t s1_voc_scale_mask(uint8_t root, uint8_t scale);
+
 const char *s1_voc_carrier_name(uint8_t id);
 const char *s1_voc_root_name(uint8_t id);
 const char *s1_voc_scale_name(uint8_t id);
