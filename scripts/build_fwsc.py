@@ -35,6 +35,7 @@ C_SRCS = [
     "src/mix/s1_mixer.c",
     "src/store/s1_store.c",
     "src/ui/s1_text.c",
+    "src/ui/s1_splash.c",
     "src/ui/s1_ui.c",
     "src/debug/s1_diag.c",
     "src/debug/s1_rpc.c",

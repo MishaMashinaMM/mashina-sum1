@@ -1,3 +1,7 @@
+<p>
+  <img src="docs/assets/sum1-logo.svg" alt="SUM-1" height="64">
+</p>
+
 # SUM-1 — a pocket USB audio mixer for the M-VAVE FM-1
 
 **SUM-1** is replacement firmware that turns an M-VAVE FM-1 into a

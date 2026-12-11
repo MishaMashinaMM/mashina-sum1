@@ -13,6 +13,7 @@
 #include "mix/s1_mixer.h"
 #include "store/s1_store.h"
 #include "ui/s1_text.h"
+#include "ui/s1_splash.h"
 #include "ui/s1_ui.h"
 #include "debug/s1_wifi_cfg.h"
 #include "debug/s1_diag.h"
@@ -1863,6 +1864,64 @@ static void test_choir_dsp_and_ui(void) {
     assert(mix.ch[0].fx[S1_FX_CHOIR].p[0] == 0u && mix.ch[0].fx[S1_FX_CHOIR].p[1] == 128u);
 }
 
+static uint32_t count_lit_pixels(const uint16_t *fb, int x0, int y0, int x1, int y1) {
+    uint32_t n = 0u;
+    for (int y = y0; y < y1; y++) {
+        for (int x = x0; x < x1; x++) {
+            if (fb[y * S1_FB_W + x] != 0u) n++;
+        }
+    }
+    return n;
+}
+
+static void test_splash_animation(void) {
+    uint16_t fb[S1_FB_W * S1_FB_H];
+
+    assert(!s1_splash_render(NULL, 0u));
+    assert(!s1_splash_render(fb, S1_SPLASH_DURATION_MS));
+    assert(!s1_splash_render(fb, S1_SPLASH_DURATION_MS + 100u));
+
+    /* Phase 1 early (120 ms): S has started unfolding, 1 has not started yet */
+    assert(s1_splash_render(fb, 120u));
+    assert(fb[0] == 0x0000u); /* pure black background */
+    assert(count_lit_pixels(fb, 10, 98, 56, 143) > 0u);
+    assert(count_lit_pixels(fb, 190, 98, 216, 143) == 0u);
+
+    /* Phase 1 complete (850 ms): all 4 chars visible, SUM uncut across stripe band, no purple stripe */
+    assert(s1_splash_render(fb, 850u));
+    assert(count_lit_pixels(fb, 10, 98, 56, 143) > 200u);
+    assert(count_lit_pixels(fb, 60, 98, 107, 143) > 200u);
+    assert(count_lit_pixels(fb, 112, 98, 173, 143) > 200u);
+    assert(count_lit_pixels(fb, 190, 98, 216, 143) > 100u);
+    assert(count_lit_pixels(fb, 10, 117, 173, 124) > 100u);
+    assert(fb[120 * S1_FB_W + 186] == 0x0000u);
+    assert(fb[120 * S1_FB_W + 225] == 0x0000u);
+
+    /* Phase 2 mid-flight (1050 ms): purple stripe moving across screen, carving black wake through S */
+    assert(s1_splash_render(fb, 1050u));
+    uint16_t purple = s1_rgb(0x7Au, 0x02u, 0xFCu);
+    uint32_t purple_cnt = 0u;
+    for (int x = 0; x < 230; x++) {
+        if (fb[120 * S1_FB_W + x] == purple) purple_cnt++;
+    }
+    assert(purple_cnt >= 44u);
+
+    /* Phase 3 static logo (1700 ms): SUM has full black stripe cut, purple stripe behind 1 with halo */
+    assert(s1_splash_render(fb, 1700u));
+    assert(count_lit_pixels(fb, 10, 117, 173, 124) == 0u);
+    assert(fb[120 * S1_FB_W + 187] == purple);
+    assert(fb[120 * S1_FB_W + 225] == purple);
+    assert(fb[120 * S1_FB_W + 200] == 0x0000u); /* dark halo left of '1' stem */
+    assert(fb[120 * S1_FB_W + 216] < purple);   /* antialiased dark halo right of '1' stem */
+    assert(fb[120 * S1_FB_W + 208] != 0x0000u && fb[120 * S1_FB_W + 208] != purple); /* '1' stem */
+
+    /* Phase 3 fade-out (2150 ms): dimmer than static hold */
+    uint16_t fb_fade[S1_FB_W * S1_FB_H];
+    assert(s1_splash_render(fb_fade, 2150u));
+    assert(fb_fade[120 * S1_FB_W + 225] != 0x0000u);
+    assert(fb_fade[120 * S1_FB_W + 225] < fb[120 * S1_FB_W + 225]);
+}
+
 int main(void) {
     test_fm1_descriptor();
     test_scheduler_round_robin();
@@ -1879,6 +1938,7 @@ int main(void) {
     test_vocoder_dsp_and_ui();
     test_autotune_dsp_and_ui();
     test_choir_dsp_and_ui();
-    printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX, UI/GLO/LEDs, flash persistence, vocoder, autotune, choir)\n");
+    test_splash_animation();
+    printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX, UI/GLO/LEDs, flash persistence, vocoder, autotune, choir, boot splash)\n");
     return 0;
 }

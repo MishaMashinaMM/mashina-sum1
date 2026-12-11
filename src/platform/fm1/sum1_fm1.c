@@ -76,6 +76,7 @@ static uint32_t g_flash_jedec;
 #include "../../mix/s1_mixer.h"
 #include "../../store/s1_store.h"
 #include "../../ui/s1_text.h"
+#include "../../ui/s1_splash.h"
 #include "../../ui/s1_ui.h"
 #include "../../debug/s1_diag.h"
 #include "../../debug/s1_rpc.h"
@@ -543,7 +544,7 @@ static void s1_main(void) {
     }
 
     fm1_lcd_init();
-    fm1_lcd_fill_rect(0, 0, 240, 240, 0x0882u);
+    fm1_lcd_fill_rect(0, 0, 240, 240, 0x0000u);
     fm1_lcd_backlight(1);
     g_display_ready = true;
     fm1_input_init();
@@ -606,11 +607,40 @@ static void s1_main(void) {
     /* Default to AUTO (USB Host with automatic PC Device fallback) and MIDI Clock ON */
     s1h.role        = S1_USB_ROLE_AUTO;
     s1h.midi_clk_on = 1u;
+    bool     splash_active    = true;
+    uint32_t splash_start_ms  = fm1_ms;
+    uint32_t splash_draw_ms   = splash_start_ms;
+    uint16_t splash_prev_btns = (uint16_t)(fm1_in.buttons & 0x3FFFu);
+    uint32_t splash_prev_keys = fm1_in.notes & 0x07FFFFFFu;
+    (void)s1_splash_render(g_fb, 0u);
+    s1_flush_bands(true);
+
     uint32_t t0 = fm1_ms;
     while ((uint32_t)(fm1_ms - t0) < 1500u) {
+        uint32_t snow = fm1_ms;
         fm1_wdt_feed();
-        usb_retry(fm1_ms);
+        usb_retry(snow);
         while (s1_ota_service()) {}
+        if (splash_active) {
+            uint16_t btns = (uint16_t)(fm1_in.buttons & 0x3FFFu);
+            uint32_t keys = fm1_in.notes & 0x07FFFFFFu;
+            uint16_t new_btns = (uint16_t)(btns & (uint16_t)(~splash_prev_btns));
+            uint32_t new_keys = keys & (~splash_prev_keys);
+            splash_prev_btns = btns;
+            splash_prev_keys = keys;
+            if (new_btns != 0u || new_keys != 0u) {
+                splash_active = false;
+                g_s1_ui.prev_buttons = btns;
+                g_s1_ui.prev_keys    = keys;
+            } else if ((uint32_t)(snow - splash_draw_ms) >= 33u) {
+                splash_draw_ms = snow;
+                if (!s1_splash_render(g_fb, (uint32_t)(snow - splash_start_ms))) {
+                    splash_active = false;
+                } else {
+                    s1_flush_bands(true);
+                }
+            }
+        }
         if (usb.config != 0u) break;
         fm1_delay_ms(5);
     }
@@ -623,7 +653,7 @@ static void s1_main(void) {
     }
 
     uint32_t last_ctrl_ms  = 0u;
-    uint32_t last_draw_ms  = 0u;
+    uint32_t last_draw_ms  = splash_active ? splash_draw_ms : (fm1_ms - 66u);
     uint32_t last_stats_ms = 0u;
 
     for (;;) {
@@ -692,32 +722,52 @@ static void s1_main(void) {
             s1_sys_status_t sys;
             s1_fill_sys_status(&sys);
 
-            s1_ui_actions_t act;
-            uint8_t was_pot_init = g_s1_ui.master_pot_init;
-            s1_ui_process_input(&g_s1_ui, &in, &g_s1_mixer, &s1h_sched, &sys, now, &act);
-            if (!was_pot_init && g_s1_ui.master_pot_init) {
-                /* Initial sync to physical MASTER pot hardware position is not an edit */
-                s1_store_sync_clean(&g_s1_store, &g_s1_mixer, &s1h_sched);
-            }
-
-            if (act.set_usb_role)     s1h_set_role(act.new_usb_role);
-            if (act.set_poll_mode)    s1h_set_mode(act.new_poll_mode);
-            if (act.trigger_rescan)   s1h_rescan();
-            if (act.set_wifi_mode)    s1_wifi_set_mode(act.new_wifi_mode);
-            if (act.toggle_midi_clk)  s1h.midi_clk_on = s1h.midi_clk_on ? 0u : 1u;
-            if (act.midi_transport == 1u)      s1h_midi_queue_rt(0xFAu); /* MIDI Start */
-            else if (act.midi_transport == 2u) s1h_midi_queue_rt(0xFCu); /* MIDI Stop */
-
-            if (act.trigger_save) {
-                if (!g_flash_ok) {
-                    s1_ui_hud(&g_s1_ui, "NO FLASH!", now);
-                } else if (s1_commit_store(now) != 0) {
-                    s1_ui_hud(&g_s1_ui, "SAVE ERR!", now);
+            bool splash_consumed_press = false;
+            if (splash_active) {
+                uint16_t new_btns = (uint16_t)(in.buttons & (uint16_t)(~splash_prev_btns));
+                uint32_t new_keys = in.keys & (~splash_prev_keys);
+                splash_prev_btns = in.buttons;
+                splash_prev_keys = in.keys;
+                if (new_btns != 0u || new_keys != 0u) {
+                    splash_active = false;
+                    g_s1_ui.prev_buttons = in.buttons;
+                    g_s1_ui.prev_keys    = in.keys;
+                    splash_consumed_press = true;
+                    last_draw_ms = now - 66u;
+                } else if ((uint32_t)(now - splash_start_ms) >= S1_SPLASH_DURATION_MS) {
+                    splash_active = false;
+                    last_draw_ms = now - 66u;
                 }
-            } else {
-                (void)s1_store_poll_dirty(&g_s1_store, &g_s1_mixer, &s1h_sched);
             }
-            g_s1_ui.save_dirty = g_s1_store.dirty;
+
+            if (!splash_active && !splash_consumed_press) {
+                s1_ui_actions_t act;
+                uint8_t was_pot_init = g_s1_ui.master_pot_init;
+                s1_ui_process_input(&g_s1_ui, &in, &g_s1_mixer, &s1h_sched, &sys, now, &act);
+                if (!was_pot_init && g_s1_ui.master_pot_init) {
+                    /* Initial sync to physical MASTER pot hardware position is not an edit */
+                    s1_store_sync_clean(&g_s1_store, &g_s1_mixer, &s1h_sched);
+                }
+
+                if (act.set_usb_role)     s1h_set_role(act.new_usb_role);
+                if (act.set_poll_mode)    s1h_set_mode(act.new_poll_mode);
+                if (act.trigger_rescan)   s1h_rescan();
+                if (act.set_wifi_mode)    s1_wifi_set_mode(act.new_wifi_mode);
+                if (act.toggle_midi_clk)  s1h.midi_clk_on = s1h.midi_clk_on ? 0u : 1u;
+                if (act.midi_transport == 1u)      s1h_midi_queue_rt(0xFAu); /* MIDI Start */
+                else if (act.midi_transport == 2u) s1h_midi_queue_rt(0xFCu); /* MIDI Stop */
+
+                if (act.trigger_save) {
+                    if (!g_flash_ok) {
+                        s1_ui_hud(&g_s1_ui, "NO FLASH!", now);
+                    } else if (s1_commit_store(now) != 0) {
+                        s1_ui_hud(&g_s1_ui, "SAVE ERR!", now);
+                    }
+                } else {
+                    (void)s1_store_poll_dirty(&g_s1_store, &g_s1_mixer, &s1h_sched);
+                }
+                g_s1_ui.save_dirty = g_s1_store.dirty;
+            }
 
             s1_leds_t leds;
             s1_ui_compute_leds(&g_s1_ui, &g_s1_mixer, &leds);
@@ -734,12 +784,20 @@ static void s1_main(void) {
             }
         }
 
-        /* ~15 Hz TFT screen render & banded SPI flush (interleaved with Wi-Fi poll) */
-        if ((uint32_t)(now - last_draw_ms) >= 66u) {
+        /* ~30 Hz boot splash / ~15 Hz TFT screen render & banded SPI flush (interleaved with Wi-Fi poll) */
+        uint32_t draw_period = splash_active ? 33u : 66u;
+        if ((uint32_t)(now - last_draw_ms) >= draw_period) {
             last_draw_ms = now;
-            s1_sys_status_t sys;
-            s1_fill_sys_status(&sys);
-            s1_ui_render(&g_s1_ui, g_fb, &g_s1_mixer, &s1h_sched, &sys, now);
+            if (splash_active) {
+                if (!s1_splash_render(g_fb, (uint32_t)(now - splash_start_ms))) {
+                    splash_active = false;
+                }
+            }
+            if (!splash_active) {
+                s1_sys_status_t sys;
+                s1_fill_sys_status(&sys);
+                s1_ui_render(&g_s1_ui, g_fb, &g_s1_mixer, &s1h_sched, &sys, now);
+            }
             s1_flush_bands(true);
         }
     }

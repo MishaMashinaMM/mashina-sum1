@@ -1,0 +1,17 @@
+<svg viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="SUM-1">
+  <defs>
+    <linearGradient id="sum1-grad" x1="0" y1="829.81" x2="0" y2="1135.36" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffb400"/>
+      <stop offset="1" stop-color="#7800ff"/>
+    </linearGradient>
+    <mask id="one-halo" maskUnits="userSpaceOnUse" x="1470" y="807" width="320" height="354">
+      <rect x="1470" y="807" width="320" height="354" fill="#fff"/>
+      <path d="M1580.75,1135.36h96.02V829.81H1504.72v78.933h76.03V1135.36Z" fill="#000" stroke="#000" stroke-width="22" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <rect width="120" height="120" rx="22" fill="#080c10"/>
+  <g transform="translate(60, 60) scale(0.2876) translate(-1628.01, -982.585)">
+    <rect x="1475.01" y="964" width="306" height="45.26" fill="#7a02fc" mask="url(#one-halo)"/>
+    <path d="M1580.75,1135.36h96.02V829.81H1504.72v78.933h76.03V1135.36Z" fill="url(#sum1-grad)"/>
+  </g>
+</svg>
