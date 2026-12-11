@@ -4,6 +4,8 @@
 
 # SUM-1 — a pocket USB audio mixer for the M-VAVE FM-1
 
+> 🚀 **New here? Start with the [Quick Start guide](docs/QUICK_START.md)** — a 3-minute read to get mixing.
+
 **SUM-1** is replacement firmware that turns an M-VAVE FM-1 into a
 small **4-input audio mixer**. Plug up to four USB audio devices (other FM-1s,
 USB microphones, webcams, headsets…) into a USB hub, and SUM-1 mixes them
@@ -95,16 +97,9 @@ list of what to expect:
 
 ## Quick start
 
-1. **Get the firmware.** Download `sum1-<version>.fwsc` from the project's
-   Releases page, or [build it yourself](docs/DEVELOPMENT.md).
-2. **Flash it** — plug the FM-1 into your computer and use any FM-1 flasher
-   (e.g. `scripts/fm1_flash.py` on Linux, or `fm1_install.py`).
-   [Flashing guide](docs/SETUP.md#2-flashing-the-firmware).
-3. **Wire it up** as shown in [docs/SETUP.md](docs/SETUP.md#1-hardware-setup).
-4. **Unplug the FM-1 from the computer.** After about 1.5 s it switches to
-   USB-host mode by itself and the home screen shows your inputs.
-5. **Plug in your USB audio devices**, connect speakers to the 3.5 mm jack,
-   and start mixing.
+New to SUM-1? Follow the **[Quick Start guide](docs/QUICK_START.md)**: download,
+flash, wire up and start mixing in a few minutes. You can also
+[build the firmware yourself](docs/DEVELOPMENT.md).
 
 > [!TIP]
 > Plug the FM-1 back into a computer at any time to update or replace the
@@ -114,6 +109,7 @@ list of what to expect:
 
 | Document | For | Contents |
 | --- | --- | --- |
+| [docs/QUICK_START.md](docs/QUICK_START.md) | Everyone | 3-minute path from unboxing to your first mix |
 | [docs/SETUP.md](docs/SETUP.md) | Everyone | Parts list, wiring options, flashing, Wi-Fi, updating, going back to stock |
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | Everyone | Screens, keys & knobs, effects, Anti-Feedback, tempo sync, troubleshooting |
 | [docs/DESIGN.md](docs/DESIGN.md) | Developers | Architecture, USB host internals, audio pipeline, safety, code layout, roadmap |
