@@ -3,7 +3,7 @@
 #   1. JieLi Linux pi32v2 toolchain (https://pkgman.jieliapp.com/s/linux-toolchain)
 #   2. hugelton/felucca-bsp (MPL-2.0 FM-1 BSP + fm1pkg.py)
 #   3. JieLi fw-AC79_AIoT_SDK (Apache-2.0 boot/config blobs: uboot.boot, cfg_tool.bin, eq_cfg_hw.bin)
-FROM debian:bookworm-slim
+FROM node:lts-slim
 
 ARG WL82_TOOLCHAIN_URL="https://pkgman.jieliapp.com/s/linux-toolchain"
 ARG WL82_SDK_REPO="https://github.com/Jieli-Tech/fw-AC79_AIoT_SDK.git"
@@ -23,7 +23,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
         git \
-        nodejs \
         python3 \
         xz-utils \
         unzip \
