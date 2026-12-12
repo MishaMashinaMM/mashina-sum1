@@ -3362,6 +3362,50 @@ static void test_ui_mutes_scenes_rec_sel(void) {
     assert(mix.ch[0].solo == 0u);
 }
 
+static void test_mixer_peak_hold_clip_and_slew(void) {
+    static s1_mixer_t mix;
+    static int32_t out[256 * 2];
+    s1_mixer_init(&mix);
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+
+    /* 1. Peak hold captures peak, holds for 30 meter ticks, then decays */
+    push_const_pcm16(&mix, 0u, 16000, 12000, 600u, 2u);
+    s1_mixer_render(&mix, out, 256u);
+    assert(mix.ch[0].peak_l >= 15000u && mix.ch[0].peak_r >= 11000u);
+    assert(mix.ch[0].clip == 0u);
+
+    s1_mixer_meter_tick(&mix);
+    uint16_t h_l = mix.ch[0].peak_hold_l;
+    uint16_t mh_l = mix.master_hold_l;
+    assert(h_l >= 15000u && mh_l > 0u);
+    for (int i = 0; i < 30; i++) s1_mixer_meter_tick(&mix);
+    assert(mix.ch[0].peak_hold_l == h_l);
+    s1_mixer_meter_tick(&mix);
+    assert(mix.ch[0].peak_hold_l < h_l);
+
+    /* 2. Per-channel clip triggers on near-full-scale signal and decays in meter_tick */
+    push_const_pcm16(&mix, 0u, 32700, 32700, 512u, 2u);
+    s1_mixer_render(&mix, out, 256u);
+    s1_mixer_render(&mix, out, 256u);
+    assert(mix.ch[0].clip == 15u);
+    for (int i = 0; i < 15; i++) s1_mixer_meter_tick(&mix);
+    assert(mix.ch[0].clip == 0u);
+
+    /* 3. Mute slews gain smoothly down instead of hard-dropping to 0 on sample 0 */
+    push_const_pcm16(&mix, 0u, 16000, 16000, 600u, 2u);
+    s1_mixer_render(&mix, out, 256u);
+    mix.ch[0].mute = 1u;
+    push_const_pcm16(&mix, 0u, 16000, 16000, 600u, 2u);
+    s1_mixer_render(&mix, out, 256u);
+    assert(out[0] != 0); /* first sample ramps down rather than snapping to 0 */
+    for (int b = 0; b < 4; b++) {
+        push_const_pcm16(&mix, 0u, 16000, 16000, 300u, 2u);
+        s1_mixer_render(&mix, out, 256u);
+    }
+    assert(mix.ch[0].cur_gl == 0 && mix.ch[0].cur_gr == 0);
+    assert(out[255 * 2] == 0);
+}
+
 int main(void) {
     test_fm1_descriptor();
     test_scheduler_round_robin();
@@ -3374,6 +3418,7 @@ int main(void) {
     test_mixer_multirate_and_fx();
     test_mixer_fx_stress_and_headroom();
     test_mixer_optimizations();
+    test_mixer_peak_hold_clip_and_slew();
     test_ui_controls_leds_and_screens();
     test_ui_mutes_scenes_rec_sel();
     test_store_persistence_and_usb_profiles();

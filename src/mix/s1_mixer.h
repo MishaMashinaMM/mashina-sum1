@@ -186,6 +186,14 @@ typedef struct {
     /* Live post-fader L/R peak meters (0..32767, decayed by s1_mixer_meter_tick) */
     volatile uint16_t peak_l;
     volatile uint16_t peak_r;
+    volatile uint16_t peak_hold_l;
+    volatile uint16_t peak_hold_r;
+    uint8_t           hold_cnt_l;
+    uint8_t           hold_cnt_r;
+    volatile uint8_t  clip;
+    int32_t           cur_gl;
+    int32_t           cur_gr;
+    uint8_t           gain_init;
 } s1_mix_ch_t;
 
 typedef struct {
@@ -214,7 +222,14 @@ typedef struct {
     /* Master peak meters & clip indicator */
     volatile uint16_t master_peak_l;
     volatile uint16_t master_peak_r;
+    volatile uint16_t master_hold_l;
+    volatile uint16_t master_hold_r;
+    uint8_t           master_hold_cnt_l;
+    uint8_t           master_hold_cnt_r;
     volatile uint8_t  master_clip;
+    int32_t           master_cur_gl;
+    int32_t           master_cur_gr;
+    uint8_t           master_gain_init;
 
     /* Shared BPM-synced dub echo delay bus (mono 16-bit -> stereo tape-damped return) */
     int16_t           echo_buf[S1_ECHO_FRAMES];

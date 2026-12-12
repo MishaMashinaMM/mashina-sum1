@@ -1126,6 +1126,18 @@ void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, uint32_t now_m
     }
 }
 
+static void draw_meter_hold(uint16_t *fb, int x, int y, int w, int h, uint16_t hold_val) {
+    if (hold_val <= 512u || w < 4 || h <= 0) return;
+    uint32_t v = hold_val;
+    uint32_t lifted = (v < 8192u) ? (v * 2u) : (16384u + ((v - 8192u) * 2u) / 3u);
+    if (lifted > 32767u) lifted = 32767u;
+    int px = (int)((lifted * (uint32_t)w) / 32767u);
+    if (px < 2) px = 2;
+    if (px > w) px = w;
+    uint16_t col = (v >= 28000u) ? s1_rgb(255, 76, 76) : s1_rgb(245, 250, 248);
+    s1_fill(fb, x + px - 2, y, 2, h, col);
+}
+
 /* Draw the subtle 11-FX status row (3-letter tags aligned across all channels & Master).
  * Only enabled FX (p[0] > 0) highlight brightly; disabled FX stay faded (with a
  * thin subtle underline on the active bus's focused K1-K4 FX slot). */
@@ -1333,7 +1345,9 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
         s1_text(fb, 12, my + 13, "L", acc, 1);
         s1_text(fb, 12, my + 21, "R", acc, 1);
         s1_meter(fb, 22, my + 14, 206, 5, mix->master_peak_l, m_bg);
+        draw_meter_hold(fb, 22, my + 14, 206, 5, mix->master_hold_l);
         s1_meter(fb, 22, my + 21, 206, 5, mix->master_peak_r, m_bg);
+        draw_meter_hold(fb, 22, my + 21, 206, 5, mix->master_hold_r);
 
         /* Subtle 11-FX enabled row underneath Master meters */
         uint8_t mst_foc = fx_is_ch_only(ui->focused_fx) ? (uint8_t)S1_FX_LPF : ui->focused_fx;
@@ -1396,6 +1410,11 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
         if (mix->voc_ch == (int8_t)ch) {
             s1_fill(fb, bx, cy + 2, 23, 9, s1_rgb(120, 46, 175));
             s1_text(fb, bx + 3, cy + 3, "VOC", fg, 1);
+            bx += 25;
+        }
+        if (mc->clip > 0u) {
+            s1_fill(fb, bx, cy + 2, 11, 9, red);
+            s1_text(fb, bx + 3, cy + 3, "C", fg, 1);
         }
 
         char pbuf[8], rbuf[16];
@@ -1407,7 +1426,9 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
         /* Dual L/R stereo meters */
         s1_text(fb, 11, cy + 12, "L", dim, 1);
         s1_meter(fb, 22, cy + 13, 206, 3, mc->peak_l, m_bg);
+        draw_meter_hold(fb, 22, cy + 13, 206, 3, mc->peak_hold_l);
         s1_meter(fb, 22, cy + 17, 206, 3, mc->peak_r, m_bg);
+        draw_meter_hold(fb, 22, cy + 17, 206, 3, mc->peak_hold_r);
 
         /* Subtle 10-FX enabled row underneath */
         render_fx_tag_row(fb, cy + 22, fxm, true, sel, ui->focused_fx, hide_fx_focus, false);

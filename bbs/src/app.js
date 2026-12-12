@@ -32,6 +32,7 @@ const dispPeaks = {
   mstHoldR: 0,
 };
 const holdTimers = { chL: [0, 0, 0, 0], chR: [0, 0, 0, 0], mstL: 0, mstR: 0 };
+const clipUntil = { ch: [0, 0, 0, 0] };
 const lastNonZeroAmt = Array.from({ length: 5 }, () => new Uint8Array(16).fill(128));
 let heldWhiteKeyMask = 0;
 
@@ -513,6 +514,7 @@ function buildChannelStrips() {
               <div class="bus-name-wrap">
                 <button id="bus-col-btn-${i}" class="collapse-btn" title="Collapse CH${i + 1}">&#9662;</button>
                 <span class="bus-name">CH${i + 1}</span>
+                <span id="ch-clip-${i}" class="pill clip-pill hidden">CLIP</span>
               </div>
               <span id="ch-src-${i}" class="pill src-pill">EMPTY</span>
             </div>
@@ -1215,6 +1217,10 @@ function updateMetersLoop() {
     }
     paint(`m-ch-${i}-l`, `mh-ch-${i}-l`, dispPeaks.chL[i], dispPeaks.chHoldL[i]);
     paint(`m-ch-${i}-r`, `mh-ch-${i}-r`, dispPeaks.chR[i], dispPeaks.chHoldR[i]);
+    if (state.ch[i].peakL >= 250 || state.ch[i].peakR >= 250) {
+      clipUntil.ch[i] = now + 500;
+    }
+    $(`ch-clip-${i}`)?.classList.toggle('hidden', now > clipUntil.ch[i]);
   }
   dispPeaks.mstL = decay(dispPeaks.mstL, state.master.peakL);
   dispPeaks.mstR = decay(dispPeaks.mstR, state.master.peakR);

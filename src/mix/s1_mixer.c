@@ -859,9 +859,17 @@ void s1_mixer_set_channel_source(s1_mixer_t *m, uint8_t idx, bool active, uint32
     c->pos_q16  = 0u;
     c->prev_l   = 0;
     c->prev_r   = 0;
-    c->peak_l   = 0u;
-    c->peak_r   = 0u;
-    c->in_lc_l  = 0;
+    c->peak_l      = 0u;
+    c->peak_r      = 0u;
+    c->peak_hold_l = 0u;
+    c->peak_hold_r = 0u;
+    c->hold_cnt_l  = 0u;
+    c->hold_cnt_r  = 0u;
+    c->clip        = 0u;
+    c->cur_gl      = 0;
+    c->cur_gr      = 0;
+    c->gain_init   = 0u;
+    c->in_lc_l     = 0;
     c->in_lc_r  = 0;
     memset(&c->dsp, 0, sizeof(c->dsp));
     c->dsp.gate_env  = 32768;
@@ -953,12 +961,15 @@ typedef struct {
     s1_voc_snap_t   eff_voc[3];
     int32_t         gain_l[3];
     int32_t         gain_r[3];
+    int32_t         cur_gl[3];
+    int32_t         cur_gr[3];
     int32_t         sum_l[S1_BLOCK_FRAMES];
     int32_t         sum_r[S1_BLOCK_FRAMES];
     int32_t         echo_blk[S1_BLOCK_FRAMES];
     int32_t         rev_blk[S1_BLOCK_FRAMES];
     uint16_t        pl[3];
     uint16_t        pr[3];
+    uint8_t         clip[3];
 } s1_c1_job_t;
 
 static s1_c1_job_t s_c1_job;
@@ -1031,10 +1042,12 @@ static S1_RAMFN void process_channel_dsp(s1_mixer_t *m, uint8_t ch,
                                          int8_t stut_owner, uint16_t bpm,
                                          uint32_t bp_start, uint32_t beat_step,
                                          int32_t gain_l, int32_t gain_r,
+                                         int32_t *io_cur_gl, int32_t *io_cur_gr,
                                          int32_t *bl, int32_t *br, uint32_t n,
                                          int32_t *sum_l, int32_t *sum_r,
                                          int32_t *echo_blk, int32_t *rev_blk,
-                                         uint16_t *out_pl, uint16_t *out_pr) {
+                                         uint16_t *out_pl, uint16_t *out_pr,
+                                         uint8_t *out_clip) {
     s1_mix_ch_t *c = &m->ch[ch];
 
     /* 0. Stage-0 Input Strip (routing, phase invert, pre-gain -12..+18 dB, low-cut) */
@@ -1109,17 +1122,34 @@ static S1_RAMFN void process_channel_dsp(s1_mixer_t *m, uint8_t ch,
         stut_process_block(&m->stut, &fx[S1_FX_STUT], bpm, bl, br, n);
     }
 
-    /* 3. Per-channel level, pan, post-fader echo/reverb sends, metering, and bus sum */
+    /* 3. Per-channel level (with click-free slew), pan, sends, metering, and bus sum */
     {
-        int32_t  gl_h     = gain_l >> 1;
-        int32_t  gr_h     = gain_r >> 1;
+        int32_t  cgl      = *io_cur_gl;
+        int32_t  cgr      = *io_cur_gr;
         uint8_t  echo_snd = fx[S1_FX_ECHO].p[0];
         uint8_t  rev_snd  = fx[S1_FX_REVERB].p[0];
         uint16_t pl       = *out_pl;
         uint16_t pr       = *out_pr;
+        uint8_t  cclip    = *out_clip;
+        bool     slewing  = (cgl != gain_l || cgr != gain_r);
+        int32_t  gl_h     = cgl >> 1;
+        int32_t  gr_h     = cgr >> 1;
         for (uint32_t i = 0u; i < n; i++) {
-            int32_t sl = (clamp32(bl[i], -65535, 65535) * gl_h) >> 14;
-            int32_t sr = (clamp32(br[i], -65535, 65535) * gr_h) >> 14;
+            if (slewing) {
+                if (cgl < gain_l) { cgl += 192; if (cgl > gain_l) cgl = gain_l; }
+                else if (cgl > gain_l) { cgl -= 192; if (cgl < gain_l) cgl = gain_l; }
+                if (cgr < gain_r) { cgr += 192; if (cgr > gain_r) cgr = gain_r; }
+                else if (cgr > gain_r) { cgr -= 192; if (cgr < gain_r) cgr = gain_r; }
+                gl_h = cgl >> 1;
+                gr_h = cgr >> 1;
+                if (cgl == gain_l && cgr == gain_r) slewing = false;
+            }
+            int32_t raw_l = bl[i], raw_r = br[i];
+            if (raw_l >= 32600 || raw_l <= -32600 || raw_r >= 32600 || raw_r <= -32600) {
+                cclip = 1u;
+            }
+            int32_t sl = (clamp32(raw_l, -65535, 65535) * gl_h) >> 14;
+            int32_t sr = (clamp32(raw_r, -65535, 65535) * gr_h) >> 14;
             if (echo_snd > 0u) {
                 echo_blk[i] += (((sl + sr) >> 1) * (int32_t)echo_snd) >> 8;
             }
@@ -1127,13 +1157,17 @@ static S1_RAMFN void process_channel_dsp(s1_mixer_t *m, uint8_t ch,
                 rev_blk[i] += (((sl + sr) >> 1) * (int32_t)rev_snd) >> 8;
             }
             uint16_t al = abs16(sl), ar = abs16(sr);
+            if (al >= 32500u || ar >= 32500u) cclip = 1u;
             if (al > pl) pl = al;
             if (ar > pr) pr = ar;
             sum_l[i] += sl;
             sum_r[i] += sr;
         }
-        *out_pl = pl;
-        *out_pr = pr;
+        *io_cur_gl = cgl;
+        *io_cur_gr = cgr;
+        *out_pl    = pl;
+        *out_pr    = pr;
+        *out_clip  = cclip;
     }
 }
 
@@ -1161,9 +1195,10 @@ static S1_RAMFN void s1_c1_channel_worker(uint32_t arg) {
                             &j->eff_voc[k], j->voc_ch, j->voc_notes,
                             j->stut_owner, j->bpm, j->bp_start, j->beat_step,
                             j->gain_l[k], j->gain_r[k],
+                            &j->cur_gl[k], &j->cur_gr[k],
                             ch_l, ch_r, got,
                             j->sum_l, j->sum_r, j->echo_blk, j->rev_blk,
-                            &j->pl[k], &j->pr[k]);
+                            &j->pl[k], &j->pr[k], &j->clip[k]);
     }
 }
 
@@ -1191,6 +1226,7 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
     uint16_t        ch_fx_mask[S1_MAX_CH];
     uint8_t         ch_audible[S1_MAX_CH];
     uint16_t        ch_pl[S1_MAX_CH], ch_pr[S1_MAX_CH];
+    uint8_t         ch_clip[S1_MAX_CH];
     s1_ch_in_snap_t ch_in_snap[S1_MAX_CH];
     s1_fx_snap_t    ch_fx_snap[S1_MAX_CH][S1_FX_COUNT];
     s1_voc_snap_t   ch_voc_snap[S1_MAX_CH];
@@ -1268,6 +1304,7 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
         ch_fx_mask[ch] = 0u;
         ch_pl[ch]      = 0u;
         ch_pr[ch]      = 0u;
+        ch_clip[ch]    = 0u;
 
         if (!c->active) continue;
 
@@ -1303,11 +1340,22 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
         step_q16[ch] = (uint32_t)stp;
 
         uint8_t muted = c->mute || (any_solo && !c->solo);
-        if (!muted && c->level > 0u) {
-            int32_t g   = level_to_gain_q15(c->level);
-            int32_t pan = c->pan;
-            gain_l[ch]  = (pan > 0) ? ((g * (64 - pan)) >> 6) : g;
-            gain_r[ch]  = (pan < 0) ? ((g * (64 + pan)) >> 6) : g;
+        bool ramp_down = (muted || c->level == 0u) && (c->cur_gl > 0 || c->cur_gr > 0);
+        if ((!muted && c->level > 0u) || ramp_down) {
+            if (ramp_down) {
+                gain_l[ch] = 0;
+                gain_r[ch] = 0;
+            } else {
+                int32_t g   = level_to_gain_q15(c->level);
+                int32_t pan = c->pan;
+                gain_l[ch]  = (pan > 0) ? ((g * (64 - pan)) >> 6) : g;
+                gain_r[ch]  = (pan < 0) ? ((g * (64 + pan)) >> 6) : g;
+                if (!c->gain_init) {
+                    c->cur_gl    = gain_l[ch];
+                    c->cur_gr    = gain_r[ch];
+                    c->gain_init = 1u;
+                }
+            }
             ch_audible[ch] = 1u;
             audible_cnt++;
 
@@ -1373,6 +1421,11 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
     int32_t m_gr   = (m->master_pan < 0) ? ((m_gain * (64 + m->master_pan)) >> 6) : m_gain;
     uint8_t m_mono = m->master_mono;
     uint8_t m_lim  = m->master_lim;
+    if (!m->master_gain_init) {
+        m->master_cur_gl    = m_gl;
+        m->master_cur_gr    = m_gr;
+        m->master_gain_init = 1u;
+    }
     uint16_t mpl = 0u, mpr = 0u;
     uint8_t mclip = 0u;
 
@@ -1424,8 +1477,11 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
                 s_c1_job.eff_voc[k].formant  = ch_voc_snap[ch].formant;
                 s_c1_job.gain_l[k]  = gain_l[ch];
                 s_c1_job.gain_r[k]  = gain_r[ch];
+                s_c1_job.cur_gl[k]  = m->ch[ch].cur_gl;
+                s_c1_job.cur_gr[k]  = m->ch[ch].cur_gr;
                 s_c1_job.pl[k]      = 0u;
                 s_c1_job.pr[k]      = 0u;
+                s_c1_job.clip[k]    = 0u;
                 w1 += wt;
             } else {
                 c0_list[c0_cnt++] = ch;
@@ -1504,9 +1560,10 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
                                 &ch_voc_snap[ch], voc_ch, voc_notes,
                                 stut_owner, bpm, bp_start, beat_step,
                                 gain_l[ch], gain_r[ch],
+                                &m->ch[ch].cur_gl, &m->ch[ch].cur_gr,
                                 ch_l, ch_r, got,
                                 blk_l, blk_r, echo_blk, rev_blk,
-                                &ch_pl[ch], &ch_pr[ch]);
+                                &ch_pl[ch], &ch_pr[ch], &ch_clip[ch]);
         }
 
         /* Wait for CPU1 (or fall back locally) and merge its stereo/send buffers */
@@ -1567,13 +1624,25 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
             }
         }
 
-        /* Master output stage + optional mono fold + Q23 soft limiter */
+        /* Master output stage + optional mono fold + Q23 soft limiter + click-free slew */
         {
-            int32_t  m_gl_h = m_gl >> 1;
-            int32_t  m_gr_h = m_gr >> 1;
+            int32_t  m_cgl  = m->master_cur_gl;
+            int32_t  m_cgr  = m->master_cur_gr;
+            bool     m_slew = (m_cgl != m_gl || m_cgr != m_gr);
+            int32_t  m_gl_h = m_cgl >> 1;
+            int32_t  m_gr_h = m_cgr >> 1;
             int32_t  drv    = 256 + (int32_t)m_lim;
             int32_t *outp   = out_q23_lr + off * 2u;
             for (uint32_t i = 0u; i < n; i++) {
+                if (m_slew) {
+                    if (m_cgl < m_gl) { m_cgl += 192; if (m_cgl > m_gl) m_cgl = m_gl; }
+                    else if (m_cgl > m_gl) { m_cgl -= 192; if (m_cgl < m_gl) m_cgl = m_gl; }
+                    if (m_cgr < m_gr) { m_cgr += 192; if (m_cgr > m_gr) m_cgr = m_gr; }
+                    else if (m_cgr > m_gr) { m_cgr -= 192; if (m_cgr < m_gr) m_cgr = m_gr; }
+                    m_gl_h = m_cgl >> 1;
+                    m_gr_h = m_cgr >> 1;
+                    if (m_cgl == m_gl && m_cgr == m_gr) m_slew = false;
+                }
                 int32_t sl = blk_l[i], sr = blk_r[i];
                 if (m_mono) {
                     int32_t mm = (sl + sr) >> 1;
@@ -1597,31 +1666,53 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
                 if (aml > mpl) mpl = aml;
                 if (amr > mpr) mpr = amr;
             }
+            m->master_cur_gl = m_cgl;
+            m->master_cur_gr = m_cgr;
         }
     }
 
     if (use_c1) {
         for (uint8_t k = 0u; k < c1_cnt; k++) {
             uint8_t ch = s_c1_job.ch_id[k];
+            m->ch[ch].cur_gl = s_c1_job.cur_gl[k];
+            m->ch[ch].cur_gr = s_c1_job.cur_gr[k];
             if (s_c1_job.pl[k] > ch_pl[ch]) ch_pl[ch] = s_c1_job.pl[k];
             if (s_c1_job.pr[k] > ch_pr[ch]) ch_pr[ch] = s_c1_job.pr[k];
+            if (s_c1_job.clip[k]) ch_clip[ch] = 1u;
         }
     }
     for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
         if (ch_pl[ch] > m->ch[ch].peak_l) m->ch[ch].peak_l = ch_pl[ch];
         if (ch_pr[ch] > m->ch[ch].peak_r) m->ch[ch].peak_r = ch_pr[ch];
+        if (ch_clip[ch]) m->ch[ch].clip = 15u;
     }
     if (mpl > m->master_peak_l) m->master_peak_l = mpl;
     if (mpr > m->master_peak_r) m->master_peak_r = mpr;
     if (mclip) m->master_clip = 10u;
 }
 
+static void meter_hold_step(uint16_t peak, volatile uint16_t *hold, uint8_t *cnt) {
+    if (peak >= *hold) {
+        *hold = peak;
+        *cnt  = 30u;
+    } else if (*cnt > 0u) {
+        (*cnt)--;
+    } else {
+        *hold = (uint16_t)((*hold * 7u) / 8u);
+    }
+}
+
 void s1_mixer_meter_tick(s1_mixer_t *m) {
     if (!m) return;
     for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+        meter_hold_step(m->ch[ch].peak_l, &m->ch[ch].peak_hold_l, &m->ch[ch].hold_cnt_l);
+        meter_hold_step(m->ch[ch].peak_r, &m->ch[ch].peak_hold_r, &m->ch[ch].hold_cnt_r);
         m->ch[ch].peak_l = (uint16_t)((m->ch[ch].peak_l * 7u) / 8u);
         m->ch[ch].peak_r = (uint16_t)((m->ch[ch].peak_r * 7u) / 8u);
+        if (m->ch[ch].clip > 0u) m->ch[ch].clip--;
     }
+    meter_hold_step(m->master_peak_l, &m->master_hold_l, &m->master_hold_cnt_l);
+    meter_hold_step(m->master_peak_r, &m->master_hold_r, &m->master_hold_cnt_r);
     m->master_peak_l = (uint16_t)((m->master_peak_l * 7u) / 8u);
     m->master_peak_r = (uint16_t)((m->master_peak_r * 7u) / 8u);
     if (m->master_clip > 0u) m->master_clip--;
