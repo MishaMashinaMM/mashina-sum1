@@ -7,7 +7,7 @@
  * Lock-free concurrency model on FM-1:
  *   - Producer (TIMER5 10 kHz ISR): calls s1_mixer_push_pcm() -> writes ring[ch] & w_idx
  *   - Consumer (ALNK0 44.1 kHz ISR): calls s1_mixer_render() -> reads ring[ch] & updates r_idx
- *   - Control  (main loop): updates atomic parameter fields (level, pan, fx params, afb, bpm)
+ *   - Control  (main loop): updates atomic parameter fields (level, pan, fx params, bpm)
  */
 #ifndef S1_MIXER_H
 #define S1_MIXER_H
@@ -30,37 +30,29 @@
 #define S1_BPM_MAX       240u
 #define S1_BPM_DEFAULT   120u
 
-/* 9 stackable white-key audio effects (available on each input channel AND on Master) */
+/* 12 white-key audio effects (W1..W9 stackable on CH+Master; W10..W12 channel-only) */
 typedef enum {
-    S1_FX_LPF   = 0,  /* W1 (F3): Low-Pass Filter     (AMT / RES / DRV / MIX) */
-    S1_FX_HPF   = 1,  /* W2 (G3): High-Pass Filter    (AMT / SLP / AIR / MIX) */
-    S1_FX_CRUSH = 2,  /* W3 (A3): Bitcrush & Decimate (AMT / BIT / DEC / TON) */
-    S1_FX_DRIVE = 3,  /* W4 (B3): Warm Overdrive      (AMT / TON / ASY / MIX) */
-    S1_FX_GATE  = 4,  /* W5 (C4): BPM Rhythmic Gate   (AMT / DIV / DTY / SMH) */
-    S1_FX_TREM  = 5,  /* W6 (D4): BPM Auto-Pan/Trem   (AMT / DIV / PAN / SHP) */
-    S1_FX_MONO  = 6,  /* W7 (E4): Mono / Width        (AMT / BAS / BAL / SID) */
+    S1_FX_LPF   = 0,  /* W1  (F3): Low-Pass Filter     (AMT / RES / DRV / MIX) */
+    S1_FX_HPF   = 1,  /* W2  (G3): High-Pass Filter    (AMT / SLP / AIR / MIX) */
+    S1_FX_CRUSH = 2,  /* W3  (A3): Bitcrush & Decimate (AMT / BIT / DEC / TON) */
+    S1_FX_DRIVE = 3,  /* W4  (B3): Warm Overdrive      (AMT / TON / ASY / MIX) */
+    S1_FX_GATE  = 4,  /* W5  (C4): BPM Rhythmic Gate   (AMT / DIV / DTY / SMH) */
+    S1_FX_TREM  = 5,  /* W6  (D4): BPM Auto-Pan/Trem   (AMT / DIV / PAN / SHP) */
+    S1_FX_MONO  = 6,  /* W7  (E4): Mono / Width        (AMT / BAS / BAL / SID) */
     S1_FX_KILL  = 7,  /* W8  (F4): Band Kill / DJ Cut  (AMT / MOD / FRQ / MIX) */
     S1_FX_ECHO  = 8,  /* W9  (G4): BPM Dub Echo Send   (SND / DIV / FBK / TON) */
     S1_FX_TUNE  = 9,  /* W10 (A4): Auto-Tune (ch only) (MIX / SPD / HUM / FLX) */
     S1_FX_CHOIR = 10, /* W11 (B4): Choir (ch only)     (MIX / VOI / SPR / MOD) */
-    S1_FX_COUNT = 11
+    S1_FX_AFB   = 11, /* W12 (C5): Anti-FB (ch only)   (AMT / GAT / SHF / HPF) */
+    S1_FX_COUNT = 12
 } s1_fx_id_t;
 
 #define S1_FX_BIT(id) (1u << (uint32_t)(id))
 
-/* 4-parameter block for one stackable FX slot; p[0] == 0 means bypassed/disabled */
+/* 4-parameter block for one FX slot; p[0] == 0 means bypassed/disabled */
 typedef struct {
     volatile uint8_t p[S1_FX_PARAMS];
 } s1_fx_slot_t;
-
-/* Dedicated per-channel Anti-Feedback parameters (K1..K4):
- *   p[0] = AMT (0 = OFF, 1..255 = active)
- *   p[1] = GAT (noise gate threshold)
- *   p[2] = SHF (Bode/Hilbert frequency shift 0..12 Hz)
- *   p[3] = HPF (low-cut rumble filter 60..300 Hz) */
-typedef struct {
-    volatile uint8_t p[S1_FX_PARAMS];
-} s1_afb_cfg_t;
 
 /* 2nd-order all-pass state for Hilbert 90-degree quadrature splitter */
 typedef struct {
@@ -109,8 +101,7 @@ typedef struct {
     volatile uint8_t  mute;        /* 0/1 */
     volatile uint8_t  solo;        /* 0/1 */
 
-    /* Dedicated Anti-Feedback stage (per channel) */
-    s1_afb_cfg_t      afb;
+    /* Per-channel Anti-Feedback DSP state (W12 AFB FX) */
     s1_afb_state_t    afb_st;
 
     /* Per-channel vocoder config (activated on one channel at a time via LFO),
@@ -119,7 +110,7 @@ typedef struct {
     s1_at_state_t     at_st;
     s1_cho_state_t    cho_st;
 
-    /* 11 stackable per-channel FX slots (p[0] == 0 -> off) */
+    /* 12 per-channel FX slots (p[0] == 0 -> off) */
     s1_fx_slot_t      fx[S1_FX_COUNT];
     s1_dsp_state_t    dsp;
 
@@ -168,7 +159,6 @@ typedef struct {
 
 void s1_mixer_init(s1_mixer_t *m);
 void s1_mixer_reset_fx_slot(s1_fx_slot_t *slot, uint8_t fx_id);
-void s1_mixer_reset_afb(s1_afb_cfg_t *afb);
 void s1_mixer_reset_fx(s1_mixer_t *m, int8_t ch_or_master, uint8_t fx_id);
 void s1_mixer_reset_channel(s1_mixer_t *m, uint8_t idx);
 void s1_mixer_reset_master(s1_mixer_t *m);
@@ -192,12 +182,10 @@ void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames);
 /* Call periodically from UI loop (~30 Hz) to smoothly decay peak meters */
 void s1_mixer_meter_tick(s1_mixer_t *m);
 
-/* Human-readable full name (LPF/ECHO), 3-letter row tag (LPF/ECH), and K1-K4 param names */
+/* Human-readable full name (LPF/ECHO), 2-letter row tag (LP/EC), and K1-K4 param names */
 const char *s1_fx_name(uint8_t fx_id);
 const char *s1_fx_tag(uint8_t fx_id);
 const char *s1_fx_param_name(uint8_t fx_id, uint8_t param_idx);
-const char *s1_afb_param_name(uint8_t param_idx);
 void s1_fx_format_param(uint8_t fx_id, uint8_t param_idx, uint8_t val, char *out, size_t cap);
-void s1_afb_format_param(uint8_t param_idx, uint8_t val, char *out, size_t cap);
 
 #endif /* S1_MIXER_H */

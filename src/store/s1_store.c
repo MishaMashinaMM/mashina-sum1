@@ -316,11 +316,12 @@ void s1_store_apply_master(const s1_store_t *st, s1_mixer_t *m) {
     m->master_trim = st->blob.master_trim;
     m->master_mute = st->blob.master_mute ? 1u : 0u;
     m->master_pan  = clamp_pan(st->blob.master_pan);
-    for (uint8_t f = 0; f < S1_FX_COUNT; f++) {
+    for (uint8_t f = 0; f < S1_STORE_FX_V2; f++) {
         for (uint8_t k = 0; k < S1_FX_PARAMS; k++) {
             m->master_fx[f].p[k] = st->blob.master_fx[f][k];
         }
     }
+    s1_mixer_reset_fx_slot(&m->master_fx[S1_FX_AFB], S1_FX_AFB);
 }
 
 static void pack_voc(const s1_voc_cfg_t *v, s1_store_voc_t *out) {
@@ -357,7 +358,6 @@ static void reset_channel_user_controls(s1_mix_ch_t *c) {
     c->pan   = 0;
     c->mute  = 0u;
     c->solo  = 0u;
-    s1_mixer_reset_afb(&c->afb);
     s1_voc_cfg_default(&c->voc);
     for (uint8_t f = 0; f < S1_FX_COUNT; f++) {
         s1_mixer_reset_fx_slot(&c->fx[f], f);
@@ -385,9 +385,9 @@ bool s1_store_apply_channel(s1_store_t *st, s1_mixer_t *m, uint8_t ch, uint64_t 
     c->mute  = pr->mute ? 1u : 0u;
     c->solo  = pr->solo ? 1u : 0u;
     for (uint8_t k = 0; k < S1_FX_PARAMS; k++) {
-        c->afb.p[k] = pr->afb[k];
+        c->fx[S1_FX_AFB].p[k] = pr->afb[k];
     }
-    for (uint8_t f = 0; f < S1_FX_COUNT; f++) {
+    for (uint8_t f = 0; f < S1_STORE_FX_V2; f++) {
         if (f == S1_FX_CHOIR && slot_is_all_zero(pr->fx[f])) {
             s1_mixer_reset_fx_slot(&c->fx[f], f);
         } else {
@@ -433,9 +433,9 @@ void s1_store_capture_channel(s1_store_t *st, const s1_mixer_t *m, uint8_t ch, u
     pr->mute   = c->mute ? 1u : 0u;
     pr->solo   = c->solo ? 1u : 0u;
     for (uint8_t k = 0; k < S1_FX_PARAMS; k++) {
-        pr->afb[k] = c->afb.p[k];
+        pr->afb[k] = c->fx[S1_FX_AFB].p[k];
     }
-    for (uint8_t f = 0; f < S1_FX_COUNT; f++) {
+    for (uint8_t f = 0; f < S1_STORE_FX_V2; f++) {
         for (uint8_t k = 0; k < S1_FX_PARAMS; k++) {
             pr->fx[f][k] = c->fx[f].p[k];
         }
@@ -462,11 +462,10 @@ bool s1_store_capture_if_changed(s1_store_t *st, const s1_mixer_t *m, uint8_t ch
     } else {
         memset(&exp, 0, sizeof(exp));
         exp.level = 200u;
-        s1_afb_cfg_t afb;
-        s1_mixer_reset_afb(&afb);
-        for (uint8_t k = 0; k < S1_FX_PARAMS; k++) exp.afb[k] = afb.p[k];
         s1_fx_slot_t slot;
-        for (uint8_t f = 0; f < S1_FX_COUNT; f++) {
+        s1_mixer_reset_fx_slot(&slot, S1_FX_AFB);
+        for (uint8_t k = 0; k < S1_FX_PARAMS; k++) exp.afb[k] = slot.p[k];
+        for (uint8_t f = 0; f < S1_STORE_FX_V2; f++) {
             s1_mixer_reset_fx_slot(&slot, f);
             for (uint8_t k = 0; k < S1_FX_PARAMS; k++) exp.fx[f][k] = slot.p[k];
         }
@@ -484,9 +483,9 @@ bool s1_store_capture_if_changed(s1_store_t *st, const s1_mixer_t *m, uint8_t ch
                    ((c->solo ? 1u : 0u) != exp.solo) ||
                    (memcmp(&cur_voc, &exp_voc, sizeof(cur_voc)) != 0);
     for (uint8_t k = 0; !differs && k < S1_FX_PARAMS; k++) {
-        if (c->afb.p[k] != exp.afb[k]) differs = true;
+        if (c->fx[S1_FX_AFB].p[k] != exp.afb[k]) differs = true;
     }
-    for (uint8_t f = 0; !differs && f < S1_FX_COUNT; f++) {
+    for (uint8_t f = 0; !differs && f < S1_STORE_FX_V2; f++) {
         for (uint8_t k = 0; k < S1_FX_PARAMS; k++) {
             if (c->fx[f].p[k] != exp.fx[f][k]) {
                 differs = true;
@@ -505,7 +504,7 @@ static void s1_store_capture_master(s1_store_t *st, const s1_mixer_t *m) {
     st->blob.master_trim = m->master_trim;
     st->blob.master_mute = m->master_mute ? 1u : 0u;
     st->blob.master_pan  = m->master_pan;
-    for (uint8_t f = 0; f < S1_FX_COUNT; f++) {
+    for (uint8_t f = 0; f < S1_STORE_FX_V2; f++) {
         for (uint8_t k = 0; k < S1_FX_PARAMS; k++) {
             st->blob.master_fx[f][k] = m->master_fx[f].p[k];
         }
@@ -554,9 +553,6 @@ static uint32_t s1_store_live_sig(const s1_store_t *st, const s1_mixer_t *m, con
             (uint8_t)(c->solo ? 1u : 0u)
         };
         crc = s1_store_crc32_cont(crc, chdr, sizeof(chdr));
-        uint8_t afbp[S1_FX_PARAMS];
-        for (uint8_t k = 0; k < S1_FX_PARAMS; k++) afbp[k] = c->afb.p[k];
-        crc = s1_store_crc32_cont(crc, afbp, sizeof(afbp));
         for (uint8_t f = 0; f < S1_FX_COUNT; f++) {
             uint8_t fp[S1_FX_PARAMS];
             for (uint8_t k = 0; k < S1_FX_PARAMS; k++) fp[k] = c->fx[f].p[k];

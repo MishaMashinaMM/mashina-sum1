@@ -115,10 +115,10 @@ static void test_scheduler_round_robin(void) {
     s1_mixer_set_channel_source(&mx, 2u, true, 16000u);
     mx.ch[2].level = 140u;
     mx.ch[2].fx[S1_FX_ECHO].p[0] = 180u;
-    mx.ch[2].afb.p[0] = 200u;
+    mx.ch[2].fx[S1_FX_AFB].p[0] = 200u;
     s1_mixer_set_channel_source(&mx, 2u, false, S1_DAC_RATE); /* unplugged */
     s1_mixer_set_channel_source(&mx, 2u, true, 16000u);       /* replugged */
-    assert(mx.ch[2].level == 140u && mx.ch[2].fx[S1_FX_ECHO].p[0] == 180u && mx.ch[2].afb.p[0] == 200u);
+    assert(mx.ch[2].level == 140u && mx.ch[2].fx[S1_FX_ECHO].p[0] == 180u && mx.ch[2].fx[S1_FX_AFB].p[0] == 200u);
 }
 
 static void test_pcm_peak(void) {
@@ -538,10 +538,10 @@ static void test_mixer_multirate_and_fx(void) {
     /* Per-channel Anti-Feedback: quiet mic bleed below gate threshold is ducked cleanly */
     s1_mixer_init(&mix);
     s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
-    mix.ch[0].afb.p[0] = 255u; /* AMT 100% */
-    mix.ch[0].afb.p[1] = 200u; /* high gate threshold */
-    mix.ch[0].afb.p[2] = 128u; /* +6 Hz Bode/Hilbert shift */
-    mix.ch[0].afb.p[3] = 110u; /* HPF */
+    mix.ch[0].fx[S1_FX_AFB].p[0] = 255u; /* AMT 100% */
+    mix.ch[0].fx[S1_FX_AFB].p[1] = 200u; /* high gate threshold */
+    mix.ch[0].fx[S1_FX_AFB].p[2] = 128u; /* +6 Hz Bode/Hilbert shift */
+    mix.ch[0].fx[S1_FX_AFB].p[3] = 110u; /* HPF */
     for (int b = 0; b < 12; b++) {
         push_const_pcm16(&mix, 0u, 120, 120, 256u, 2u);
         s1_mixer_render(&mix, out, 256u);
@@ -591,7 +591,9 @@ static void test_mixer_multirate_and_fx(void) {
     s1_mixer_meter_tick(&mix);
     assert(mix.master_peak_l < before);
     assert(strcmp(s1_fx_name(S1_FX_ECHO), "ECHO") == 0);
-    assert(strcmp(s1_fx_tag(S1_FX_ECHO), "ECH") == 0);
+    assert(strcmp(s1_fx_tag(S1_FX_ECHO), "EC") == 0);
+    assert(strcmp(s1_fx_name(S1_FX_AFB), "ANTI-FB") == 0);
+    assert(strcmp(s1_fx_tag(S1_FX_AFB), "FB") == 0);
 }
 
 static void test_mixer_fx_stress_and_headroom(void) {
@@ -653,12 +655,8 @@ static void test_mixer_fx_stress_and_headroom(void) {
     assert(out[255 * 2] > 6291456 && out[255 * 2] <= 8388607);
     assert(out[255 * 2 + 1] < -6291456 && out[255 * 2 + 1] >= -8388608);
 
-    /* 3. Stack all 11 FX + Anti-FB simultaneously at max on all channels + Master, then reset cleanly */
+    /* 3. Stack all 12 FX simultaneously at max on all channels + Master, then reset cleanly */
     for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
-        mix.ch[ch].afb.p[0] = 255u;
-        mix.ch[ch].afb.p[1] = 255u;
-        mix.ch[ch].afb.p[2] = 255u;
-        mix.ch[ch].afb.p[3] = 255u;
         for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
             for (uint8_t p = 0; p < S1_FX_PARAMS; p++) {
                 mix.ch[ch].fx[fx].p[p] = 255u;
@@ -679,9 +677,8 @@ static void test_mixer_fx_stress_and_headroom(void) {
             assert(out[i] >= -8388608 && out[i] <= 8388607);
         }
     }
-    /* Reset everything back to 0% FX/AFB and verify clean signal returns without latching silent */
+    /* Reset everything back to 0% FX and verify clean signal returns without latching silent */
     for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
-        s1_mixer_reset_afb(&mix.ch[ch].afb);
         for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
             s1_mixer_reset_fx(&mix, (int8_t)ch, fx);
         }
@@ -816,16 +813,34 @@ static void test_ui_controls_leds_and_screens(void) {
     assert(leds.key[s1_ch_black_keys[0]] == 2u);
     assert(leds.key[s1_fx_white_keys[S1_FX_LPF]] == 0u); /* Master LPF does NOT light CH1's LPF! */
 
-    /* Dedicated Anti-FB via EDIT + K1..K4 (renders cleanly in S1_KMODE_AFB) */
+    /* Anti-FB as White-Key FX (W12 C5): focus on CH1, K1 turns AMT up, LED lights, long-press resets */
+    assert(s1_fx_white_keys[S1_FX_AFB] == 19u);
     memset(&in, 0, sizeof(in));
-    in.buttons = (1u << S1_BTN_EDIT);
+    in.keys = (1u << s1_fx_white_keys[S1_FX_AFB]);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1320u, &act);
-    assert(ui.afb_edit == 1u && s1_ui_active_kmode(&ui) == S1_KMODE_AFB);
+    assert(s1_ui_active_kmode(&ui) == S1_KMODE_FX && ui.focused_fx == S1_FX_AFB);
     memset(&in, 0, sizeof(in));
     in.enc[S1_ENC_K1] = +10; /* enable Anti-FB on CH1 */
-    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1360u, &act);
-    assert(mix.ch[0].afb.p[0] == 80u && mix.ch[1].afb.p[0] == 0u);
-    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1360u); /* MIXER in Anti-FB mode */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1340u, &act);
+    assert(mix.ch[0].fx[S1_FX_AFB].p[0] == 80u && mix.ch[1].fx[S1_FX_AFB].p[0] == 0u);
+    s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(leds.key[s1_fx_white_keys[S1_FX_AFB]] == 2u);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1340u); /* MIXER with CH1 AFB active */
+
+    /* Long-press W12 resets CH1 Anti-FB, and Master guard blocks AFB on Master */
+    memset(&in, 0, sizeof(in));
+    in.keys = (1u << s1_fx_white_keys[S1_FX_AFB]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1345u, &act);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1950u, &act);
+    assert(mix.ch[0].fx[S1_FX_AFB].p[0] == 0u);
+    assert((s1_mixer_bus_fx_mask(&mix, -1) & S1_FX_BIT(S1_FX_AFB)) == 0u);
+
+    /* Re-focus ECHO on Master/CH1 for the remaining ENV/FX checks */
+    memset(&in, 0, sizeof(in));
+    in.keys = (1u << s1_fx_white_keys[S1_FX_ECHO]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1960u, &act);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1962u, &act);
 
     /* 4b. FX return, ENV momentary hold-to-peek, ENV tap latch/unlatch, and HOME reset */
     memset(&in, 0, sizeof(in));
@@ -1083,7 +1098,7 @@ static void test_store_persistence_and_usb_profiles(void) {
 
     mix.ch[0].level = 123u;
     mix.ch[0].pan   = 32;
-    mix.ch[0].afb.p[0] = 75u;
+    mix.ch[0].fx[S1_FX_AFB].p[0] = 75u;
     mix.ch[0].fx[S1_FX_LPF].p[0] = 160u;
     mix.ch[1].level = 88u;
     mix.ch[1].solo  = 1u;
@@ -1112,11 +1127,11 @@ static void test_store_persistence_and_usb_profiles(void) {
     /* Attach device A on a DIFFERENT slot (CH3) -> profile follows device ID */
     assert(s1_store_apply_channel(&st2, &mix2, 2u, id_a));
     assert(mix2.ch[2].level == 123u && mix2.ch[2].pan == 32);
-    assert(mix2.ch[2].afb.p[0] == 75u && mix2.ch[2].fx[S1_FX_LPF].p[0] == 160u);
+    assert(mix2.ch[2].fx[S1_FX_AFB].p[0] == 75u && mix2.ch[2].fx[S1_FX_LPF].p[0] == 160u);
 
     /* Attach unknown device C on CH3 -> cleanly resets to defaults */
     assert(!s1_store_apply_channel(&st2, &mix2, 2u, id_c));
-    assert(mix2.ch[2].level == 200u && mix2.ch[2].pan == 0 && mix2.ch[2].afb.p[0] == 0u && mix2.ch[2].fx[S1_FX_LPF].p[0] == 0u);
+    assert(mix2.ch[2].level == 200u && mix2.ch[2].pan == 0 && mix2.ch[2].fx[S1_FX_AFB].p[0] == 0u && mix2.ch[2].fx[S1_FX_LPF].p[0] == 0u);
 
     /* 5. Append slot 1 in SEC0, slots 0..1 in SEC1 (already 0xFF), then roll over to SEC0 with 1 erase */
     mix2.bpm = 102u;

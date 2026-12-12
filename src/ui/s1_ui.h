@@ -14,7 +14,6 @@
 typedef enum {
     S1_KMODE_LEVELS = 0, /* ENV:  K1..K4 = CH1..CH4 volumes (default on boot) */
     S1_KMODE_FX     = 1, /* FX:   K1..K4 = focused FX params */
-    S1_KMODE_AFB    = 2, /* EDIT: K1..K4 = per-channel Anti-Feedback */
     S1_KMODE_VOC    = 3  /* LFO:  Polyphonic channel vocoder + white-key melody */
 } s1_kmode_t;
 
@@ -50,9 +49,9 @@ enum {
 
 #define S1_KEY_COUNT        27u
 #define S1_BK_HOLD_MS       350u   /* black key held >= 350 ms -> momentary peek */
-#define S1_LONG_PRESS_MS    550u   /* white key / EDIT held >= 550 ms -> reset FX/AFB */
+#define S1_LONG_PRESS_MS    550u   /* white key held >= 550 ms -> reset FX */
 
-/* First 4 black keys select inputs CH1..CH4; first 9 white keys focus/reset FX 0..8;
+/* First 4 black keys select inputs CH1..CH4; white keys focus/reset FX 0..S1_FX_COUNT-1;
  * all 16 white keys play notes/chords when Vocoder mode (LFO) is active */
 extern const uint8_t s1_ch_black_keys[S1_MAX_CH];
 extern const uint8_t s1_fx_white_keys[S1_FX_COUNT];
@@ -165,7 +164,7 @@ typedef struct {
     uint32_t    bk_down_ms;
     uint8_t     bk_used_while_held;
 
-    /* K1..K4 bank mode (ENV = 4-ch levels default, FX = focused FX, EDIT = Anti-FB) */
+    /* K1..K4 bank mode (ENV = 4-ch levels default, FX = focused FX, LFO = Vocoder) */
     s1_kmode_t  k_mode;
     s1_kmode_t  env_prev_mode;
     uint8_t     env_held;
@@ -174,12 +173,9 @@ typedef struct {
 
     /* White Key FX focus + long-press reset tracking */
     uint8_t     focused_fx;          /* 0..S1_FX_COUNT-1 */
-    uint8_t     afb_edit;            /* 1 = K1..K4 editing per-channel Anti-FB */
     int8_t      wk_held;             /* -1 or 0..S1_FX_COUNT-1 currently held */
     uint32_t    wk_down_ms;
     uint8_t     wk_reset_fired;
-    uint32_t    edit_down_ms;
-    uint8_t     edit_reset_fired;
 
     /* Vocoder mode state (LFO button + HOLD right-most black key + 16 white keys) */
     uint8_t     voc_hold;

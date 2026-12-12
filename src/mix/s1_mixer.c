@@ -97,7 +97,7 @@ static inline int32_t ap2_step(s1_ap2_t *s, int32_t x, int32_t a_q15) {
  *   p[1] = GAT (noise gate threshold; ducks idle room bleed by -36 dB)
  *   p[2] = SHF (Bode/Hilbert frequency shift 0..12 Hz; breaks acoustic phase lock)
  *   p[3] = HPF (rumble high-pass 60..300 Hz) */
-static void apply_afb_sample(const s1_afb_cfg_t *cfg, s1_afb_state_t *st,
+static void apply_afb_sample(const s1_fx_slot_t *cfg, s1_afb_state_t *st,
                              int32_t *pl, int32_t *pr) {
     uint8_t amt = cfg->p[0];
     if (amt == 0u) return;
@@ -378,18 +378,11 @@ void s1_mixer_reset_fx_slot(s1_fx_slot_t *slot, uint8_t fx_id) {
         [S1_FX_ECHO]  = { 0u, 128u, 145u, 150u }, /* SND=0, DIV=1/8, FBK=57%, TON=59%  */
         [S1_FX_TUNE]  = { 0u,  38u,  64u,  96u }, /* MIX=0, SPD=15ms,HUM=25%, FLX=38%  */
         [S1_FX_CHOIR] = { 0u, 128u, 160u,  96u }, /* MIX=0, VOI=TRI, SPR=63%, MOD=38%  */
+        [S1_FX_AFB]   = { 0u,  96u, 128u, 110u }, /* AMT=0, GAT=38%, SHF=+6Hz,HPF=43%  */
     };
     for (uint8_t i = 0; i < S1_FX_PARAMS; i++) {
         slot->p[i] = k_def[fx_id][i];
     }
-}
-
-void s1_mixer_reset_afb(s1_afb_cfg_t *afb) {
-    if (!afb) return;
-    afb->p[0] = 0u;   /* AMT: 0 = OFF */
-    afb->p[1] = 96u;  /* GAT: moderate speech noise gate */
-    afb->p[2] = 128u; /* SHF: ~+6.0 Hz Bode/Hilbert shift */
-    afb->p[3] = 110u; /* HPF: ~130 Hz low cut */
 }
 
 s1_fx_slot_t *s1_mixer_bus_fx(s1_mixer_t *m, int8_t ch_or_master) {
@@ -407,7 +400,7 @@ uint16_t s1_mixer_bus_fx_mask(const s1_mixer_t *m, int8_t ch_or_master) {
                                   : m->master_fx;
     uint16_t mask = 0u;
     for (uint8_t i = 0; i < S1_FX_COUNT; i++) {
-        if (ch_or_master < 0 && (i == S1_FX_TUNE || i == S1_FX_CHOIR)) continue;
+        if (ch_or_master < 0 && (i == S1_FX_TUNE || i == S1_FX_CHOIR || i == S1_FX_AFB)) continue;
         if (arr[i].p[0] > 0u) mask |= (uint16_t)S1_FX_BIT(i);
     }
     return mask;
@@ -420,6 +413,10 @@ void s1_mixer_reset_fx(s1_mixer_t *m, int8_t ch_or_master, uint8_t fx_id) {
     if (ch_or_master >= 0 && ch_or_master < (int8_t)S1_MAX_CH) {
         if (fx_id == S1_FX_TUNE)       s1_at_reset_state(&m->ch[ch_or_master].at_st);
         else if (fx_id == S1_FX_CHOIR) s1_cho_reset_state(&m->ch[ch_or_master].cho_st);
+        else if (fx_id == S1_FX_AFB) {
+            memset(&m->ch[ch_or_master].afb_st, 0, sizeof(m->ch[ch_or_master].afb_st));
+            m->ch[ch_or_master].afb_st.gate_gain = 32768;
+        }
     }
 }
 
@@ -430,7 +427,6 @@ void s1_mixer_reset_channel(s1_mixer_t *m, uint8_t idx) {
     c->pan   = 0;
     c->mute  = 0u;
     c->solo  = 0u;
-    s1_mixer_reset_afb(&c->afb);
     memset(&c->afb_st, 0, sizeof(c->afb_st));
     c->afb_st.gate_gain = 32768;
     s1_voc_cfg_default(&c->voc);
@@ -671,9 +667,9 @@ void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames) {
                 continue;
             }
 
-            /* 1. Dedicated per-channel Anti-Feedback stage */
-            if (c->afb.p[0] > 0u) {
-                apply_afb_sample(&c->afb, &c->afb_st, &sl, &sr);
+            /* 1. Per-channel Anti-Feedback stage (runs pre-Vocoder / pre-Auto-Tune / pre-FX) */
+            if (c->fx[S1_FX_AFB].p[0] > 0u) {
+                apply_afb_sample(&c->fx[S1_FX_AFB], &c->afb_st, &sl, &sr);
             }
 
             /* 1b. Optional channel vocoder (LFO), Auto-Tune (W10 TUN), and/or Choir (W11 CHO) */
@@ -699,8 +695,8 @@ void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames) {
                 }
             }
 
-            /* 2. Stackable per-channel FX (skip echo/tune/choir: tune+choir ran above, echo is post-fader) */
-            if (ch_fx_mask[ch] & ~(S1_FX_BIT(S1_FX_ECHO) | S1_FX_BIT(S1_FX_TUNE) | S1_FX_BIT(S1_FX_CHOIR))) {
+            /* 2. Stackable per-channel FX (skip echo/tune/choir/afb: afb+tune+choir ran above, echo is post-fader) */
+            if (ch_fx_mask[ch] & ~(S1_FX_BIT(S1_FX_ECHO) | S1_FX_BIT(S1_FX_TUNE) | S1_FX_BIT(S1_FX_CHOIR) | S1_FX_BIT(S1_FX_AFB))) {
                 apply_stack_fx(c->fx, &c->dsp, &sl, &sr, bp, NULL);
             }
 
@@ -777,16 +773,16 @@ void s1_mixer_meter_tick(s1_mixer_t *m) {
 
 const char *s1_fx_name(uint8_t fx_id) {
     static const char *const k_names[S1_FX_COUNT] = {
-        "LPF", "HPF", "CRUSH", "DRIVE", "GATE", "TREM", "MONO", "KILL", "ECHO", "TUNE", "CHOIR"
+        "LPF", "HPF", "CRUSH", "DRIVE", "GATE", "TREM", "MONO", "KILL", "ECHO", "TUNE", "CHOIR", "ANTI-FB"
     };
     return (fx_id < S1_FX_COUNT) ? k_names[fx_id] : "---";
 }
 
 const char *s1_fx_tag(uint8_t fx_id) {
     static const char *const k_tags[S1_FX_COUNT] = {
-        "LPF", "HPF", "CRS", "DRV", "GAT", "TRM", "MNO", "KIL", "ECH", "TUN", "CHO"
+        "LP", "HP", "CR", "DR", "GT", "TR", "MN", "KL", "EC", "TN", "CH", "FB"
     };
-    return (fx_id < S1_FX_COUNT) ? k_tags[fx_id] : "---";
+    return (fx_id < S1_FX_COUNT) ? k_tags[fx_id] : "--";
 }
 
 const char *s1_fx_param_name(uint8_t fx_id, uint8_t param_idx) {
@@ -802,13 +798,9 @@ const char *s1_fx_param_name(uint8_t fx_id, uint8_t param_idx) {
         [S1_FX_ECHO]  = { "SND", "DIV", "FBK", "TON" },
         [S1_FX_TUNE]  = { "MIX", "SPD", "HUM", "FLX" },
         [S1_FX_CHOIR] = { "MIX", "VOI", "SPR", "MOD" },
+        [S1_FX_AFB]   = { "AMT", "GAT", "SHF", "HPF" },
     };
     return (fx_id < S1_FX_COUNT && param_idx < S1_FX_PARAMS) ? k_p[fx_id][param_idx] : "---";
-}
-
-const char *s1_afb_param_name(uint8_t param_idx) {
-    static const char *const k_a[S1_FX_PARAMS] = { "AMT", "GAT", "SHF", "HPF" };
-    return (param_idx < S1_FX_PARAMS) ? k_a[param_idx] : "---";
 }
 
 void s1_fx_format_param(uint8_t fx_id, uint8_t param_idx, uint8_t val, char *out, size_t cap) {
@@ -843,12 +835,7 @@ void s1_fx_format_param(uint8_t fx_id, uint8_t param_idx, uint8_t val, char *out
         snprintf(out, cap, "%s", s1_cho_voicing_name((uint8_t)(val >> 5)));
         return;
     }
-    snprintf(out, cap, "%u%%", (unsigned)(((int)val * 100 + 127) / 255));
-}
-
-void s1_afb_format_param(uint8_t param_idx, uint8_t val, char *out, size_t cap) {
-    if (!out || cap == 0u) return;
-    if (param_idx == 2u) {
+    if (fx_id == S1_FX_AFB && param_idx == 2u) {
         /* 0..12.0 Hz displayed as e.g. "+6.0" */
         unsigned tenths = (unsigned)(((uint32_t)val * 120u + 127u) / 255u);
         snprintf(out, cap, "+%u.%u", tenths / 10u, tenths % 10u);
