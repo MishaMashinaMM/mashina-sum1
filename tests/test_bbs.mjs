@@ -220,7 +220,11 @@ const mScript = rawHtml.match(/<script>([\s\S]*?)<\/script>/);
 assert.ok(mScript, 'Packed BBS must contain inline <script>');
 new vm.Script(mScript[1]);
 
-// Verify embedded SUM-1 User Guide, per-bus expanded layout, and absence of old global inspector or VizardFM leftovers
+// Verify embedded SUM-1 User Guide, favicon, per-bus expanded layout, and absence of old global inspector or VizardFM leftovers
+const mIcon = rawHtml.match(/<link\s+rel="icon"[^>]*>/);
+assert.ok(mIcon, 'BBS favicon <link rel="icon"> missing');
+assert.ok(!mIcon[0].includes('>S1<') && !mIcon[0].includes('%3ES1%3C'), 'Favicon must not contain S1 text');
+assert.ok(mIcon[0].includes('%23ffb400') && mIcon[0].includes('%237800ff') && mIcon[0].includes('%237a02fc') && mIcon[0].includes('url(%23g)'), 'Favicon must preserve logo colors and gradient');
 assert.ok(rawHtml.includes('SUM-1 User Guide'), 'User Guide modal missing');
 assert.ok(rawHtml.includes('Anti-Feedback'), 'SUM-1 User Guide content missing');
 assert.ok(rawHtml.includes('Low-Pass Filter'), 'Expanded FX names missing');
