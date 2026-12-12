@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SUM-1 — Browser-Based Sister (BBS)</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23080d12'/%3E%3Ctext x='32' y='43' text-anchor='middle' font-family='monospace' font-weight='900' font-size='26' fill='%23ffb400'%3ES1%3C/text%3E%3C/svg%3E">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#060a0e;--panel:#0b1218;--panel2:#101a22;--brd:#20343a;--txt:#dcebe6;--muted:#7ea09a;
+  --amber:#ffb400;--purple:#9d4edd;--mint:#38e8b8;--cyan:#38bdf8;--red:#ff4558;--green:#32e875;
+}
+html,body{width:100%;min-height:100%;background:var(--bg);color:var(--txt);font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-x:hidden}
+#app{display:flex;flex-direction:column;min-height:100vh;padding-bottom:16px}
+button,select,input[type=text],input[type=password],input[type=number]{background:#0f1920;color:var(--txt);border:1px solid #284248;border-radius:4px;padding:4px 7px;font:inherit;cursor:pointer}
+button:hover,select:hover{border-color:var(--mint)}
+button.active{background:#14443b;border-color:var(--mint);color:#fff}
+button.warn{background:#4d3409;border-color:var(--amber);color:#ffe49e}
+.hidden{display:none!important}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.muted{color:var(--muted);font-size:11px}
+
+/* Top Bar */
+#topbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:7px 14px;background:#0a1117;border-bottom:1px solid var(--brd);position:sticky;top:0;z-index:20}
+.brand{display:flex;align-items:center;gap:10px}
+.brand svg{height:22px;width:auto;display:block}
+.brand .sub{font-size:11px;color:var(--muted)}
+.top-groups{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.top-grp{display:flex;align-items:center;gap:5px;padding:4px 8px;background:var(--panel);border:1px solid var(--brd);border-radius:6px}
+.grp-lbl{font-size:9px;text-transform:uppercase;letter-spacing:.09em;color:var(--muted);font-weight:700;margin-right:2px}
+.pill{padding:2px 6px;border-radius:4px;font-size:10px;font-weight:700;border:1px solid #30494f;background:#0d171f;color:#9bb6b1}
+.pill.ok{border-color:var(--mint);color:#6ef7d2;background:#102b26}
+.clip-pill{border-color:var(--red);background:#5b0e18;color:#fff}
+#beat-dot{width:8px;height:8px;border-radius:50%;background:#263c3a;display:inline-block}
+#beat-dot.lit{background:var(--amber);box-shadow:0 0 8px var(--amber)}
+#bpm-val{width:54px;text-align:center}
+
+/* Full-Width Bus Cards */
+#mixer-strips{display:flex;flex-direction:column;gap:8px;padding:10px 14px}
+.bus-strip{display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--brd);border-radius:8px;transition:border-color .15s}
+.bus-strip.ch-active{border-color:#2c5659}
+.bus-strip.selected{border-color:var(--amber);box-shadow:inset 3px 0 0 var(--amber)}
+.master-strip{background:#0b171b;border-color:#264b4e}
+.master-strip.selected{border-color:var(--amber);background:#121b20;box-shadow:inset 3px 0 0 var(--amber)}
+.master-strip.selected .mst-name{color:var(--amber)}
+
+.bus-collapsed-bar{display:none;align-items:center;justify-content:space-between;gap:10px;padding:7px 12px;cursor:pointer;user-select:none}
+.bus-collapsed-bar:hover{background:#0f1922;border-radius:8px}
+.bus-strip.collapsed .bus-collapsed-bar{display:flex}
+.bus-strip.collapsed .bus-body{display:none}
+.bus-strip.collapsed{opacity:.82}
+
+.bus-body{display:flex;flex-direction:column;gap:8px;padding:10px 12px}
+.bus-main-row{display:grid;grid-template-columns:185px minmax(300px,1.35fr) minmax(270px,1fr);gap:12px;align-items:center}
+
+.bus-id{display:flex;flex-direction:column;gap:6px}
+.bus-title-row{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.bus-name-wrap{display:flex;align-items:center;gap:5px}
+.collapse-btn{padding:1px 5px;font-size:10px;line-height:1.2;color:var(--muted)}
+.bus-name{font-weight:800;font-size:14px;color:var(--amber)}
+.mst-name{color:var(--mint)}
+.bus-btn-row{display:flex;gap:4px;flex-wrap:wrap}
+.mini-btn{padding:2px 7px;font-size:10px;font-weight:700}
+.mute-btn.active{background:#66101b;border-color:var(--red);color:#fff}
+.solo-btn.active{background:#0e4766;border-color:var(--cyan);color:#fff}
+.voc-btn.active{background:#4b1d78;border-color:var(--purple);color:#fff}
+
+/* Fader & Dual Meters */
+.bus-fader-col{display:flex;flex-direction:column;gap:6px}
+.fader-top{display:flex;align-items:center;gap:8px}
+.fader-top label{font-size:11px;color:var(--muted);white-space:nowrap}
+.fader-top b{color:var(--txt)}
+.fader-wrap{position:relative;flex:1;display:flex;align-items:center}
+.fader-wrap input[type=range]{width:100%;accent-color:var(--amber)}
+.master-strip .fader-wrap input[type=range]{accent-color:var(--mint)}
+.unity-tick{position:absolute;left:78.4%;top:2px;bottom:2px;width:1px;background:rgba(255,255,255,.38);pointer-events:none}
+.pan-slider{width:92px;accent-color:var(--cyan)}
+.meters-dual{display:flex;flex-direction:column;gap:3px}
+.meter-row{display:flex;align-items:center;gap:6px;font-size:9px;color:var(--muted)}
+.meter-track{position:relative;flex:1;height:6px;background:#070c10;border:1px solid #1a2d33;border-radius:3px;overflow:hidden}
+.meter-fill{height:100%;width:0;background:linear-gradient(90deg,var(--green) 0%,var(--amber) 75%,var(--red) 95%);background-size:420px 100%;transition:width 30ms linear}
+.meter-hold{position:absolute;top:0;bottom:0;width:2px;left:0;background:#e6fff8;opacity:.75}
+
+/* Inline Input Strip / Master Extra */
+.bus-in-strip{display:flex;flex-direction:column;gap:6px;padding:6px 9px;background:var(--panel2);border:1px solid #1b2f36;border-radius:6px}
+.in-cell{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--muted)}
+.in-cell b{color:var(--txt)}
+.in-cell input[type=range]{flex:1;accent-color:var(--cyan)}
+.in-btns{display:flex;gap:5px;flex-wrap:wrap}
+.chip-btn{padding:2px 6px;font-size:10px}
+.chip-btn.active{background:#123e54;border-color:var(--cyan);color:#e0f7ff}
+
+/* Inline Per-Channel Vocoder Deck */
+.bus-voc-slot{display:flex;flex-direction:column;gap:8px;padding:9px 10px;background:#140f20;border:1px solid #59308c;border-radius:6px}
+.voc-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.voc-title{font-weight:800;color:#d69eff}
+.voc-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.voc-controls label{display:flex;align-items:center;gap:4px;font-size:11px;color:#cbb5e6}
+.voc-keys{display:grid;grid-template-columns:repeat(16,minmax(28px,1fr));gap:4px}
+.voc-key{padding:9px 2px;text-align:center;font-size:10px;font-weight:700;background:#1a152a;border-color:#44316b;color:#d8c8f5}
+.voc-key.down{background:#662bb3;border-color:#dfafff;color:#fff}
+
+/* Per-Bus Effects Section (Below Main Channel Settings) */
+.bus-fx-section{display:flex;flex-direction:column;gap:8px;border-top:1px solid #182930;padding-top:8px}
+.bus-fx-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.bus-fx-lbl{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);font-weight:700}
+.bus-fx-row{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:5px}
+.fx-pill{position:relative;display:flex;align-items:center;gap:5px;padding:5px 7px 6px;background:#0d161d;border:1px solid #22353c;border-radius:5px;cursor:pointer;user-select:none;font-size:10px;font-weight:700;color:#8aa7a1}
+.fx-pill:hover{border-color:#4c7f85}
+.fx-pill.on{background:#2a220c;border-color:#c98d12;color:#ffe299}
+.master-strip .fx-pill.on{background:#0e332f;border-color:var(--mint);color:#d8fff5}
+.fx-pill.open{outline:1px solid var(--cyan);outline-offset:-1px}
+.fx-dot{width:8px;height:8px;padding:0;border-radius:50%;border:1px solid #355056;background:#18262b;flex-shrink:0}
+.fx-pill.on .fx-dot{background:var(--amber);border-color:var(--amber);box-shadow:0 0 5px var(--amber)}
+.master-strip .fx-pill.on .fx-dot{background:var(--mint);border-color:var(--mint);box-shadow:0 0 5px var(--mint)}
+.fx-tag{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fx-bar{position:absolute;left:3px;right:3px;bottom:2px;height:2px;background:#162429;border-radius:1px;overflow:hidden}
+.fx-bar i{display:block;height:100%;width:0;background:var(--amber)}
+.master-strip .fx-bar i{background:var(--mint)}
+
+/* Expanded Per-Effect 4-Slider Cards */
+.bus-fx-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:8px}
+.fx-card{display:flex;flex-direction:column;gap:6px;padding:8px 10px;background:var(--panel2);border:1px solid #223840;border-radius:6px}
+.fx-card.on{border-color:#b37d10;background:#151d1e}
+.master-strip .fx-card.on{border-color:var(--mint);background:#0d1e1e}
+.fx-card-hdr{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.fx-card-title{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px}
+.fx-card-title strong{color:#f0faf7}
+.fx-code{padding:1px 5px;border-radius:3px;background:#1b2c33;color:#9ed0c5;font-size:10px;font-weight:700}
+.fx-card.on .fx-code{background:#473007;color:#ffd575}
+.master-strip .fx-card.on .fx-code{background:#12443d;color:#8ffae0}
+.fx-params{display:flex;flex-direction:column;gap:5px}
+.fx-param-row{display:grid;grid-template-columns:126px 1fr 44px;gap:6px;align-items:center;font-size:11px}
+.fx-p-lbl{color:var(--muted);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fx-p-val{text-align:right;color:#e6f7f2;font-weight:700}
+.fx-param-row input[type=range]{width:100%;accent-color:var(--amber)}
+.master-strip .fx-param-row input[type=range]{accent-color:var(--mint)}
+
+/* Modals & Toast */
+.modal{position:fixed;right:14px;top:54px;width:440px;max-width:calc(100vw - 28px);max-height:calc(100vh - 70px);overflow-y:auto;background:rgba(10,16,22,.97);border:1px solid var(--mint);border-radius:7px;padding:12px;z-index:40;display:flex;flex-direction:column;gap:9px;box-shadow:0 12px 32px rgba(0,0,0,.65)}
+.modal-docs{position:fixed;inset:54px 14px 14px auto;width:560px;max-width:calc(100vw - 28px);background:rgba(8,14,20,.97);border:1px solid var(--mint);border-radius:7px;z-index:45;display:flex;flex-direction:column;overflow:hidden}
+.docs-head{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid #24403d;background:#0d1820}
+.docs-head input{flex:1}
+.docs-body{padding:12px 14px;overflow-y:auto;line-height:1.5;color:#cfe2dd}
+.docs-body h1{font-size:15px;color:var(--mint);margin:0 0 8px}
+.docs-body h2{font-size:13px;color:var(--mint);margin:14px 0 6px;border-bottom:1px solid rgba(56,232,184,.25);padding-bottom:3px}
+.docs-body h3{font-size:12px;color:#9ef5df;margin:10px 0 4px}
+.docs-body p,.docs-body ul,.docs-body ol{margin:0 0 8px}
+.docs-body ul,.docs-body ol{padding-left:18px}
+.docs-body code{background:#12222c;color:#8ef2d2;padding:1px 4px;border-radius:3px}
+.docs-body table,.modal table{width:100%;border-collapse:collapse;font-size:11px;margin:6px 0}
+.docs-body th,.docs-body td,.modal th,.modal td{border:1px solid #24403d;padding:4px 6px;text-align:left}
+.docs-body th,.modal th{background:#112028;color:#7ef0d0}
+.diag-kv{display:grid;grid-template-columns:repeat(2,1fr);gap:4px 10px;font-size:11px;padding:6px;background:#0d171e;border:1px solid #1e333a;border-radius:5px}
+#toast{position:fixed;left:50%;top:54px;transform:translateX(-50%);z-index:60;padding:6px 14px;border-radius:6px;background:rgba(8,16,22,.94);border:1px solid var(--mint);color:#e4f7f2;pointer-events:none;opacity:0;transition:opacity .2s}
+#toast.show{opacity:1}
+
+@media (max-width: 1020px) {
+  .bus-main-row{grid-template-columns:180px 1fr}
+  .bus-in-strip{grid-column:1 / -1}
+}
+@media (max-width: 680px) {
+  .bus-main-row{grid-template-columns:1fr}
+  .voc-keys{grid-template-columns:repeat(8,1fr)}
+}
+</style>
+</head>
+<body>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<div id="app">
+  <header id="topbar">
+    <div class="brand">
+      <svg viewBox="216 807 1585 354" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="SUM-1"><defs><linearGradient id="sum1-grad" x1="0" y1="827.312" x2="0" y2="1141.59" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#ffb400"/><stop offset="1" stop-color="#7800ff"/></linearGradient><mask id="sum-cut" maskUnits="userSpaceOnUse" x="215" y="807" width="1200" height="354"><rect x="215" y="807" width="1200" height="354" fill="#fff"/><rect x="215" y="964" width="1186.06" height="45.26" fill="#000"/></mask><mask id="one-halo" maskUnits="userSpaceOnUse" x="1470" y="807" width="320" height="354"><rect x="1470" y="807" width="320" height="354" fill="#fff"/><path d="M1580.75,1135.36h96.02V829.81H1504.72v78.933h76.03V1135.36Z" fill="#000" stroke="#000" stroke-width="22" stroke-linejoin="round"/></mask></defs><g fill="url(#sum1-grad)" mask="url(#sum-cut)"><path d="M240.7,926.988c0,85.482,86.935,87.662,150.59,91.662,40.012,2.55,70.93,5.82,70.93,28.01,0,16.73-17.823,25.1-55.653,25.1-47.65,0-72.021-13.1-72.021-38.92H236.7c0,69.84,55.653,108.76,163.685,108.76,102.939,0,158.592-35.29,158.592-106.94,0-80.755-96.028-78.936-166.231-84.392-30.191-2.183-55.653-5.82-55.653-24.371,0-17.1,19.642-28.736,55.653-28.736,37.466,0,63.655,12.367,63.655,37.466h97.484c0-69.476-55.653-107.3-156.774-107.3C297.812,827.322,240.7,863.7,240.7,926.988Z"/><path d="M753.225,1141.6c103.667,0,162.958-45.11,162.958-123.68V831.687H820.154V1015.74c0,29.1-23.643,45.11-66.929,45.11s-67.293-16.01-67.293-45.11V831.687H589.9V1017.92C589.9,1096.49,649.558,1141.6,753.225,1141.6Z"/><path d="M958.015,1137.23h93.845V930.262l85.12,162.6h67.65l80.76-159.325v203.7h93.84V831.687H1247.56l-77.12,144.77-80.75-144.77H958.015V1137.23Z"/></g><rect x="1475.01" y="964" width="306" height="45.26" fill="#7a02fc" mask="url(#one-halo)"/><path d="M1580.75,1135.36h96.02V829.81H1504.72v78.933h76.03V1135.36Z" fill="url(#sum1-grad)"/></svg>
+      <span class="sub">SUM-1 Browser-Based Sister · v0.4.0</span>
+    </div>
+
+    <div class="top-groups">
+      <div class="top-grp">
+        <span class="grp-lbl">Link</span>
+        <span id="conn-status" class="pill">Offline</span>
+        <button id="btn-connect-ws">Wi-Fi WS</button>
+        <button id="btn-connect-midi">USB WebMIDI</button>
+        <button id="btn-connect-ble">BLE-MIDI</button>
+        <button id="btn-wifi-open">Wi-Fi / MIDI Setup</button>
+        <span id="bat-pill" class="pill">BAT --%</span>
+      </div>
+
+      <div class="top-grp">
+        <span class="grp-lbl">Clock</span>
+        <span id="beat-dot"></span>
+        <button id="btn-bpm-dec">&minus;</button>
+        <input id="bpm-val" type="number" min="40" max="240" value="120">
+        <button id="btn-bpm-inc">+</button>
+        <button id="btn-tap">TAP</button>
+        <button id="btn-clk-play">CLK: STOP</button>
+      </div>
+
+      <div class="top-grp">
+        <span class="grp-lbl">Key</span>
+        <select id="song-root" title="Song Root"></select>
+        <select id="song-scale" title="Song Scale"></select>
+      </div>
+
+      <div class="top-grp">
+        <button id="btn-save" title="Save all settings to FM-1 flash">SAVE</button>
+        <button id="btn-glo-open" title="FM-1 GLO settings and USB Tech diagnostics">GLO / Diag</button>
+        <button id="btn-snap-export" title="Export mixer scene to JSON">Export</button>
+        <button id="btn-snap-import" title="Import mixer scene from JSON">Import</button>
+        <input id="file-snap-import" type="file" accept="application/json" class="hidden">
+        <button id="btn-docs-open" title="User Guide [?]">? Guide</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="mixer-strips" aria-label="SUM-1 Horizontal Mixer Strips"></main>
+</div>
+
+<!-- Wi-Fi & MIDI Port Setup Modal -->
+<div id="modal-wifi" class="modal hidden">
+  <div class="row" style="justify-content:space-between">
+    <strong>Wi-Fi STA Provisioning &amp; MIDI Ports</strong>
+    <button id="btn-wifi-close">Close</button>
+  </div>
+  <label class="row">SSID <input id="wifi-ssid" type="text" maxlength="32" style="flex:1" placeholder="Home / Studio Wi-Fi"></label>
+  <label class="row">Pass <input id="wifi-pass" type="password" maxlength="63" style="flex:1" placeholder="WPA2 Password"></label>
+  <div class="row" style="justify-content:flex-end">
+    <button id="btn-wifi-save">Save to FM-1</button>
+  </div>
+  <hr style="border:0;border-top:1px solid #22383e">
+  <strong>USB WebMIDI Port Override</strong>
+  <label class="row">OUT <select id="midi-out-sel" style="flex:1"></select></label>
+  <label class="row">IN <select id="midi-in-sel" style="flex:1"></select></label>
+  <div class="row" style="justify-content:flex-end">
+    <button id="btn-midi-apply">Bind Selected Ports</button>
+  </div>
+</div>
+
+<!-- GLO Settings & USB Tech Diagnostics Modal -->
+<div id="modal-glo" class="modal hidden">
+  <div class="row" style="justify-content:space-between">
+    <strong>GLO Settings &amp; USB Tech Diagnostics</strong>
+    <button id="btn-glo-close">Close</button>
+  </div>
+  <div class="row">
+    <label>USB Role <select id="glo-usb-role"><option value="0">AUTO</option><option value="1">HOST</option><option value="2">DEVICE</option></select></label>
+    <label>Poll <select id="glo-poll-mode"><option value="1">BULK-EMU</option><option value="0">ISO</option></select></label>
+    <button id="glo-rescan">USB Rescan</button>
+  </div>
+  <div class="row">
+    <label>Wi-Fi <select id="glo-wifi-mode"><option value="0">OFF</option><option value="1">SOFTAP</option><option value="2">STA</option></select></label>
+    <button id="glo-ble-en">BLE-MIDI</button>
+    <button id="glo-midi-clk">MIDI CLK</button>
+    <button id="glo-dac-out">DAC OUT</button>
+  </div>
+  <div class="row" style="justify-content:space-between;margin-top:4px">
+    <span class="muted">Live Hardware Diagnostics</span>
+    <button id="btn-diag-refresh" class="mini-btn">Refresh</button>
+  </div>
+  <div id="diag-summary"><span class="muted">Connect FM-1 to view live diagnostics.</span></div>
+</div>
+
+<!-- Embedded User Guide Modal -->
+<div id="modal-docs" class="modal-docs hidden">
+  <div class="docs-head">
+    <strong>SUM-1 User Guide</strong>
+    <input id="docs-search" type="text" placeholder="Search guide...">
+    <button id="btn-docs-close">Close</button>
+  </div>
+  <div id="docs-body" class="docs-body"><!--BBS_USER_GUIDE_HTML--></div>
+</div>
+
+<script type="module" src="./src/app.js"></script>
+</body>
+</html>

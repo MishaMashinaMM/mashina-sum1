@@ -1,0 +1,233 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
+
+import {
+  FX_META,
+  PARAM_GROUP,
+  PKT_MAGIC_0,
+  PKT_MAGIC_1,
+  PKT_TYPE,
+  PKT_VERSION,
+  P_STRIP,
+  SCOPE,
+  crc16,
+  createDefaultState,
+  decodePacket,
+  formatFxParam,
+  packParamSet,
+  packSimple,
+  packWifiCreds,
+  parseBusSnapshot,
+  parseMetersPacket,
+  parseParamSet,
+  parseSysDiag,
+  sysexDecode,
+  sysexEncode,
+  verifyPacketCrc,
+} from '../bbs/src/protocol.js';
+import { bleMidiDecodePacket, bleMidiEncodeSysex } from '../bbs/src/io.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..');
+
+// 1. Standard CCITT CRC-16 check ("123456789" -> 0x29B1)
+const chk = new TextEncoder().encode('123456789');
+assert.equal(crc16(chk), 0x29b1);
+
+// 2. SysEx 7-bit round-trip (F0 7D 53 31 ... F7) and VizardFM prefix rejection
+for (let n = 0; n <= 96; n++) {
+  const raw = new Uint8Array(n);
+  for (let i = 0; i < n; i++) raw[i] = (i * 37 + 0x80) & 0xff;
+  const sx = sysexEncode(raw);
+  assert.equal(sx[0], 0xf0);
+  assert.equal(sx[1], 0x7d);
+  assert.equal(sx[2], 0x53);
+  assert.equal(sx[3], 0x31);
+  assert.equal(sx[sx.length - 1], 0xf7);
+  for (let j = 1; j < sx.length - 1; j++) assert.equal(sx[j] & 0x80, 0);
+  const dec = sysexDecode(sx);
+  assert.deepEqual(dec, raw);
+}
+assert.equal(sysexDecode(new Uint8Array([0xf0, 0x7d, 0x46, 0x31, 0x00, 0x01, 0xf7])), null);
+
+// 3. BLE-MIDI packet framing round-trip (both single-packet and fragmented MTU=20)
+{
+  const big = new Uint8Array(64);
+  for (let i = 0; i < big.length; i++) big[i] = i * 4;
+  const sx = sysexEncode(big);
+  for (const mtu of [180, 20]) {
+    const chunks = bleMidiEncodeSysex(sx, mtu, 123);
+    assert.ok(chunks.length >= 1);
+    const rx = { inSysex: false, sysex: [], rs: 0, msg: [], need: 0 };
+    const msgs = [];
+    for (const c of chunks) msgs.push(...bleMidiDecodePacket(c, rx));
+    assert.equal(msgs.length, 1);
+    assert.deepEqual(sysexDecode(msgs[0]), big);
+  }
+}
+
+// 4. PARAM_SET + simple packets + Wi-Fi provisioning
+{
+  const p = packParamSet(SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.PAN, -32);
+  assert.equal(p.length, 12);
+  assert.ok(verifyPacketCrc(p));
+  const parsed = parseParamSet(p);
+  assert.deepEqual(parsed, { scope: -1, group: 0, slot: 0, param: 1, val: -32 });
+
+  const sync = packSimple(PKT_TYPE.SYNC_REQ);
+  assert.equal(sync.length, 6);
+  assert.ok(verifyPacketCrc(sync));
+  assert.equal(decodePacket(sync).type, PKT_TYPE.SYNC_REQ);
+
+  const w = packWifiCreds('StudioNet', 'secret123');
+  assert.ok(verifyPacketCrc(w));
+  assert.equal(w[3], PKT_TYPE.WIFI_PROVISION);
+  assert.equal(w[4], 9);
+  assert.equal(w[5], 9);
+}
+
+// 5. METERS, CH/MASTER BUS_SNAPSHOT, and SYS_DIAG parsing
+{
+  const m = new Uint8Array(32);
+  const dv = new DataView(m.buffer);
+  m[0] = PKT_MAGIC_0; m[1] = PKT_MAGIC_1; m[2] = PKT_VERSION; m[3] = PKT_TYPE.METERS;
+  dv.setUint16(4, 77, true);
+  m[6] = 128; m[10] = 64; m[14] = 200; m[15] = 190;
+  m[16] = 0b10110001; // ch0 active, clip, bpmRunning, dacEnabled
+  m[17] = 0b01000010; // ch1 mute, ch2 solo
+  m[18] = (1 << 2) | (2 << 5); // vocCh=0, selectedCh=1
+  m[19] = 0x48; // focusedFx=8, kMode=0, vocHold=true
+  dv.setUint16(20, 128, true);
+  m[22] = 32; m[23] = 88;
+  dv.setInt8(25, -42);
+  m[26] = 60; m[27] = 64;
+  dv.setUint16(30, crc16(m, 30), true);
+
+  const pm = parseMetersPacket(m);
+  assert.equal(pm.seq, 77);
+  assert.equal(pm.chActive[0], true);
+  assert.equal(pm.chMute[1], true);
+  assert.equal(pm.chSolo[2], true);
+  assert.equal(pm.vocCh, 0);
+  assert.equal(pm.selectedCh, 1);
+  assert.equal(pm.focusedFx, 8);
+  assert.equal(pm.vocHold, true);
+  assert.equal(pm.bpm, 128);
+  assert.equal(pm.batteryPct, 88);
+  assert.equal(pm.wifiRssi, -42);
+  assert.deepEqual(pm.vocNotes, [60, 64, 0, 0]);
+
+  const chSnap = new Uint8Array(96);
+  const cdv = new DataView(chSnap.buffer);
+  chSnap[0] = PKT_MAGIC_0; chSnap[1] = PKT_MAGIC_1; chSnap[2] = PKT_VERSION; chSnap[3] = PKT_TYPE.BUS_SNAPSHOT;
+  chSnap[4] = 2;
+  chSnap[5] = 0b11011001; // active, phaseInv, lowCut=1, inMode=3
+  chSnap[6] = 200;
+  cdv.setInt8(7, -15);
+  cdv.setInt8(8, 6);
+  cdv.setUint32(12, 48000, true);
+  chSnap[26 + 8 * 4] = 140; // ECHO SND=140
+  cdv.setUint16(94, crc16(chSnap, 94), true);
+  const pcs = parseBusSnapshot(chSnap);
+  assert.equal(pcs.busId, 2);
+  assert.equal(pcs.active, true);
+  assert.equal(pcs.phaseInv, true);
+  assert.equal(pcs.lowCut, 1);
+  assert.equal(pcs.inMode, 3);
+  assert.equal(pcs.pan, -15);
+  assert.equal(pcs.preDb, 6);
+  assert.equal(pcs.srcRate, 48000);
+  assert.equal(pcs.fx[8][0], 140);
+
+  const mstSnap = new Uint8Array(80);
+  const mdv = new DataView(mstSnap.buffer);
+  mstSnap[0] = PKT_MAGIC_0; mstSnap[1] = PKT_MAGIC_1; mstSnap[2] = PKT_VERSION; mstSnap[3] = PKT_TYPE.BUS_SNAPSHOT;
+  mstSnap[4] = 0xff;
+  mstSnap[5] = 0b00110010; // dacEnabled, midiClkOn, saveDirty
+  mstSnap[6] = 210; mstSnap[7] = 200;
+  mdv.setUint16(12, 132, true);
+  mdv.setUint16(78, crc16(mstSnap, 78), true);
+  const pms = parseBusSnapshot(mstSnap);
+  assert.equal(pms.busId, -1);
+  assert.equal(pms.dacEnabled, true);
+  assert.equal(pms.saveDirty, true);
+  assert.equal(pms.bpm, 132);
+  assert.equal(pms.fx.length, 13);
+
+  const diag = new Uint8Array(64);
+  const ddv = new DataView(diag.buffer);
+  diag[0] = PKT_MAGIC_0; diag[1] = PKT_MAGIC_1; diag[2] = PKT_VERSION; diag[3] = PKT_TYPE.SYS_DIAG;
+  ddv.setUint32(4, 42, true);
+  ddv.setUint32(12, 690, true);
+  ddv.setUint32(16, 2000, true);
+  diag[20] = 58;
+  diag[24] = 100; diag[25] = 0; ddv.setUint16(26, 2, true);
+  diag.set(new TextEncoder().encode('192.168.4.1'), 40);
+  diag.set(new TextEncoder().encode('0.4.0'), 56);
+  ddv.setUint16(62, crc16(diag, 62), true);
+  const pd = parseSysDiag(diag);
+  assert.equal(pd.isrMaxUs, 42);
+  assert.equal(pd.alnkMaxUs, 690);
+  assert.equal(pd.busLoadPct, 58);
+  assert.equal(pd.channels[0].deliveryPct, 100);
+  assert.equal(pd.channels[0].underruns, 2);
+  assert.equal(pd.wifiIp, '192.168.4.1');
+  assert.equal(pd.version, '0.4.0');
+}
+
+// 6. FX metadata, default Master scope & formatter parity with src/mix/s1_mixer.c
+assert.equal(createDefaultState().selectedScope, SCOPE.MASTER);
+assert.equal(FX_META.length, 16);
+for (const fx of FX_META) {
+  assert.ok(fx.shortName && fx.fullName, `Missing expanded name for ${fx.name}`);
+  assert.equal(fx.paramLabels.length, 4);
+  for (let i = 0; i < 4; i++) {
+    assert.ok(fx.paramLabels[i].includes(`[${fx.params[i]}]`), `Missing param acronym [${fx.params[i]}] in ${fx.paramLabels[i]}`);
+  }
+}
+assert.equal(formatFxParam(4, 1, 128), '1/16');  // GATE DIV
+assert.equal(formatFxParam(5, 1, 64), '1/4');    // TREM DIV
+assert.equal(formatFxParam(7, 1, 200), 'HI');    // KILL MOD
+assert.equal(formatFxParam(8, 1, 128), '1/8');   // ECHO DIV
+assert.equal(formatFxParam(9, 3, 255), '45ms');  // REVERB PRE
+assert.equal(formatFxParam(11, 1, 0), '0.1H');   // PHASER RAT
+assert.equal(formatFxParam(12, 2, 128), '1.0x'); // STUT PIT
+assert.equal(formatFxParam(13, 1, 255), '100ms');// TUNE SPD
+assert.equal(formatFxParam(14, 1, 128), 'TRI');  // CHOIR VOI
+assert.equal(formatFxParam(15, 2, 255), '+12.0');// AFB SHF
+assert.equal(formatFxParam(0, 0, 255), '100%');
+
+// 7. Packed BBS bundle validation
+const bbsHtmlPath = path.join(ROOT, 'build', 'bbs.html');
+const bbsGzPath = path.join(ROOT, 'build', 'bbs.html.gz');
+const bbsHeaderPath = path.join(ROOT, 'src', 'net', 'bbs_assets.h');
+
+assert.ok(fs.existsSync(bbsHtmlPath), 'build/bbs.html must exist');
+assert.ok(fs.existsSync(bbsGzPath), 'build/bbs.html.gz must exist');
+assert.ok(fs.existsSync(bbsHeaderPath), 'src/net/bbs_assets.h must exist');
+
+const gzBytes = fs.readFileSync(bbsGzPath);
+assert.ok(gzBytes.length <= 64 * 1024, `Gzipped BBS too large: ${gzBytes.length}`);
+const rawHtml = zlib.gunzipSync(gzBytes).toString('utf-8');
+assert.equal(rawHtml, fs.readFileSync(bbsHtmlPath, 'utf-8'));
+
+// Extract inline <script> and verify JS syntax parses cleanly
+const mScript = rawHtml.match(/<script>([\s\S]*?)<\/script>/);
+assert.ok(mScript, 'Packed BBS must contain inline <script>');
+new vm.Script(mScript[1]);
+
+// Verify embedded SUM-1 User Guide, per-bus expanded layout, and absence of old global inspector or VizardFM leftovers
+assert.ok(rawHtml.includes('SUM-1 User Guide'), 'User Guide modal missing');
+assert.ok(rawHtml.includes('Anti-Feedback'), 'SUM-1 User Guide content missing');
+assert.ok(rawHtml.includes('Low-Pass Filter'), 'Expanded FX names missing');
+assert.ok(rawHtml.includes('Resonance [RES]'), 'Expanded FX param acronyms missing');
+assert.ok(!rawHtml.includes('id="inspector"'), 'Global inspector panel should be removed');
+for (const forbidden of ['mediabunny', 'viz-canvas', 'stage-pop', 'graphics-only', 'shader-open']) {
+  assert.ok(!rawHtml.includes(forbidden), `Unexpected VizardFM artifact "${forbidden}" in packed BBS`);
+}
+
+console.log(`PASS: SUM-1 BBS & protocol tests (gzip=${(gzBytes.length / 1024).toFixed(1)} kB)`);
