@@ -123,8 +123,9 @@ How effects work:
 4. The effect **stays on** until you turn K1 back to 0 or **long-press its white
    key (~½ s)** to reset it.
 5. White-key lights always reflect **the current scope** (Master, or the
-   held/locked input): **off** = unused, **faint glow** = selected for K1–K4
-   in FX mode (currently 0 %), **full glow** = effect active (> 0 %).
+   held/locked input): **off** = unused, **dim blink (`1 ↔ 0`)** = selected for
+   K1–K4 in FX mode (currently 0 %), **full glow** = effect active (> 0 %),
+   **bright pulse (`2 ↔ 1`)** = effect active *and* currently focused in FX mode.
 
 | Key | Tag | Effect | K1 | K2 | K3 | K4 | What it does |
 | --- | --- | --- | --- | --- | --- | --- | --- |

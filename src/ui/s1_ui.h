@@ -217,6 +217,7 @@ void s1_ui_process_input(s1_ui_t *ui,
 
 void s1_ui_compute_leds(const s1_ui_t *ui,
                         const s1_mixer_t *mix,
+                        uint32_t now_ms,
                         s1_leds_t *leds);
 
 void s1_ui_render(const s1_ui_t *ui,

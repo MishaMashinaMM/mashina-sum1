@@ -770,7 +770,7 @@ static void s1_main(void) {
             }
 
             s1_leds_t leds;
-            s1_ui_compute_leds(&g_s1_ui, &g_s1_mixer, &leds);
+            s1_ui_compute_leds(&g_s1_ui, &g_s1_mixer, now, &leds);
             s1_apply_leds(&leds);
 
             s1_mixer_meter_tick(&g_s1_mixer);

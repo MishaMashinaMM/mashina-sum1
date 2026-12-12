@@ -754,7 +754,7 @@ void s1_ui_process_input(s1_ui_t *ui,
     }
 }
 
-void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, s1_leds_t *leds) {
+void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, uint32_t now_ms, s1_leds_t *leds) {
     if (!ui || !mix || !leds) return;
     memset(leds, 0, sizeof(*leds));
 
@@ -840,21 +840,27 @@ void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, s1_leds_t *led
             }
         }
     } else {
-        /* First 9 White Keys = FX status & K1..K4 focus on active scope (selected/held CH or Master):
-         * - enabled (p[0] > 0): 2 (full bright)
-         * - focused in FX mode (disabled / 0%): 1 (faint glow)
+        /* All 16 White Keys = FX status & K1..K4 focus on active scope (selected/held CH or Master):
+         * - enabled (p[0] > 0) & focused in FX mode: pulse 2 <-> 1 (400 ms bright, 200 ms dim)
+         * - enabled (p[0] > 0) & unfocused: solid 2 (full bright)
+         * - disabled (0%) & focused in FX mode: blink 1 <-> 0 (300 ms dim, 300 ms off)
          * - off otherwise: 0 */
         uint16_t active_fx = s1_mixer_bus_fx_mask(mix, scope);
         uint8_t eff_focus = (scope < 0 && fx_is_ch_only(ui->focused_fx))
                                 ? (uint8_t)S1_FX_LPF : ui->focused_fx;
+        uint32_t phase = now_ms % 600u;
         for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
             uint8_t k = s1_fx_white_keys[fx];
             if (scope < 0 && fx_is_ch_only(fx)) {
                 leds->key[k] = 0u;
+            } else if (km == S1_KMODE_FX && fx == eff_focus) {
+                if (active_fx & S1_FX_BIT(fx)) {
+                    leds->key[k] = (phase < 400u) ? 2u : 1u;
+                } else {
+                    leds->key[k] = (phase < 300u) ? 1u : 0u;
+                }
             } else if (active_fx & S1_FX_BIT(fx)) {
                 leds->key[k] = 2u;
-            } else if (km == S1_KMODE_FX && fx == eff_focus) {
-                leds->key[k] = 1u;
             } else {
                 leds->key[k] = 0u;
             }

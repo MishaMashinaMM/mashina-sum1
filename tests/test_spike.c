@@ -887,7 +887,7 @@ static void test_ui_controls_leds_and_screens(void) {
 
     /* 1. Idle LEDs & Mixer-first default: plugged black keys CH1/CH2 = dim (1), unplugged = off (0),
      *    all FX start at 0% -> ALL white keys off (0), and K1-K4 boot in ENV (4-ch Mix Levels)! */
-    s1_ui_compute_leds(&ui, &mix, &leds);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(s1_ui_active_kmode(&ui) == S1_KMODE_LEVELS);
     assert(leds.btn[S1_BTN_ENV] == 2u && leds.btn[S1_BTN_FX] == 1u);
     assert(leds.key[s1_ch_black_keys[0]] == 1u);
@@ -913,29 +913,36 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 100u, &act);
     assert(s1_ui_active_kmode(&ui) == S1_KMODE_FX);
     assert(ui.focused_fx == S1_FX_ECHO && mix.master_fx[S1_FX_ECHO].p[0] == 0u);
-    s1_ui_compute_leds(&ui, &mix, &leds);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.btn[S1_BTN_FX] == 2u && leds.btn[S1_BTN_ENV] == 1u);
-    assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 1u); /* selected in FX mode (at 0%) -> faint glow */
+    assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 1u); /* selected in FX mode (0%) -> dim phase */
     assert(leds.key[s1_fx_white_keys[S1_FX_LPF]] == 0u);
+    s1_ui_compute_leds(&ui, &mix, 450u, &leds);
+    assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 0u); /* off phase of 1 <-> 0 blink */
 
     memset(&in, 0, sizeof(in));
     in.enc[S1_ENC_K1] = +5; /* dial up ECHO SND */
     in.enc[S1_ENC_K3] = +2; /* tweak ECHO FBK */
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 150u, &act);
     assert(mix.master_fx[S1_FX_ECHO].p[0] == 40u);
-    s1_ui_compute_leds(&ui, &mix, &leds);
-    assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 2u); /* enabled -> bright LED! */
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
+    assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 2u); /* enabled & focused -> bright phase */
+    s1_ui_compute_leds(&ui, &mix, 450u, &leds);
+    assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 1u); /* enabled & focused -> dim pulse dip */
 
-    /* Stack second Master FX (LPF): ECHO stays active & lit! */
+    /* Stack second Master FX (LPF): unfocused ECHO stays solid 2, focused LPF pulses 2 <-> 1! */
     memset(&in, 0, sizeof(in));
     in.keys = (1u << s1_fx_white_keys[S1_FX_LPF]);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 200u, &act);
     memset(&in, 0, sizeof(in));
     in.enc[S1_ENC_K1] = +4;
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 250u, &act);
-    s1_ui_compute_leds(&ui, &mix, &leds);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 2u);
     assert(leds.key[s1_fx_white_keys[S1_FX_LPF]] == 2u);
+    s1_ui_compute_leds(&ui, &mix, 450u, &leds);
+    assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 2u); /* unfocused active stays solid bright */
+    assert(leds.key[s1_fx_white_keys[S1_FX_LPF]] == 1u);  /* focused active dips to dim */
 
     /* Long-press W9 (ECHO >= 550 ms) resets Master ECHO back to 0%, leaving Master LPF untouched */
     memset(&in, 0, sizeof(in));
@@ -963,7 +970,7 @@ static void test_ui_controls_leds_and_screens(void) {
     memset(&in, 0, sizeof(in));
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1280u, &act);
     assert(s1_ui_active_scope(&ui) == 0); /* CH1 latched! */
-    s1_ui_compute_leds(&ui, &mix, &leds);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.key[s1_ch_black_keys[0]] == 2u);
     assert(leds.key[s1_fx_white_keys[S1_FX_LPF]] == 0u); /* Master LPF does NOT light CH1's LPF! */
 
@@ -985,7 +992,7 @@ static void test_ui_controls_leds_and_screens(void) {
     in.enc[S1_ENC_K1] = +10; /* enable Anti-FB on CH1 */
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1340u, &act);
     assert(mix.ch[0].fx[S1_FX_AFB].p[0] == 80u && mix.ch[1].fx[S1_FX_AFB].p[0] == 0u);
-    s1_ui_compute_leds(&ui, &mix, &leds);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.key[s1_fx_white_keys[S1_FX_AFB]] == 2u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1340u); /* MIXER with CH1 AFB active */
 
@@ -1015,7 +1022,7 @@ static void test_ui_controls_leds_and_screens(void) {
     in.buttons = (1u << S1_BTN_ENV);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1370u, &act);
     assert(s1_ui_active_kmode(&ui) == S1_KMODE_LEVELS);
-    s1_ui_compute_leds(&ui, &mix, &leds);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.btn[S1_BTN_ENV] == 2u && leds.btn[S1_BTN_FX] == 1u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1370u); /* MIXER in LEVELS (HOLD) */
     in.enc[S1_ENC_K2] = -1;
@@ -1037,7 +1044,7 @@ static void test_ui_controls_leds_and_screens(void) {
     in.buttons = (1u << S1_BTN_FX);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1387u, &act);
     assert(s1_ui_active_kmode(&ui) == S1_KMODE_FX && ui.focused_fx == S1_FX_ECHO);
-    s1_ui_compute_leds(&ui, &mix, &leds);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 1u);
 
     memset(&in, 0, sizeof(in));
@@ -1046,8 +1053,19 @@ static void test_ui_controls_leds_and_screens(void) {
     memset(&in, 0, sizeof(in));
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1392u, &act);
     assert(s1_ui_active_kmode(&ui) == S1_KMODE_LEVELS);
-    s1_ui_compute_leds(&ui, &mix, &leds);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.key[s1_fx_white_keys[S1_FX_ECHO]] == 0u); /* off again outside FX mode */
+
+    /* Leaving FX mode (LEVELS) keeps active FX (e.g. CH1 LPF) solid 2u across pulse phase */
+    mix.ch[0].fx[S1_FX_LPF].p[0] = 64u;
+    ui.selected_ch = 0;
+    ui.focused_fx  = S1_FX_LPF;
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
+    assert(leds.key[s1_fx_white_keys[S1_FX_LPF]] == 2u);
+    s1_ui_compute_leds(&ui, &mix, 450u, &leds);
+    assert(leds.key[s1_fx_white_keys[S1_FX_LPF]] == 2u);
+    mix.ch[0].fx[S1_FX_LPF].p[0] = 0u;
+    ui.focused_fx = S1_FX_ECHO;
 
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_ENV);
@@ -1095,7 +1113,7 @@ static void test_ui_controls_leds_and_screens(void) {
     assert(mix.song_root == 2u && mix.song_scale == S1_VOC_SCL_MIN &&
            mix.master_lim == 64u && mix.master_mono == 1u);
     assert(s1_mixer_eff_voc(&mix, 0u).root == 2u && s1_mixer_eff_voc(&mix, 0u).scale == S1_VOC_SCL_MIN);
-    s1_ui_compute_leds(&ui, &mix, &leds);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.btn[S1_BTN_EDIT] == 2u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1496u);
     /* Tap EDIT in Master -> exits back to previous mode */
@@ -1169,7 +1187,7 @@ static void test_ui_controls_leds_and_screens(void) {
     /* SAVE button triggers manual save from any screen; LED brightens when dirty */
     assert(leds.btn[S1_BTN_SAVE] == 1u);
     ui.save_dirty = 1u;
-    s1_ui_compute_leds(&ui, &mix, &leds);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.btn[S1_BTN_SAVE] == 2u);
 
     memset(&in, 0, sizeof(in));
@@ -1859,7 +1877,7 @@ static void test_vocoder_dsp_and_ui(void) {
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 100u, &act);
     assert(ui.k_mode == S1_KMODE_VOC && mix.voc_ch == 1);
     assert(mix.ch[1].fx[S1_FX_LPF].p[0] == 150u);
-    s1_ui_compute_leds(&ui, &mix, &leds);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.btn[S1_BTN_LFO] == 2u);
     assert(leds.key[S1_VOC_HOLD_KEY] == 1u);             /* HOLD key faint when idle */
     assert(leds.key[s1_voc_white_keys[0]] == 1u);        /* MIN root key faint */
@@ -1884,7 +1902,7 @@ static void test_vocoder_dsp_and_ui(void) {
     in.keys = (1u << s1_voc_white_keys[0]) | (1u << S1_VOC_HOLD_KEY);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 200u, &act);
     assert(ui.voc_hold == 1u && mix.voc_notes[0] == 62u && mix.voc_notes[1] == 65u && mix.voc_notes[2] == 69u);
-    s1_ui_compute_leds(&ui, &mix, &leds);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.key[S1_VOC_HOLD_KEY] == 2u && leds.key[s1_voc_white_keys[0]] == 2u);
 
     /* Release white key -> latched chord still holds */
@@ -2074,7 +2092,7 @@ static void test_autotune_dsp_and_ui(void) {
     in.enc[S1_ENC_K1] = +10;
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 150u, &act);
     assert(mix.ch[0].fx[S1_FX_TUNE].p[0] == 80u);
-    s1_ui_compute_leds(&ui, &mix, &leds);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.key[s1_fx_white_keys[S1_FX_TUNE]] == 2u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 160u);
     assert(fb[215 * S1_FB_W + 20] != 0u);
@@ -2085,7 +2103,7 @@ static void test_autotune_dsp_and_ui(void) {
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 200u, &act);
     assert(s1_ui_active_scope(&ui) == -1 && ui.focused_fx != S1_FX_TUNE);
     assert((s1_mixer_bus_fx_mask(&mix, -1) & S1_FX_BIT(S1_FX_TUNE)) == 0u);
-    s1_ui_compute_leds(&ui, &mix, &leds);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.key[s1_fx_white_keys[S1_FX_TUNE]] == 0u);
 
     /* Re-select CH1, enter Vocoder (LFO) -> TUN yields while LFO active, resumes after LFO exit */
@@ -2236,7 +2254,7 @@ static void test_choir_dsp_and_ui(void) {
     in.enc[S1_ENC_K2] = +1;  /* 128 + 32 = 160 -> 7TH */
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 150u, &act);
     assert(mix.ch[0].fx[S1_FX_CHOIR].p[0] == 80u && mix.ch[0].fx[S1_FX_CHOIR].p[1] == 160u);
-    s1_ui_compute_leds(&ui, &mix, &leds);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.key[s1_fx_white_keys[S1_FX_CHOIR]] == 2u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 160u);
     assert(fb[215 * S1_FB_W + 20] != 0u);
@@ -2247,7 +2265,7 @@ static void test_choir_dsp_and_ui(void) {
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 200u, &act);
     assert(s1_ui_active_scope(&ui) == -1 && ui.focused_fx != S1_FX_CHOIR);
     assert((s1_mixer_bus_fx_mask(&mix, -1) & S1_FX_BIT(S1_FX_CHOIR)) == 0u);
-    s1_ui_compute_leds(&ui, &mix, &leds);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.key[s1_fx_white_keys[S1_FX_CHOIR]] == 0u);
 
     /* Long-press W11 on CH1 resets CHO back to 0% */

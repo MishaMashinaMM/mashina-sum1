@@ -231,9 +231,9 @@ framebuffer, gradient meters). Fully portable and covered by host tests.
   other input **latches** the channel; a longer press or any activity while held makes
   it a momentary **peek** that snaps back on release.
 - **White keys 1–16** focus FX slots (`W1..W13` `LP..ST` contiguous on any scope; `W14` `TN`, `W15` `CH`, and `W16` `FB` auto-select an input channel from Master); K1–K4 edit that slot's 4 params on the active
-  scope. Long-press (`S1_LONG_PRESS_MS` 550 ms) resets the slot. LEDs light only for
-  enabled slots (`p[0] > 0`) of the active scope; the focused-but-off slot is shown
-  only as a dim underline.
+  scope. Long-press (`S1_LONG_PRESS_MS` 550 ms) resets the slot. On the LEDs,
+  unfocused active slots stay solid bright (`2`), while the focused slot in FX mode
+  pulses `2 ↔ 1` if active or blinks `1 ↔ 0` if off.
 - **EDIT** opens multi-page setup: on Master, Song Root/Scale + Master Limiter/Mono;
   on a channel, Page 1/2 (`KEY`: `GLB`/`CH` link, Root, Scale, Range) and Page 2/2
   (`IN`: `PRE` gain, `IN` routing, `PHS` polarity, `LC` low-cut). Long-press resets the active page.
