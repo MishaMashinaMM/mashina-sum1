@@ -400,7 +400,7 @@ def cmd_ota(client: S1Client, args: argparse.Namespace) -> None:
     print(f"Diff:    {len(changed)}/{OTA_TOTAL_SECTORS} sectors changed ({len(changed) * 4} KiB)")
     if len(changed) > max_slots:
         sys.exit(
-            f"ERROR: {len(changed)} changed sectors exceeds RAM staging limit ({max_slots} slots = {max_slots * 4} KiB). "
+            f"ERROR: {len(changed)} changed sectors exceeds OTA staging limit ({max_slots} slots = {max_slots * 4} KiB). "
             "Flash once via USB (fm1_install.py), then subsequent SUM-1 updates fit easily over Wi-Fi."
         )
 
@@ -423,7 +423,7 @@ def cmd_ota(client: S1Client, args: argparse.Namespace) -> None:
             rc = client.send_ota_chunk(slot, off, chunk_idx, chunk)
             if not rc.get("ok"):
                 sys.exit(f"ERROR chunk slot={slot} chunk={chunk_idx}: {rc}")
-        chk = client.call(f"ota_slot_check {slot} {off:08x} {scrc:08x}")
+        chk = client.call(f"ota_slot_check {slot} {off:08x} {scrc:08x}", timeout=2.0)
         if not chk.get("ok"):
             sys.exit(f"ERROR slot check slot={slot}: {chk}")
         sys.stdout.write(f"\rStaged:  {slot + 1}/{len(changed)} sectors (0x{off:05x})   ")
@@ -435,8 +435,8 @@ def cmd_ota(client: S1Client, args: argparse.Namespace) -> None:
         print("Dry run complete (aborted before commit; flash untouched).")
         return
 
-    # 5. Commit from RAM & wait for reboot
-    rc = client.call(f"ota_commit {total_crc:08x}")
+    # 5. Commit from flash staging & wait for reboot
+    rc = client.call(f"ota_commit {total_crc:08x}", timeout=4.0)
     if not rc.get("ok"):
         sys.exit(f"ERROR ota_commit: {rc}")
     print("Committed! FM-1 is flashing from RAM and rebooting...")

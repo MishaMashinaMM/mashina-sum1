@@ -10,19 +10,23 @@ CFLAGS  := -std=c11 -Wall -Wextra -Werror -O2 -Isrc -DS1_VERSION=\"$(SUM1_VERSIO
 BUILD_DIR := build
 DIST_DIR  := $(BUILD_DIR)/dist
 
-.PHONY: all test firmware dist docker-build clean
+.PHONY: all bbs test firmware dist docker-build clean
 
 all: test
 
-$(BUILD_DIR)/test_spike: tests/test_spike.c src/mix/s1_dsp.h src/mix/s1_stream.c src/mix/s1_stream.h src/mix/s1_vocoder.c src/mix/s1_vocoder.h src/mix/s1_autotune.c src/mix/s1_autotune.h src/mix/s1_choir.c src/mix/s1_choir.h src/mix/s1_mixer.c src/mix/s1_mixer.h src/store/s1_store.c src/store/s1_store.h src/ui/s1_text.c src/ui/s1_text.h src/ui/s1_splash.c src/ui/s1_splash.h src/ui/s1_splash_glyphs.inc src/ui/s1_ui.c src/ui/s1_ui.h src/usb/uac_host_desc.h src/debug/s1_diag.c src/debug/s1_diag.h src/debug/s1_rpc.c src/debug/s1_rpc.h src/debug/s1_wifi_cfg.h
-	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) tests/test_spike.c src/mix/s1_stream.c src/mix/s1_vocoder.c src/mix/s1_autotune.c src/mix/s1_choir.c src/mix/s1_mixer.c src/store/s1_store.c src/ui/s1_text.c src/ui/s1_splash.c src/ui/s1_ui.c src/debug/s1_diag.c src/debug/s1_rpc.c -o $@
+bbs:
+	python3 scripts/pack_bbs.py
 
-test: $(BUILD_DIR)/test_spike
+$(BUILD_DIR)/test_spike: tests/test_spike.c src/mix/s1_dsp.h src/mix/s1_stream.c src/mix/s1_stream.h src/mix/s1_vocoder.c src/mix/s1_vocoder.h src/mix/s1_autotune.c src/mix/s1_autotune.h src/mix/s1_choir.c src/mix/s1_choir.h src/mix/s1_mixer.c src/mix/s1_mixer.h src/store/s1_store.c src/store/s1_store.h src/ui/s1_text.c src/ui/s1_text.h src/ui/s1_splash.c src/ui/s1_splash.h src/ui/s1_splash_glyphs.inc src/ui/s1_ui.c src/ui/s1_ui.h src/usb/uac_host_desc.h src/debug/s1_diag.c src/debug/s1_diag.h src/debug/s1_rpc.c src/debug/s1_rpc.h src/debug/s1_wifi_cfg.h src/core/s1_proto.c src/core/s1_proto.h src/net/s1_mini_tcp.c src/net/s1_mini_tcp.h src/net/s1_usb_ncm.c src/net/s1_usb_ncm.h src/net/bbs_assets.h
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_spike.c src/mix/s1_stream.c src/mix/s1_vocoder.c src/mix/s1_autotune.c src/mix/s1_choir.c src/mix/s1_mixer.c src/store/s1_store.c src/ui/s1_text.c src/ui/s1_splash.c src/ui/s1_ui.c src/debug/s1_diag.c src/debug/s1_rpc.c src/core/s1_proto.c src/net/s1_mini_tcp.c src/net/s1_usb_ncm.c -o $@
+
+test: bbs $(BUILD_DIR)/test_spike
 	./$(BUILD_DIR)/test_spike
+	node tests/test_bbs.mjs
 
 # Flashable FM-1 package (run inside the WL82 Docker image, see README)
-firmware:
+firmware: bbs
 	python3 scripts/build_fwsc.py
 
 # Package distributable firmware & helper scripts with SHA256 checksums

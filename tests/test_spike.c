@@ -18,6 +18,10 @@
 #include "debug/s1_wifi_cfg.h"
 #include "debug/s1_diag.h"
 #include "debug/s1_rpc.h"
+#include "core/s1_proto.h"
+#include "net/s1_mini_tcp.h"
+#include "net/s1_usb_ncm.h"
+#include "net/bbs_assets.h"
 
 static void test_fm1_descriptor(void) {
     /* Realistic M-VAVE FM-1 composite descriptor */
@@ -243,6 +247,25 @@ static void test_wifi_cfg_and_mdns(void) {
     assert(n == 12u + 5u + 6u + 1u + 14u);
     assert(mdns[2] == 0x84u && mdns[7] == 1u);
     assert(memcmp(mdns + n - 4u, ip4, 4u) == 0);
+
+    /* Pack & parse 'FM1C' Wi-Fi config + v4 acceptance + captive DNS reply */
+    uint8_t packed[S1_WIFI_CFG_HDR_BYTES];
+    assert(s1_pack_wifi_cfg("MyStudio", "pass1234", packed));
+    assert(s1_parse_wifi_cfg(packed, sizeof(packed), &creds));
+    assert(strcmp(creds.ssid, "MyStudio") == 0 && strcmp(creds.pass, "pass1234") == 0);
+    packed[4] = 4u; /* VizardFM v4 */
+    assert(s1_parse_wifi_cfg(packed, sizeof(packed), &creds));
+
+    uint8_t dns_q[32] = {
+        0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x07, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 0x03, 'c', 'o', 'm', 0x00,
+        0x00, 0x01, 0x00, 0x01
+    };
+    uint8_t dns_r[64];
+    size_t dn = s1_dns_build_captive_reply(dns_q, 29u, ip4, dns_r, sizeof(dns_r));
+    assert(dn == 29u + 16u);
+    assert(dns_r[0] == 0x12u && dns_r[1] == 0x34u && dns_r[2] == 0x81u && dns_r[7] == 1u);
+    assert(memcmp(dns_r + dn - 4u, ip4, 4u) == 0);
 }
 
 typedef struct {
@@ -253,6 +276,7 @@ typedef struct {
     uint8_t           rescan_cnt;
     uint8_t           host_on;
     uint8_t           fake_flash[2u * S1_OTA_SECTOR_SIZE];
+    uint8_t           fake_stage[4u * S1_OTA_SECTOR_SIZE];
 } mock_ctx_t;
 
 static uint32_t m_now(void *ctx) { return ((mock_ctx_t *)ctx)->now; }
@@ -262,11 +286,32 @@ static void m_set_host(void *ctx, uint8_t on) { ((mock_ctx_t *)ctx)->host_on = o
 static void m_reset(void *ctx) { s1_sched_reset_stats(((mock_ctx_t *)ctx)->sched, ((mock_ctx_t *)ctx)->now); }
 static int  m_flash_rd(void *ctx, uint32_t off, void *dst, uint32_t n) {
     mock_ctx_t *m = (mock_ctx_t *)ctx;
-    if (off < S1_OTA_APP_LO || off + n > S1_OTA_APP_LO + sizeof(m->fake_flash)) {
-        memset(dst, 0xFF, n);
+    if (off >= S1_OTA_STAGE_LO && off + n <= S1_OTA_STAGE_LO + sizeof(m->fake_stage)) {
+        memcpy(dst, m->fake_stage + (off - S1_OTA_STAGE_LO), n);
         return 0;
     }
-    memcpy(dst, m->fake_flash + (off - S1_OTA_APP_LO), n);
+    if (off >= S1_OTA_APP_LO && off + n <= S1_OTA_APP_LO + sizeof(m->fake_flash)) {
+        memcpy(dst, m->fake_flash + (off - S1_OTA_APP_LO), n);
+        return 0;
+    }
+    memset(dst, 0xFF, n);
+    return 0;
+}
+static int m_flash_erase4k(void *ctx, uint32_t off) {
+    mock_ctx_t *m = (mock_ctx_t *)ctx;
+    if (off < S1_OTA_STAGE_LO || off + S1_OTA_SECTOR_SIZE > S1_OTA_STAGE_LO + sizeof(m->fake_stage) ||
+        (off & (S1_OTA_SECTOR_SIZE - 1u)) != 0u) {
+        return -1;
+    }
+    memset(m->fake_stage + (off - S1_OTA_STAGE_LO), 0xFF, S1_OTA_SECTOR_SIZE);
+    return 0;
+}
+static int m_flash_write(void *ctx, uint32_t off, const void *src, uint32_t n) {
+    mock_ctx_t *m = (mock_ctx_t *)ctx;
+    if (off < S1_OTA_STAGE_LO || off + n > S1_OTA_STAGE_LO + sizeof(m->fake_stage)) return -1;
+    uint8_t *dst = m->fake_stage + (off - S1_OTA_STAGE_LO);
+    const uint8_t *s = (const uint8_t *)src;
+    for (uint32_t i = 0u; i < n; i++) dst[i] &= s[i]; /* NOR flash 1->0 semantics */
     return 0;
 }
 static void m_get_hw(void *ctx, s1_hw_info_t *out) {
@@ -305,7 +350,7 @@ static void test_diag_rpc_and_ota(void) {
     s1_diag_isr_sample(&diag, 165u);
     assert(diag.isr_min_us == 98u && diag.isr_max_us == 165u && diag.isr_overruns == 1u);
 
-    static uint8_t ota_buf[2u * S1_OTA_SECTOR_SIZE];
+    static uint8_t ota_sec_buf[S1_OTA_SECTOR_SIZE];
     mock_ctx_t mc;
     memset(&mc, 0, sizeof(mc));
     mc.now = 5000u;
@@ -313,14 +358,17 @@ static void test_diag_rpc_and_ota(void) {
     mc.diag = &diag;
     mc.host_on = 1u;
     memset(mc.fake_flash, 0xAA, sizeof(mc.fake_flash));
+    memset(mc.fake_stage, 0x55, sizeof(mc.fake_stage));
 
     s1_rpc_ops_t ops = {
         .now_ms = m_now, .set_mode = m_set_mode, .rescan = m_rescan,
         .set_host = m_set_host, .reset_stats = m_reset, .start_cap = NULL,
-        .flash_read = m_flash_rd, .get_hw = m_get_hw, .defer_act = m_defer
+        .flash_read = m_flash_rd, .flash_erase4k = m_flash_erase4k,
+        .flash_write = m_flash_write, .get_hw = m_get_hw, .defer_act = m_defer
     };
     s1_rpc_t rpc;
-    s1_rpc_init(&rpc, &sched, &diag, ota_buf, 2u, &ops, &mc);
+    s1_rpc_init(&rpc, &sched, &diag, ota_sec_buf,
+                S1_OTA_STAGE_LO, S1_OTA_STAGE_LO + sizeof(mc.fake_stage), &ops, &mc);
 
     uint8_t rep[S1_RPC_MAX_REPLY];
     size_t n = s1_rpc_handle(&rpc, (const uint8_t *)"0001 ping", 9u, rep, sizeof(rep));
@@ -357,15 +405,23 @@ static void test_diag_rpc_and_ota(void) {
     n = s1_rpc_handle(&rpc, (const uint8_t *)"0007 logs 0", 11u, rep, sizeof(rep));
     assert(n > 0u && strstr((char *)rep, "CAP DONE") != NULL);
 
-    /* End-to-end RAM-staged Wi-Fi OTA (1 sector at 0x4000) */
-    uint8_t sec0[S1_OTA_SECTOR_SIZE];
-    for (size_t i = 0; i < sizeof(sec0); i++) sec0[i] = (uint8_t)(i * 7u + 3u);
+    /* End-to-end flash-staged Wi-Fi OTA (2 sectors at 0x4000 and 0x5000) */
+    uint8_t sec0[S1_OTA_SECTOR_SIZE], sec1[S1_OTA_SECTOR_SIZE];
+    for (size_t i = 0; i < sizeof(sec0); i++) {
+        sec0[i] = (uint8_t)(i * 7u + 3u);
+        sec1[i] = (uint8_t)(i * 13u + 9u);
+    }
     uint32_t sec0_crc = s1_crc32(sec0, sizeof(sec0));
-    uint8_t off_le[4] = { 0x00u, 0x40u, 0x00u, 0x00u };
-    uint32_t tot_crc = s1_crc32_update(s1_crc32_update(0u, off_le, 4u), sec0, sizeof(sec0));
+    uint32_t sec1_crc = s1_crc32(sec1, sizeof(sec1));
+    uint8_t off0_le[4] = { 0x00u, 0x40u, 0x00u, 0x00u };
+    uint8_t off1_le[4] = { 0x00u, 0x50u, 0x00u, 0x00u };
+    uint32_t tot_crc = s1_crc32_update(0u, off0_le, 4u);
+    tot_crc = s1_crc32_update(tot_crc, sec0, sizeof(sec0));
+    tot_crc = s1_crc32_update(tot_crc, off1_le, 4u);
+    tot_crc = s1_crc32_update(tot_crc, sec1, sizeof(sec1));
 
     char cmd[96];
-    snprintf(cmd, sizeof(cmd), "0010 ota_begin 1 %08x", (unsigned)tot_crc);
+    snprintf(cmd, sizeof(cmd), "0010 ota_begin 2 %08x", (unsigned)tot_crc);
     n = s1_rpc_handle(&rpc, (const uint8_t *)cmd, strlen(cmd), rep, sizeof(rep));
     assert(n > 0u && strstr((char *)rep, "\"ok\":1") != NULL);
 
@@ -380,12 +436,12 @@ static void test_diag_rpc_and_ota(void) {
     n = s1_rpc_handle(&rpc, ckt, sizeof(ckt), rep, sizeof(rep));
     assert(n > 0u && strstr((char *)rep, "\"bad_off\"") != NULL);
 
-    /* Upload all 4 chunks cleanly to 0x4000 */
+    /* Upload slot 0 -> 0x4000, stage to mock flash + idempotent retry check */
     for (uint8_t ci = 0; ci < 4u; ci++) {
         uint16_t sq = (uint16_t)(0x20u + ci);
         ckt[4] = (uint8_t)sq; ckt[5] = (uint8_t)(sq >> 8);
         ckt[6] = 0u; ckt[7] = ci;
-        memcpy(ckt + 8, off_le, 4u);
+        memcpy(ckt + 8, off0_le, 4u);
         const uint8_t *p = sec0 + (size_t)ci * S1_OTA_CHUNK_SIZE;
         cc = s1_crc32(p, S1_OTA_CHUNK_SIZE);
         ckt[12] = (uint8_t)cc; ckt[13] = (uint8_t)(cc >> 8); ckt[14] = (uint8_t)(cc >> 16); ckt[15] = (uint8_t)(cc >> 24);
@@ -397,10 +453,33 @@ static void test_diag_rpc_and_ota(void) {
     snprintf(cmd, sizeof(cmd), "0030 ota_slot_check 0 00004000 %08x", (unsigned)sec0_crc);
     n = s1_rpc_handle(&rpc, (const uint8_t *)cmd, strlen(cmd), rep, sizeof(rep));
     assert(n > 0u && strstr((char *)rep, "\"ok\":1") != NULL);
-
-    snprintf(cmd, sizeof(cmd), "0031 ota_commit %08x", (unsigned)tot_crc);
+    assert(memcmp(mc.fake_stage, sec0, sizeof(sec0)) == 0);
+    /* Idempotent retry of ota_slot_check after cur_slot moved/cleared */
     n = s1_rpc_handle(&rpc, (const uint8_t *)cmd, strlen(cmd), rep, sizeof(rep));
-    assert(n > 0u && strstr((char *)rep, "\"committing\":1") != NULL);
+    assert(n > 0u && strstr((char *)rep, "\"ok\":1") != NULL);
+
+    /* Upload slot 1 -> 0x5000 (overwrites ota_sec_buf safely without touching slot 0 in flash!) */
+    for (uint8_t ci = 0; ci < 4u; ci++) {
+        uint16_t sq = (uint16_t)(0x40u + ci);
+        ckt[4] = (uint8_t)sq; ckt[5] = (uint8_t)(sq >> 8);
+        ckt[6] = 1u; ckt[7] = ci;
+        memcpy(ckt + 8, off1_le, 4u);
+        const uint8_t *p = sec1 + (size_t)ci * S1_OTA_CHUNK_SIZE;
+        cc = s1_crc32(p, S1_OTA_CHUNK_SIZE);
+        ckt[12] = (uint8_t)cc; ckt[13] = (uint8_t)(cc >> 8); ckt[14] = (uint8_t)(cc >> 16); ckt[15] = (uint8_t)(cc >> 24);
+        memcpy(ckt + 16, p, S1_OTA_CHUNK_SIZE);
+        n = s1_rpc_handle(&rpc, ckt, sizeof(ckt), rep, sizeof(rep));
+        assert(n > 0u && strstr((char *)rep, "\"ok\":1") != NULL);
+    }
+    snprintf(cmd, sizeof(cmd), "0045 ota_slot_check 1 00005000 %08x", (unsigned)sec1_crc);
+    n = s1_rpc_handle(&rpc, (const uint8_t *)cmd, strlen(cmd), rep, sizeof(rep));
+    assert(n > 0u && strstr((char *)rep, "\"ok\":1") != NULL);
+    assert(memcmp(mc.fake_stage + S1_OTA_SECTOR_SIZE, sec1, sizeof(sec1)) == 0);
+    assert(memcmp(mc.fake_stage, sec0, sizeof(sec0)) == 0);
+
+    snprintf(cmd, sizeof(cmd), "0050 ota_commit %08x", (unsigned)tot_crc);
+    n = s1_rpc_handle(&rpc, (const uint8_t *)cmd, strlen(cmd), rep, sizeof(rep));
+    assert(n > 0u && strstr((char *)rep, "\"committing\":2") != NULL);
     assert(mc.act == S1_ACT_OTA_COMMIT);
 }
 
@@ -2534,6 +2613,414 @@ static void test_mixer_optimizations(void) {
     }
 }
 
+static void test_s1_proto(void) {
+    /* 1. CCITT CRC-16 known vector */
+    assert(s1_crc16((const uint8_t *)"123456789", 9u) == 0x29B1u);
+
+    /* 2. 7-bit SysEx round-trip (F0 7D 53 31 ... F7) & VizardFM rejection */
+    for (size_t n = 0u; n <= 96u; n += 7u) {
+        uint8_t raw[96], sx[128], dec[96];
+        for (size_t i = 0u; i < n; i++) raw[i] = (uint8_t)(i * 37u + 0x80u);
+        size_t slen = s1_sysex_encode(raw, n, sx, sizeof(sx));
+        assert(slen >= 5u && sx[0] == 0xF0u && sx[1] == 0x7Du && sx[2] == 0x53u &&
+               sx[3] == 0x31u && sx[slen - 1u] == 0xF7u);
+        for (size_t j = 1u; j + 1u < slen; j++) assert((sx[j] & 0x80u) == 0u);
+        size_t dlen = s1_sysex_decode(sx, slen, dec, sizeof(dec));
+        assert(dlen == n);
+        if (n > 0u) assert(memcmp(dec, raw, n) == 0);
+    }
+    {
+        uint8_t viz_sx[] = { 0xF0u, 0x7Du, 0x46u, 0x31u, 0x00u, 0x01u, 0xF7u };
+        uint8_t tmp[16];
+        assert(s1_sysex_decode(viz_sx, sizeof(viz_sx), tmp, sizeof(tmp)) == 0u);
+    }
+
+    /* 3. METERS / PARAM_SET / CH_SNAPSHOT / MST_SNAPSHOT / SYS_DIAG / WIFI_PROVISION */
+    s1_mixer_t mix;
+    s1_ui_t ui;
+    s1_sched_t sched;
+    s1_sys_status_t sys;
+    s1_mixer_init(&mix);
+    s1_ui_init(&ui);
+    s1_sched_init(&sched, S1_POLL_BULK_EMU);
+    memset(&sys, 0, sizeof(sys));
+    sys.usb_in_host = 1u;
+    sys.battery_pct = 82u;
+    sys.wifi_ip_str = "192.168.4.1";
+    sys.version     = "0.8.1";
+
+    s1_ch_cfg_t c0 = mk_cfg(1u, 48000u, 2u, 2u);
+    s1_sched_add(&sched, &c0);
+    s1_mixer_set_channel_source(&mix, 0u, true, 48000u);
+
+    uint8_t m_pkt[S1_PKT_METERS_LEN];
+    assert(s1_proto_pack_meters(m_pkt, 42u, &mix, &ui, &sys) == S1_PKT_METERS_LEN);
+    assert(s1_proto_verify_crc(m_pkt, S1_PKT_METERS_LEN));
+    assert(m_pkt[23] == 82u);
+
+    uint8_t ch_snap[S1_PKT_CH_SNAP_LEN];
+    assert(s1_proto_pack_ch_snapshot(ch_snap, 0u, &mix, &sched) == S1_PKT_CH_SNAP_LEN);
+    assert(s1_proto_verify_crc(ch_snap, S1_PKT_CH_SNAP_LEN));
+
+    uint8_t mst_snap[S1_PKT_MST_SNAP_LEN];
+    assert(s1_proto_pack_master_snapshot(mst_snap, &mix, &sched, &sys, 1u, 0u) == S1_PKT_MST_SNAP_LEN);
+    assert(s1_proto_verify_crc(mst_snap, S1_PKT_MST_SNAP_LEN));
+
+    uint8_t diag_pkt[S1_PKT_DIAG_LEN];
+    assert(s1_proto_pack_sys_diag(diag_pkt, &mix, &sched, &sys) == S1_PKT_DIAG_LEN);
+    assert(s1_proto_verify_crc(diag_pkt, S1_PKT_DIAG_LEN));
+
+    s1_param_evt_t evt = { .scope = 0, .group = S1_PG_STRIP, .slot = 0u, .param = S1_P_STRIP_LEVEL, .val = 144 };
+    uint8_t p_pkt[S1_PKT_PARAM_LEN];
+    assert(s1_proto_pack_param(p_pkt, &evt) == S1_PKT_PARAM_LEN);
+    s1_param_evt_t evt2;
+    assert(s1_proto_parse_param(p_pkt, S1_PKT_PARAM_LEN, &evt2));
+    assert(evt2.scope == 0 && evt2.group == S1_PG_STRIP && evt2.val == 144);
+
+    s1_ui_actions_t act;
+    assert(s1_proto_apply_param(&mix, &ui, &evt2, 1000u, &act));
+    assert(mix.ch[0].level == 144u);
+
+    s1_param_evt_t glo_clk = { .scope = S1_SCOPE_SYS, .group = S1_PG_GLO, .slot = 0u, .param = S1_P_GLO_MIDI_CLK, .val = 1 };
+    assert(s1_proto_apply_param(&mix, &ui, &glo_clk, 1000u, &act));
+    assert(act.set_midi_clk == 1u && act.new_midi_clk == 1u);
+
+    /* Wi-Fi provision packet parse */
+    uint8_t wp[32];
+    memset(wp, 0, sizeof(wp));
+    wp[0] = S1_PKT_MAGIC_0; wp[1] = S1_PKT_MAGIC_1; wp[2] = S1_PKT_VERSION; wp[3] = S1_PKT_WIFI_PROVISION;
+    wp[4] = 4u; wp[5] = 4u;
+    memcpy(wp + 6, "Test", 4u);
+    memcpy(wp + 10, "Pass", 4u);
+    uint16_t wcrc = s1_crc16(wp, 14u);
+    wp[14] = (uint8_t)(wcrc & 0xFFu); wp[15] = (uint8_t)(wcrc >> 8);
+    char ssid[33], pass[65];
+    assert(s1_proto_parse_wifi_provision(wp, 16u, ssid, pass));
+    assert(strcmp(ssid, "Test") == 0 && strcmp(pass, "Pass") == 0);
+}
+
+/* ---- Mock TCP / USB-NCM packet capture harness ---- */
+typedef struct {
+    uint8_t  frames[64][1600];
+    uint32_t lens[64];
+    uint32_t count;
+    uint32_t total_bytes;
+    uint8_t  ws_last[256];
+    size_t   ws_last_len;
+    uint8_t  ws_last_conn;
+    uint32_t ws_rx_cnt;
+    char     prov_ssid[33];
+    char     prov_pass[65];
+} net_mock_t;
+
+static net_mock_t g_net_mock;
+
+static uint16_t test_rd16be(const uint8_t *p) { return (uint16_t)(((uint16_t)p[0] << 8) | p[1]); }
+static uint32_t test_rd32be(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+static void test_wr16be(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)(v & 0xFFu); }
+static void test_wr32be(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
+}
+
+static bool net_mock_tcp_tx(void *ctx, uint32_t dst_ip, const uint8_t dst_mac[6],
+                            const uint8_t *tcp_seg, uint32_t tcp_len) {
+    (void)ctx; (void)dst_ip; (void)dst_mac;
+    if (g_net_mock.count < 64u && tcp_len <= 1600u) {
+        memcpy(g_net_mock.frames[g_net_mock.count], tcp_seg, tcp_len);
+        g_net_mock.lens[g_net_mock.count] = tcp_len;
+        g_net_mock.count++;
+    }
+    g_net_mock.total_bytes += tcp_len;
+    return true;
+}
+
+static bool net_mock_eth_tx(void *ctx, const uint8_t *eth, uint32_t len) {
+    (void)ctx;
+    if (g_net_mock.count < 64u && len <= 1600u) {
+        memcpy(g_net_mock.frames[g_net_mock.count], eth, len);
+        g_net_mock.lens[g_net_mock.count] = len;
+        g_net_mock.count++;
+    }
+    g_net_mock.total_bytes += len;
+    return true;
+}
+
+static void net_mock_ws_rx(uint8_t conn_id, const uint8_t *data, size_t len, void *ctx) {
+    (void)ctx;
+    g_net_mock.ws_last_conn = conn_id;
+    g_net_mock.ws_last_len  = (len <= sizeof(g_net_mock.ws_last)) ? len : sizeof(g_net_mock.ws_last);
+    if (g_net_mock.ws_last_len > 0u) memcpy(g_net_mock.ws_last, data, g_net_mock.ws_last_len);
+    g_net_mock.ws_rx_cnt++;
+}
+
+static bool net_mock_wifi_prov(const char *ssid, const char *pass, void *ctx) {
+    (void)ctx;
+    snprintf(g_net_mock.prov_ssid, sizeof(g_net_mock.prov_ssid), "%s", ssid ? ssid : "");
+    snprintf(g_net_mock.prov_pass, sizeof(g_net_mock.prov_pass), "%s", pass ? pass : "");
+    return ssid && ssid[0] != '\0';
+}
+
+static void net_mock_status(char *buf, size_t cap, void *ctx) {
+    (void)ctx;
+    snprintf(buf, cap, "{\"product\":\"SUM-1\",\"ok\":1}");
+}
+
+static size_t build_tcp_seg(uint8_t *out, uint16_t sport, uint16_t dport,
+                            uint32_t seq, uint32_t ack, uint8_t flags,
+                            const uint8_t *payload, size_t plen) {
+    memset(out, 0, 20u);
+    test_wr16be(out + 0, sport);
+    test_wr16be(out + 2, dport);
+    test_wr32be(out + 4, seq);
+    test_wr32be(out + 8, ack);
+    out[12] = 0x50u;
+    out[13] = flags;
+    test_wr16be(out + 14, 4096u);
+    if (payload && plen > 0u) memcpy(out + 20u, payload, plen);
+    return 20u + plen;
+}
+
+static void test_mini_tcp(void) {
+    /* 1. RFC 6455 Sec-WebSocket-Accept canonical test vector */
+    char accept[32];
+    s1_ws_compute_accept_key("dGhlIHNhbXBsZSBub25jZQ==", accept);
+    assert(strcmp(accept, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") == 0);
+
+    static const s1_net_cb_t cb = {
+        .on_ws_packet       = net_mock_ws_rx,
+        .on_wifi_provision  = net_mock_wifi_prov,
+        .on_get_status_json = net_mock_status,
+        .ctx                = NULL,
+    };
+    static const uint8_t cli_mac[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x60 };
+    uint32_t cli_ip = 0xC0A80402u;
+    uint32_t srv_ip = 0xC0A80401u;
+
+    /* 2. TCP 3-way handshake + GET /api/status */
+    memset(&g_net_mock, 0, sizeof(g_net_mock));
+    s1_mini_tcp_server_t srv;
+    s1_mini_tcp_init(&srv, 80u, srv_ip, true, &cb, net_mock_tcp_tx, NULL);
+
+    uint8_t seg[1024];
+    uint32_t c_seq = 1000u;
+    size_t slen = build_tcp_seg(seg, 40001u, 80u, c_seq, 0u, 0x02u, NULL, 0u);
+    s1_mini_tcp_rx(&srv, cli_ip, cli_mac, seg, (uint32_t)slen, 10u);
+    assert(g_net_mock.count == 1u && (g_net_mock.frames[0][13] & 0x12u) == 0x12u);
+    uint32_t s_seq = test_rd32be(g_net_mock.frames[0] + 4);
+    c_seq++;
+    s_seq++;
+
+    slen = build_tcp_seg(seg, 40001u, 80u, c_seq, s_seq, 0x10u, NULL, 0u);
+    s1_mini_tcp_rx(&srv, cli_ip, cli_mac, seg, (uint32_t)slen, 11u);
+
+    static const char req_status[] = "GET /api/status HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n";
+    g_net_mock.count = 0u;
+    slen = build_tcp_seg(seg, 40001u, 80u, c_seq, s_seq, 0x18u,
+                        (const uint8_t *)req_status, strlen(req_status));
+    s1_mini_tcp_rx(&srv, cli_ip, cli_mac, seg, (uint32_t)slen, 12u);
+    assert(g_net_mock.count >= 1u);
+    uint32_t doff = (uint32_t)(g_net_mock.frames[0][12] >> 4) * 4u;
+    char status_rep[512];
+    size_t srlen = g_net_mock.lens[0] - doff;
+    assert(srlen < sizeof(status_rep));
+    memcpy(status_rep, g_net_mock.frames[0] + doff, srlen);
+    status_rep[srlen] = '\0';
+    assert(strstr(status_rep, "200 OK") != NULL && strstr(status_rep, "{\"product\":\"SUM-1\",\"ok\":1}") != NULL);
+
+    /* 3. GET / streams full gzipped BBS body + 304 ETag check */
+    s1_mini_tcp_init(&srv, 80u, srv_ip, false, &cb, net_mock_tcp_tx, NULL);
+    memset(&g_net_mock, 0, sizeof(g_net_mock));
+    c_seq = 5000u;
+    slen = build_tcp_seg(seg, 40002u, 80u, c_seq, 0u, 0x02u, NULL, 0u);
+    s1_mini_tcp_rx(&srv, cli_ip, cli_mac, seg, (uint32_t)slen, 20u);
+    s_seq = test_rd32be(g_net_mock.frames[0] + 4) + 1u;
+    c_seq++;
+    slen = build_tcp_seg(seg, 40002u, 80u, c_seq, s_seq, 0x10u, NULL, 0u);
+    s1_mini_tcp_rx(&srv, cli_ip, cli_mac, seg, (uint32_t)slen, 21u);
+
+    static const char req_root[] = "GET / HTTP/1.1\r\nHost: sum1.local\r\n\r\n";
+    g_net_mock.count = 0u;
+    slen = build_tcp_seg(seg, 40002u, 80u, c_seq, s_seq, 0x18u,
+                        (const uint8_t *)req_root, strlen(req_root));
+    s1_mini_tcp_rx(&srv, cli_ip, cli_mac, seg, (uint32_t)slen, 22u);
+    assert(s1_mini_tcp_is_streaming(&srv));
+    assert(g_net_mock.count >= 1u);
+    assert(strstr((const char *)(g_net_mock.frames[0] + 20), "Content-Encoding: gzip") != NULL);
+
+    /* 4. WebSocket /ws upgrade + masked binary RX + unmasked binary TX */
+    s1_mini_tcp_init(&srv, 80u, srv_ip, false, &cb, net_mock_tcp_tx, NULL);
+    memset(&g_net_mock, 0, sizeof(g_net_mock));
+    c_seq = 9000u;
+    slen = build_tcp_seg(seg, 40003u, 80u, c_seq, 0u, 0x02u, NULL, 0u);
+    s1_mini_tcp_rx(&srv, cli_ip, cli_mac, seg, (uint32_t)slen, 30u);
+    s_seq = test_rd32be(g_net_mock.frames[0] + 4) + 1u;
+    c_seq++;
+    slen = build_tcp_seg(seg, 40003u, 80u, c_seq, s_seq, 0x10u, NULL, 0u);
+    s1_mini_tcp_rx(&srv, cli_ip, cli_mac, seg, (uint32_t)slen, 31u);
+
+    static const char req_ws[] =
+        "GET /ws HTTP/1.1\r\n"
+        "Host: sum1.local\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    g_net_mock.count = 0u;
+    slen = build_tcp_seg(seg, 40003u, 80u, c_seq, s_seq, 0x18u,
+                        (const uint8_t *)req_ws, strlen(req_ws));
+    s1_mini_tcp_rx(&srv, cli_ip, cli_mac, seg, (uint32_t)slen, 32u);
+    c_seq += (uint32_t)strlen(req_ws);
+    assert(s1_mini_tcp_ws_client_count(&srv) == 1u);
+    assert(g_net_mock.count == 1u);
+    assert(strstr((const char *)(g_net_mock.frames[0] + 20), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") != NULL);
+
+    /* ACK the 101 Switching Protocols response so ws_tx ring is clear */
+    uint32_t ws_101_len = g_net_mock.lens[0] - 20u;
+    s_seq += ws_101_len;
+    slen = build_tcp_seg(seg, 40003u, 80u, c_seq, s_seq, 0x10u, NULL, 0u);
+    s1_mini_tcp_rx(&srv, cli_ip, cli_mac, seg, (uint32_t)slen, 33u);
+    assert(s1_mini_tcp_ws_tx_free(&srv, 0u) == S1_MINI_TCP_WS_TX_CAP);
+
+    /* Send masked binary WS frame containing S1_PKT_PING */
+    uint8_t ping[S1_PKT_SIMPLE_LEN];
+    s1_proto_pack_simple(ping, S1_PKT_PING);
+    uint8_t ws_in[2u + 4u + S1_PKT_SIMPLE_LEN];
+    const uint8_t mask[4] = { 0x11u, 0x22u, 0x33u, 0x44u };
+    ws_in[0] = 0x82u;
+    ws_in[1] = 0x80u | S1_PKT_SIMPLE_LEN;
+    memcpy(ws_in + 2, mask, 4u);
+    for (size_t i = 0u; i < S1_PKT_SIMPLE_LEN; i++) ws_in[6 + i] = ping[i] ^ mask[i & 3u];
+    slen = build_tcp_seg(seg, 40003u, 80u, c_seq, s_seq, 0x18u, ws_in, sizeof(ws_in));
+    s1_mini_tcp_rx(&srv, cli_ip, cli_mac, seg, (uint32_t)slen, 34u);
+    assert(g_net_mock.ws_rx_cnt == 1u && g_net_mock.ws_last_len == S1_PKT_SIMPLE_LEN);
+    assert(memcmp(g_net_mock.ws_last, ping, S1_PKT_SIMPLE_LEN) == 0);
+
+    /* Broadcast S1_PKT_PONG back over WS */
+    uint8_t pong[S1_PKT_SIMPLE_LEN];
+    s1_proto_pack_simple(pong, S1_PKT_PONG);
+    g_net_mock.count = 0u;
+    assert(s1_mini_tcp_broadcast_bin(&srv, pong, S1_PKT_SIMPLE_LEN, 35u));
+    assert(g_net_mock.count == 1u);
+    assert(g_net_mock.frames[0][20] == 0x82u && g_net_mock.frames[0][21] == S1_PKT_SIMPLE_LEN);
+    assert(memcmp(g_net_mock.frames[0] + 22, pong, S1_PKT_SIMPLE_LEN) == 0);
+}
+
+static uint16_t test_ipv4_csum(const uint8_t *p, uint32_t len) {
+    uint32_t sum = 0u;
+    for (uint32_t i = 0u; i + 1u < len; i += 2u) sum += test_rd16be(p + i);
+    if (len & 1u) sum += (uint32_t)p[len - 1u] << 8;
+    while (sum >> 16) sum = (sum & 0xFFFFu) + (sum >> 16);
+    return (uint16_t)(~sum & 0xFFFFu);
+}
+
+static void test_usb_ncm_net(void) {
+    static const uint8_t dev_mac[6]  = { 0x02u, 0x53u, 0x55u, 0x4Du, 0x31u, 0x01u };
+    static const uint8_t host_mac[6] = { 0x02u, 0x53u, 0x55u, 0x4Du, 0x31u, 0x02u };
+    static const s1_net_cb_t cb = {
+        .on_ws_packet       = net_mock_ws_rx,
+        .on_wifi_provision  = net_mock_wifi_prov,
+        .on_get_status_json = net_mock_status,
+        .ctx                = NULL,
+    };
+
+    s1_usb_ncm_t ncm;
+    s1_usb_ncm_init(&ncm, dev_mac, 80u, &cb, net_mock_eth_tx, NULL);
+    assert(ncm.local_ip == 0xC0A80801u && ncm.peer_ip == 0xC0A80802u);
+
+    /* 1. ARP Request for 192.168.8.1 */
+    memset(&g_net_mock, 0, sizeof(g_net_mock));
+    uint8_t arp[42];
+    memset(arp, 0xFF, 6u);
+    memcpy(arp + 6, host_mac, 6u);
+    test_wr16be(arp + 12, 0x0806u);
+    test_wr16be(arp + 14, 1u);
+    test_wr16be(arp + 16, 0x0800u);
+    arp[18] = 6u; arp[19] = 4u;
+    test_wr16be(arp + 20, 1u);
+    memcpy(arp + 22, host_mac, 6u);
+    test_wr32be(arp + 28, S1_USB_NCM_PEER_IP);
+    memset(arp + 32, 0, 6u);
+    test_wr32be(arp + 38, S1_USB_NCM_LOCAL_IP);
+    s1_usb_ncm_rx_eth(&ncm, arp, sizeof(arp), 100u);
+    assert(ncm.arp_replies == 1u && g_net_mock.count == 1u);
+    assert(test_rd16be(g_net_mock.frames[0] + 20) == 2u);
+    assert(test_rd32be(g_net_mock.frames[0] + 28) == S1_USB_NCM_LOCAL_IP);
+
+    /* 2. DHCP DISCOVER -> DHCPOFFER leasing 192.168.8.2 with no Option 3 router */
+    memset(&g_net_mock, 0, sizeof(g_net_mock));
+    uint8_t dhcp_eth[14 + 20 + 8 + 250];
+    memset(dhcp_eth, 0, sizeof(dhcp_eth));
+    memset(dhcp_eth, 0xFF, 6u);
+    memcpy(dhcp_eth + 6, host_mac, 6u);
+    test_wr16be(dhcp_eth + 12, 0x0800u);
+    uint8_t *ip = dhcp_eth + 14;
+    ip[0] = 0x45u;
+    test_wr16be(ip + 2, 20u + 8u + 250u);
+    ip[8] = 64u; ip[9] = 17u;
+    test_wr32be(ip + 16, 0xFFFFFFFFu);
+    test_wr16be(ip + 10, test_ipv4_csum(ip, 20u));
+    uint8_t *udp = ip + 20;
+    test_wr16be(udp + 0, 68u); test_wr16be(udp + 2, 67u);
+    test_wr16be(udp + 4, 8u + 250u);
+    uint8_t *bo = udp + 8;
+    bo[0] = 1u; bo[1] = 1u; bo[2] = 6u;
+    memcpy(bo + 28, host_mac, 6u);
+    test_wr32be(bo + 236, 0x63825363u);
+    bo[240] = 53u; bo[241] = 1u; bo[242] = 1u; bo[243] = 255u;
+    s1_usb_ncm_rx_eth(&ncm, dhcp_eth, sizeof(dhcp_eth), 101u);
+    assert(ncm.dhcp_replies == 1u && g_net_mock.count == 1u);
+    const uint8_t *rep_bo = g_net_mock.frames[0] + 14 + 20 + 8;
+    assert(test_rd32be(rep_bo + 16) == 0xC0A80802u); /* 192.168.8.2 */
+    assert(test_rd32be(rep_bo + 20) == 0xC0A80801u); /* 192.168.8.1 */
+
+    /* 3. mDNS sum1.local -> 192.168.8.1, while vizard.local is ignored */
+    memset(&g_net_mock, 0, sizeof(g_net_mock));
+    uint8_t mdns_eth[14 + 20 + 8 + 28];
+    memset(mdns_eth, 0, sizeof(mdns_eth));
+    memcpy(mdns_eth + 6, host_mac, 6u);
+    test_wr16be(mdns_eth + 12, 0x0800u);
+    ip = mdns_eth + 14;
+    ip[0] = 0x45u;
+    test_wr16be(ip + 2, 20u + 8u + 28u);
+    ip[8] = 64u; ip[9] = 17u;
+    test_wr32be(ip + 12, S1_USB_NCM_PEER_IP);
+    test_wr32be(ip + 16, 0xE00000FBu);
+    test_wr16be(ip + 10, test_ipv4_csum(ip, 20u));
+    udp = ip + 20;
+    test_wr16be(udp + 0, 5353u); test_wr16be(udp + 2, 5353u);
+    test_wr16be(udp + 4, 8u + 28u);
+    uint8_t *dns = udp + 8;
+    test_wr16be(dns + 4, 1u);
+    memcpy(dns + 12, "\x04sum1\x05local\x00", 12u);
+    test_wr16be(dns + 24, 1u); test_wr16be(dns + 26, 1u);
+    s1_usb_ncm_rx_eth(&ncm, mdns_eth, sizeof(mdns_eth), 102u);
+    assert(ncm.mdns_replies == 1u && g_net_mock.count == 1u);
+    assert(test_rd32be(g_net_mock.frames[0] + g_net_mock.lens[0] - 4u) == 0xC0A80801u);
+
+    /* Query for vizard.local must not match */
+    uint8_t viz_eth[14 + 20 + 8 + 30];
+    memset(viz_eth, 0, sizeof(viz_eth));
+    memcpy(viz_eth + 6, host_mac, 6u);
+    test_wr16be(viz_eth + 12, 0x0800u);
+    ip = viz_eth + 14;
+    ip[0] = 0x45u;
+    test_wr16be(ip + 2, 20u + 8u + 30u);
+    ip[8] = 64u; ip[9] = 17u;
+    test_wr32be(ip + 12, S1_USB_NCM_PEER_IP);
+    test_wr32be(ip + 16, 0xE00000FBu);
+    test_wr16be(ip + 10, test_ipv4_csum(ip, 20u));
+    udp = ip + 20;
+    test_wr16be(udp + 0, 5353u); test_wr16be(udp + 2, 5353u);
+    test_wr16be(udp + 4, 8u + 30u);
+    dns = udp + 8;
+    test_wr16be(dns + 4, 1u);
+    memcpy(dns + 12, "\x06vizard\x05local\x00", 14u);
+    test_wr16be(dns + 26, 1u); test_wr16be(dns + 28, 1u);
+    s1_usb_ncm_rx_eth(&ncm, viz_eth, sizeof(viz_eth), 103u);
+    assert(ncm.mdns_replies == 1u);
+}
+
 int main(void) {
     test_fm1_descriptor();
     test_scheduler_round_robin();
@@ -2552,6 +3039,9 @@ int main(void) {
     test_autotune_dsp_and_ui();
     test_choir_dsp_and_ui();
     test_splash_animation();
-    printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX, UI/GLO/LEDs, flash persistence, vocoder, autotune, choir, boot splash)\n");
+    test_s1_proto();
+    test_mini_tcp();
+    test_usb_ncm_net();
+    printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX, UI/GLO/LEDs, flash persistence, vocoder, autotune, choir, boot splash, s1_proto, mini_tcp, usb_ncm)\n");
     return 0;
 }

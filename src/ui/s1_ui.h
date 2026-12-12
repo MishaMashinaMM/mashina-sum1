@@ -141,6 +141,10 @@ typedef struct {
     uint8_t        set_wifi_mode;
     s1_wifi_mode_t new_wifi_mode;
     uint8_t        toggle_midi_clk;
+    uint8_t        set_midi_clk;
+    uint8_t        new_midi_clk;
+    uint8_t        set_ble_enable;
+    uint8_t        new_ble_enable;
     uint8_t        midi_transport;   /* 0=none, 1=START (0xFA), 2=STOP (0xFC) */
     uint8_t        trigger_save;     /* 1 = manual flash save requested (SAVE button) */
 } s1_ui_actions_t;

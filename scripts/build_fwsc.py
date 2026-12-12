@@ -39,6 +39,9 @@ C_SRCS = [
     "src/ui/s1_ui.c",
     "src/debug/s1_diag.c",
     "src/debug/s1_rpc.c",
+    "src/core/s1_proto.c",
+    "src/net/s1_mini_tcp.c",
+    "src/net/s1_usb_ncm.c",
     "src/platform/fm1/sum1_fm1.c",
 ]
 

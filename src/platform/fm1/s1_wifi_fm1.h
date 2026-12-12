@@ -22,6 +22,7 @@
 
 #include "../../debug/s1_wifi_cfg.h"
 #include "../../debug/s1_rpc.h"
+#include "../../net/s1_mini_tcp.h"
 #include "../../ui/s1_ui.h"
 
 #define S1_WIFI_TX_MAX        1536u
@@ -34,7 +35,7 @@
 #define S1_WA_STRAY_MS        1000u
 #define S1_WA_CH              6u
 #define S1_WA_IP              0xC0A80401u /* 192.168.4.1 */
-#define S1_WIFI_AP_SSID       "SUM1-DBG"
+#define S1_WIFI_AP_SSID       "SUM-1"
 #define S1_WIFI_AP_PASS       "SUM1DEBUG"
 #define S1_WIFI_MDNS_HOST     "sum1"
 #define S1_WIFI_STA_TIMEOUT   25000u
@@ -116,8 +117,10 @@ static struct {
     bool                sta_saw_wpa3_only;
     bool                sta_sent_m2;
 
-    /* IP + RPC */
+    /* IP + RPC + HTTP/WS */
     struct wifi_ip      wip;
+    s1_mini_tcp_server_t tcp;
+    s1_net_cb_t         net_cb;
     s1_rpc_t           *rpc;
 
     /* Diagnostics */
@@ -125,6 +128,7 @@ static struct {
     uint32_t            mac_tx_fail;
     uint32_t            t_stat;
     uint32_t            slow_until_ms;
+    uint32_t            rejoin_sta_at_ms;
     char                status[28];
 } g_s1w;
 
@@ -262,7 +266,24 @@ static bool s1w_send_frame(uint32_t len) {
     return false;
 }
 
-/* ---- UDP RX callback: RPC port 5891 + mDNS port 5353 ---- */
+/* ---- mini_tcp TX/RX callbacks ---- */
+static bool s1w_tcp_tx_cb(void *ctx, uint32_t dst_ip, const uint8_t dst_mac[6],
+                          const uint8_t *tcp_seg, uint32_t tcp_len) {
+    (void)ctx;
+    uint32_t flen = wifi_ip_send_tcp(&g_s1w.wip, dst_ip, dst_mac, tcp_seg, tcp_len, s1w_frame());
+    if (flen == 0u) return false;
+    return s1w_send_frame(flen);
+}
+
+static void s1w_on_tcp_rx(void *ctx, int64_t now_us, uint32_t src_ip, const uint8_t src_mac[6],
+                          const uint8_t *tcp, uint32_t tcp_len) {
+    (void)ctx; (void)now_us;
+    if (g_s1w.tcp.running) {
+        s1_mini_tcp_rx(&g_s1w.tcp, src_ip, src_mac, tcp, tcp_len, fm1_ms);
+    }
+}
+
+/* ---- UDP RX callback: RPC port 5891 + Captive DNS 53 + mDNS port 5353 ---- */
 static void s1w_on_udp_rx(void *ctx, int64_t now_us, uint32_t src_ip, uint16_t src_port,
                           uint32_t dst_ip, uint16_t dst_port, const uint8_t *p, uint32_t n) {
     (void)ctx; (void)now_us; (void)dst_ip;
@@ -271,6 +292,18 @@ static void s1w_on_udp_rx(void *ctx, int64_t now_us, uint32_t src_ip, uint16_t s
         if (rlen > 0u) {
             uint32_t flen = wifi_ip_send_udp(&g_s1w.wip, S1_DBG_UDP_PORT, src_ip, src_port,
                                              g_s1_rpc_tx, (uint32_t)rlen, s1w_frame());
+            if (flen > 0u) s1w_send_frame(flen);
+        }
+    } else if (dst_port == 53u && g_s1w.ap_up && n >= 17u && g_s1w.wip.ip != 0u) {
+        uint8_t ip4[4] = {
+            (uint8_t)(g_s1w.wip.ip >> 24), (uint8_t)(g_s1w.wip.ip >> 16),
+            (uint8_t)(g_s1w.wip.ip >> 8),  (uint8_t)(g_s1w.wip.ip)
+        };
+        uint8_t rep[256];
+        size_t rlen = s1_dns_build_captive_reply(p, n, ip4, rep, sizeof(rep));
+        if (rlen > 0u) {
+            uint32_t flen = wifi_ip_send_udp(&g_s1w.wip, 53u, src_ip, src_port,
+                                             rep, (uint32_t)rlen, s1w_frame());
             if (flen > 0u) s1w_send_frame(flen);
         }
     } else if (dst_port == 5353u && n >= 12u && (p[2] & 0x80u) == 0u && g_s1w.wip.ip != 0u) {
@@ -305,11 +338,14 @@ static uint32_t s1w_ap_dhcp_srv(struct wifi_ip *wip, const uint8_t *src_mac,
 static void s1w_attach_services(void) {
     g_s1w.wip.protect = 1u;
     g_s1w.wip.udp_rx  = s1w_on_udp_rx;
-    g_s1w.wip.tcp_rx  = NULL;
+    g_s1w.wip.tcp_rx  = s1w_on_tcp_rx;
     g_s1w.wip.ctx     = NULL;
     wifi_ip_bind(&g_s1w.wip, S1_DBG_UDP_PORT);
     wifi_ip_bind(&g_s1w.wip, 5353u);
+    wifi_ip_bind(&g_s1w.wip, 53u);
     wifi_ip_join(&g_s1w.wip, 0xE00000FBu);
+    s1_mini_tcp_init(&g_s1w.tcp, 80u, g_s1w.wip.ip, g_s1w.ap_up,
+                     &g_s1w.net_cb, s1w_tcp_tx_cb, NULL);
 }
 
 /* ---- SoftAP ---- */
@@ -376,6 +412,13 @@ static void s1w_ap_on_eapol(uint32_t i, const uint8_t *pkt, uint32_t n) {
 }
 
 static void s1w_ap_rx(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now_us) {
+    if (len >= 16u && (f[0] & 0xFCu) == 0xA4u && memcmp(f + 4, g_s1w.ap.mac, 6u) == 0) {
+        int s = s1w_ap_slot_of(f + 10);
+        if (s >= 0 && g_s1w.keyed[s]) {
+            s1_mini_tcp_poke_mac(&g_s1w.tcp, f + 10, fm1_ms);
+        }
+        return;
+    }
     if (len < 24u) return;
     if ((f[0] & 0x0Cu) == 0u) {
         uint8_t sub = f[0] & 0xFCu;
@@ -418,7 +461,14 @@ static void s1w_ap_rx(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now_u
         }
         return;
     }
-    if (!g_s1w.keyed[s] || len < hl + 8u) return;
+    if (!g_s1w.keyed[s]) return;
+    if ((f[0] & 0x7Cu) == 0x48u) {
+        if ((f[1] & 0x10u) == 0u) {
+            s1_mini_tcp_poke_mac(&g_s1w.tcp, f + 10, fm1_ms);
+        }
+        return;
+    }
+    if (len < hl + 8u) return;
     if (memcmp(f + 16, g_s1w.ap.mac, 6u) != 0 && !(f[16] & 1u)) return;
     if (!wifi_ip_early_filter(&g_s1w.wip, f, len)) return;
     uint32_t tx_len = 0u;
@@ -456,6 +506,7 @@ static void s1w_ap_bring_up(void) {
 /* ---- STA ---- */
 static void s1w_sta_fail(const char *reason) {
     if (g_s1w.radio_up) wifi_sta_clear_hw_keys();
+    s1_mini_tcp_stop(&g_s1w.tcp);
     s1w_radio_gate_off();
     g_s1w.sta_up = false;
     g_s1w.sta_want = false;
@@ -801,9 +852,10 @@ static void s1w_sta_poll_connect(uint32_t now) {
 }
 
 /* ---- Public API ---- */
-static void s1_wifi_init(s1_rpc_t *rpc) {
+static void s1_wifi_init(s1_rpc_t *rpc, const s1_net_cb_t *net_cb) {
     memset(&g_s1w, 0, sizeof(g_s1w));
     g_s1w.rpc = rpc;
+    if (net_cb) g_s1w.net_cb = *net_cb;
     snprintf(g_s1w.status, sizeof(g_s1w.status), "BOOT WAIT");
 
     /* 1. Optional compile-time override */
@@ -843,6 +895,7 @@ static void s1_wifi_set_mode(s1_wifi_mode_t m) {
     if (g_s1w.mode == m) return;
     /* Tear down current AP / STA cleanly */
     if (g_s1w.radio_up) wifi_sta_clear_hw_keys();
+    s1_mini_tcp_stop(&g_s1w.tcp);
     g_s1w.ap_want      = false;
     g_s1w.ap_up        = false;
     g_s1w.sta_want     = false;
@@ -908,6 +961,21 @@ static void s1_wifi_poll(void) {
 
     uint32_t now = fm1_ms;
 
+    if (g_s1w.rejoin_sta_at_ms && (int32_t)(now - g_s1w.rejoin_sta_at_ms) >= 0) {
+        g_s1w.rejoin_sta_at_ms = 0u;
+        if (g_s1w.radio_up) wifi_sta_clear_hw_keys();
+        s1_mini_tcp_stop(&g_s1w.tcp);
+        g_s1w.ap_want      = false;
+        g_s1w.ap_up        = false;
+        g_s1w.sta_want     = false;
+        g_s1w.sta_up       = false;
+        g_s1w.sta_phase    = S1W_STA_NONE;
+        g_s1w.sta_retry_at = 0u;
+        g_s1w.ip           = 0u;
+        g_s1w.mode         = S1_WIFI_STA;
+        s1w_sta_start();
+    }
+
     /* Retry STA periodically if it dropped or failed */
     if (g_s1w.mode == S1_WIFI_STA && g_s1w.has_sta_creds && g_s1w.sta_phase == S1W_STA_FAILED &&
         g_s1w.sta_retry_at && (int32_t)(now - g_s1w.sta_retry_at) >= 0) {
@@ -957,7 +1025,7 @@ static void s1_wifi_poll(void) {
     }
 
     if (g_s1w.ap_up) {
-        s1w_drain_rx(16u);
+        s1w_drain_rx(32u);
         uint32_t tnow = fm1_ms;
         if ((int32_t)(tnow - g_s1w.t_beacon) >= (int32_t)S1_WA_BEACON_MS) {
             g_s1w.t_beacon = tnow;
@@ -965,17 +1033,48 @@ static void s1_wifi_poll(void) {
             s1w_tx_raw(blen, S1_WA_PLAIN, 0u, FM1_WIFI_RATE_CCK1);
         }
         for (uint32_t i = 0; i < WIFI_AP_CLIENTS; i++) s1w_ap_hs_step(i, tnow);
+        s1_mini_tcp_poll(&g_s1w.tcp, fm1_ms);
     } else if (g_s1w.sta_up) {
-        s1w_drain_rx(16u);
+        s1w_drain_rx(32u);
         if (!g_s1w.sta_up) return;
         uint32_t tx_len = wifi_ip_poll(&g_s1w.wip, s1w_now_us(), s1w_frame());
         if (tx_len > 0u) s1w_send_frame(tx_len);
+        s1_mini_tcp_poll(&g_s1w.tcp, fm1_ms);
     }
 }
 
 static const char *s1_wifi_status_str(void) {
     if (g_s1w.quiet) return "QUIET (CAP)";
     return g_s1w.status;
+}
+
+static bool s1_wifi_provision(const char *ssid, const char *pass) {
+    if (!ssid || ssid[0] == '\0') return false;
+    if (g_flash_ok) {
+        uint8_t buf[256];
+        memset(buf, 0, sizeof(buf));
+        if (!s1_pack_wifi_cfg(ssid, pass, buf)) return false;
+        uint32_t took = 0u;
+        bool was_run = s1h_bus_lock();
+        memset(g_alnk_buf, 0, sizeof(g_alnk_buf));
+        __asm__ volatile("csync" ::: "memory");
+        fm1_wdt_feed();
+        int rc = fl_erase4k(S1_WIFI_CFG_FLASH_OFF, &took);
+        if (rc == 0) {
+            rc = fl_write(S1_WIFI_CFG_FLASH_OFF, buf, sizeof(buf));
+        }
+        fm1_wdt_feed();
+        s1h_bus_unlock(was_run);
+        if (rc != 0) return false;
+    }
+
+    snprintf(g_s1w.sta_ssid, sizeof(g_s1w.sta_ssid), "%s", ssid);
+    snprintf(g_s1w.sta_pass, sizeof(g_s1w.sta_pass), "%s", pass ? pass : "");
+    g_s1w.has_sta_creds    = true;
+    g_s1w.sta_pmk_ready    = false;
+    g_s1w.rejoin_sta_at_ms = fm1_ms + 150u;
+    if (!g_s1w.rejoin_sta_at_ms) g_s1w.rejoin_sta_at_ms = 1u;
+    return true;
 }
 
 #endif /* S1_WIFI_FM1_H */

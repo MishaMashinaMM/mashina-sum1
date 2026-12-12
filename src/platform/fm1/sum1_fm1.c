@@ -28,7 +28,8 @@
 #define FELUCCA_SX_IN            2048u
 #define SXQ                      128u
 #define FELUCCA_CDC              0
-#define FELUCCA_NCM              0
+#define FELUCCA_NCM              1
+#define FELUCCA_NCM_TX_MAX       1518u
 #define FELUCCA_UAC              0
 #define FELUCCA_UAC_OUT          0
 #define FELUCCA_USB_HOST         0
@@ -51,7 +52,18 @@
     X(FL_AUTO_LO, FL_AUTO_HI) X(FL_XDATA0_LO, FL_XDATA0_HI) \
     X(FL_XDATA1_LO, FL_XDATA1_HI) X(FL_OTA_LO, FL_OTA_HI)
 
-static void s1_midi_rx_pkt(uint32_t pkt) { (void)pkt; }
+/* Raw USB-MIDI RX ring fed from TIMER5 usb_poll() ISR -> drained in main loop */
+#define S1_MIDI_RX_RING_N 512u
+static volatile uint32_t g_midi_rx_ring[S1_MIDI_RX_RING_N];
+static volatile uint32_t g_midi_rx_w, g_midi_rx_r;
+
+static void s1_midi_rx_pkt(uint32_t pkt) {
+    if ((uint32_t)(g_midi_rx_w - g_midi_rx_r) < S1_MIDI_RX_RING_N) {
+        g_midi_rx_ring[g_midi_rx_w & (S1_MIDI_RX_RING_N - 1u)] = pkt;
+        RING_PUBLISH();
+        g_midi_rx_w++;
+    }
+}
 #define FELUCCA_MIDI_IN_RAW s1_midi_rx_pkt
 
 static volatile uint32_t fm1_ms;
@@ -83,6 +95,7 @@ static uint32_t g_flash_jedec;
 #include "wifi/wifi_ap_dhcp.c"
 #include "wifi/wifi_ip.c"
 
+#include "../../core/s1_proto.h"
 #include "../../mix/s1_mixer.h"
 #include "../../store/s1_store.h"
 #include "../../ui/s1_text.h"
@@ -90,13 +103,15 @@ static uint32_t g_flash_jedec;
 #include "../../ui/s1_ui.h"
 #include "../../debug/s1_diag.h"
 #include "../../debug/s1_rpc.h"
+#include "../../net/s1_mini_tcp.h"
+#include "../../net/s1_usb_ncm.h"
 
 s1_mixer_t       g_s1_mixer;
 static s1_ui_t   g_s1_ui;
 static s1_diag_t g_s1_diag;
 static s1_rpc_t  g_s1_rpc;
 static s1_store_t g_s1_store;
-static uint8_t   g_ota_ram_buf[S1_OTA_MAX_SLOTS * S1_OTA_SECTOR_SIZE] __attribute__((aligned(4)));
+static uint8_t   g_ota_sec_buf[S1_OTA_SECTOR_SIZE] __attribute__((aligned(4)));
 static int32_t   g_alnk_buf[2u * S1_AUDIO_HALF_WORDS] __attribute__((aligned(16)));
 
 static void s1_on_usb_ch_added(uint8_t ch, uint64_t dev_id);
@@ -126,6 +141,8 @@ static uint16_t g_fb[S1_FB_W * S1_FB_H] __attribute__((aligned(4)));
 static s1_deferred_act_t g_defer_act;
 static uint32_t          g_defer_at_ms;
 static uint32_t          g_quiet_arm_ms;
+static uint8_t           g_hw_dirty_mask;
+static uint8_t           g_diag_dirty;
 
 /* Battery EMA + Master pot ADC cache */
 static int32_t  g_batt_ema_x16;
@@ -136,19 +153,544 @@ static uint8_t  g_pot_valid;
 
 #include "s1_wifi_fm1.h"
 
+/* ---------------- USB CDC-NCM + WebMIDI + Unified BBS Protocol Bridge ---------------- */
+static s1_usb_ncm_t g_s1_ncm;
+
+typedef enum {
+    S1_BBS_SRC_WIFI = 0,
+    S1_BBS_SRC_NCM  = 1,
+    S1_BBS_SRC_MIDI = 2
+} s1_bbs_src_t;
+
+static uint8_t  g_wifi_sync_mask[S1_MINI_TCP_MAX_CONNS];
+static uint8_t  g_ncm_sync_mask[S1_MINI_TCP_MAX_CONNS];
+static uint8_t  g_midi_sync_mask;
+static uint16_t g_bbs_meter_seq;
+static uint8_t  g_midi_bbs_active;
+static uint8_t  g_midi_sx_rx[256];
+static uint16_t g_midi_sx_len;
+static uint8_t  g_midi_sx_in;
+
+typedef struct {
+    uint8_t      active[S1_MAX_CH];
+    uint8_t      level[S1_MAX_CH];
+    int8_t       pan[S1_MAX_CH];
+    uint8_t      mute[S1_MAX_CH];
+    uint8_t      solo[S1_MAX_CH];
+    int8_t       pre_db[S1_MAX_CH];
+    uint8_t      in_mode[S1_MAX_CH];
+    uint8_t      phase_inv[S1_MAX_CH];
+    uint8_t      low_cut[S1_MAX_CH];
+    s1_voc_cfg_t voc[S1_MAX_CH];
+    uint8_t      ch_fx[S1_MAX_CH][S1_FX_COUNT][S1_FX_PARAMS];
+    uint8_t      master_vol;
+    uint8_t      master_trim;
+    int8_t       master_pan;
+    uint8_t      master_mute;
+    uint8_t      dac_enabled;
+    uint8_t      master_mono;
+    uint8_t      master_lim;
+    uint8_t      song_root;
+    uint8_t      song_scale;
+    uint16_t     bpm;
+    uint8_t      bpm_running;
+    uint8_t      master_fx[S1_FX_MASTER_COUNT][S1_FX_PARAMS];
+    uint8_t      usb_role;
+    uint8_t      poll_mode;
+    uint8_t      wifi_mode;
+    uint8_t      midi_clk_on;
+    uint8_t      save_dirty;
+} s1_bbs_shadow_t;
+
+static s1_bbs_shadow_t g_bbs_shadow;
+
+static void s1_fill_sys_status(s1_sys_status_t *sys);
+static int  s1_commit_store(uint32_t now_ms);
+
+static bool s1_ncm_eth_tx(void *ctx, const uint8_t *eth, uint32_t len) {
+    (void)ctx;
+    if (s1h_active() || !usb_ncm_ready() || len > FELUCCA_NCM_TX_MAX) return false;
+    uint32_t t0 = fm1_ms;
+    uint8_t *dst = usb_ncm_tx_frame();
+    while (!dst && (uint32_t)(fm1_ms - t0) < 5u) {
+        fm1_wdt_feed();
+        dst = usb_ncm_tx_frame();
+    }
+    if (!dst) return false;
+    memcpy(dst, eth, len);
+    return usb_ncm_tx_send(len) != 0;
+}
+
+static void s1_ncm_on_datagram(void *ctx, const uint8_t *eth, uint32_t len) {
+    (void)ctx;
+    s1_usb_ncm_rx_eth(&g_s1_ncm, eth, len, fm1_ms);
+}
+
+static void s1_usb_ncm_service(void) {
+    if (s1h_active() || !g_s1_ncm.running || !usb_ncm_ready()) return;
+    for (uint32_t i = 0; i < 4u; i++) {
+        const uint8_t *ntb = NULL;
+        uint32_t n = usb_ncm_rx(&ntb);
+        if (!n) break;
+        (void)ncm_ntb_each(ntb, n, s1_ncm_on_datagram, NULL);
+        usb_ncm_rx_done();
+    }
+    s1_usb_ncm_poll(&g_s1_ncm, fm1_ms);
+}
+
+static uint16_t s1_usb_midi_tx_free_pkts(void) {
+    return (uint16_t)(SXQ - (uint32_t)(so_w - so_r));
+}
+
+static bool s1_usb_midi_send_raw(const uint8_t *raw, size_t raw_len) {
+    if (s1h_active() || !usb.config || usb.suspended || usb.ota_req || !usb_midi_out_ready() || sx_busy) {
+        return false;
+    }
+    uint8_t sx[160];
+    size_t sx_len = s1_sysex_encode(raw, raw_len, sx, sizeof(sx));
+    if (sx_len == 0u) return false;
+    uint32_t need = (uint32_t)((sx_len + 2u) / 3u);
+    if ((uint32_t)(SXQ - (so_w - so_r)) < need) return false;
+
+    sx_busy = 1u;
+    size_t i = 0u;
+    while (i < sx_len) {
+        size_t rem = sx_len - i;
+        uint8_t b0 = sx[i];
+        uint8_t b1 = (rem > 1u) ? sx[i + 1u] : 0u;
+        uint8_t b2 = (rem > 2u) ? sx[i + 2u] : 0u;
+        uint8_t cin;
+        if (rem > 3u)      { cin = 0x04u; i += 3u; }
+        else if (rem == 3u){ cin = 0x07u; i += 3u; }
+        else if (rem == 2u){ cin = 0x06u; i += 2u; }
+        else               { cin = 0x05u; i += 1u; }
+        sx_out_q[so_w % SXQ] = (uint32_t)cin | ((uint32_t)b0 << 8) |
+                               ((uint32_t)b1 << 16) | ((uint32_t)b2 << 24);
+        RING_PUBLISH();
+        so_w++;
+    }
+    sx_busy = 0u;
+    return true;
+}
+
+static bool s1_bbs_has_clients(void) {
+    if (s1_mini_tcp_ws_client_count(&g_s1w.tcp) > 0u) return true;
+    if (!s1h_active() && usb_ncm_ready() && s1_usb_ncm_ws_client_count(&g_s1_ncm) > 0u) return true;
+    if (!s1h_active() && g_midi_bbs_active && usb.config && !usb.suspended) return true;
+    return false;
+}
+
+static void s1_bbs_broadcast_all(const uint8_t *pkt, uint16_t len, uint32_t now_ms) {
+    if (g_s1w.tcp.running) {
+        (void)s1_mini_tcp_broadcast_bin(&g_s1w.tcp, pkt, len, now_ms);
+    }
+    if (!s1h_active() && g_s1_ncm.running && usb_ncm_ready()) {
+        (void)s1_usb_ncm_broadcast_bin(&g_s1_ncm, pkt, len, now_ms);
+    }
+    if (!s1h_active() && g_midi_bbs_active) {
+        (void)s1_usb_midi_send_raw(pkt, len);
+    }
+}
+
+static void s1_bbs_broadcast_except(s1_bbs_src_t src, uint8_t conn_id,
+                                      const uint8_t *pkt, uint16_t len, uint32_t now_ms) {
+    if (g_s1w.tcp.running) {
+        if (src == S1_BBS_SRC_WIFI) {
+            (void)s1_mini_tcp_broadcast_bin_except(&g_s1w.tcp, conn_id, pkt, len, now_ms);
+        } else {
+            (void)s1_mini_tcp_broadcast_bin(&g_s1w.tcp, pkt, len, now_ms);
+        }
+    }
+    if (!s1h_active() && g_s1_ncm.running && usb_ncm_ready()) {
+        if (src == S1_BBS_SRC_NCM) {
+            (void)s1_usb_ncm_broadcast_bin_except(&g_s1_ncm, conn_id, pkt, len, now_ms);
+        } else {
+            (void)s1_usb_ncm_broadcast_bin(&g_s1_ncm, pkt, len, now_ms);
+        }
+    }
+    if (!s1h_active() && g_midi_bbs_active && src != S1_BBS_SRC_MIDI) {
+        (void)s1_usb_midi_send_raw(pkt, len);
+    }
+}
+
+static void s1_bbs_send_to(s1_bbs_src_t src, uint8_t conn_id,
+                           const uint8_t *pkt, uint16_t len, uint32_t now_ms) {
+    if (src == S1_BBS_SRC_WIFI) {
+        (void)s1_mini_tcp_send_ws(&g_s1w.tcp, conn_id, pkt, len, now_ms);
+    } else if (src == S1_BBS_SRC_NCM) {
+        (void)s1_usb_ncm_send_ws(&g_s1_ncm, conn_id, pkt, len, now_ms);
+    } else if (src == S1_BBS_SRC_MIDI) {
+        (void)s1_usb_midi_send_raw(pkt, len);
+    }
+}
+
+static size_t s1_bbs_pack_sync_bit(uint8_t bit, uint8_t out[S1_PKT_CH_SNAP_LEN]) {
+    if (bit < S1_MAX_CH) {
+        return s1_proto_pack_ch_snapshot(out, bit, &g_s1_mixer, &s1h_sched);
+    }
+    s1_sys_status_t sys;
+    s1_fill_sys_status(&sys);
+    if (bit == 4u) {
+        return s1_proto_pack_master_snapshot(out, &g_s1_mixer, &s1h_sched,
+                                             &sys, g_s1_ui.save_dirty, 0u);
+    }
+    if (bit == 5u) {
+        return s1_proto_pack_sys_diag(out, &g_s1_mixer, &s1h_sched, &sys);
+    }
+    return 0u;
+}
+
+static void s1_bbs_pump_sync(uint32_t now_ms) {
+    uint8_t pkt[S1_PKT_CH_SNAP_LEN];
+    for (uint8_t ci = 0u; ci < S1_MINI_TCP_MAX_CONNS; ci++) {
+        uint8_t m = g_wifi_sync_mask[ci];
+        if (m) {
+            if (!g_s1w.tcp.running || s1_mini_tcp_ws_tx_free(&g_s1w.tcp, ci) == 0u) {
+                if (g_s1w.tcp.conns[ci].state != S1_TCP_ESTABLISHED || !g_s1w.tcp.conns[ci].is_ws) {
+                    g_wifi_sync_mask[ci] = 0u;
+                }
+            } else {
+                for (uint8_t b = 0u; b < 6u; b++) {
+                    if (!(m & (1u << b))) continue;
+                    size_t plen = s1_bbs_pack_sync_bit(b, pkt);
+                    if (plen > 0u && s1_mini_tcp_ws_tx_free(&g_s1w.tcp, ci) >= (uint16_t)(2u + plen)) {
+                        if (s1_mini_tcp_send_ws(&g_s1w.tcp, ci, pkt, (uint16_t)plen, now_ms)) {
+                            g_wifi_sync_mask[ci] &= (uint8_t)~(1u << b);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        m = g_ncm_sync_mask[ci];
+        if (m) {
+            if (s1h_active() || !g_s1_ncm.running || !usb_ncm_ready() ||
+                g_s1_ncm.tcp.conns[ci].state != S1_TCP_ESTABLISHED || !g_s1_ncm.tcp.conns[ci].is_ws) {
+                g_ncm_sync_mask[ci] = 0u;
+            } else {
+                for (uint8_t b = 0u; b < 6u; b++) {
+                    if (!(m & (1u << b))) continue;
+                    size_t plen = s1_bbs_pack_sync_bit(b, pkt);
+                    if (plen > 0u && s1_usb_ncm_ws_tx_free(&g_s1_ncm, ci) >= (uint16_t)(2u + plen)) {
+                        if (s1_usb_ncm_send_ws(&g_s1_ncm, ci, pkt, (uint16_t)plen, now_ms)) {
+                            g_ncm_sync_mask[ci] &= (uint8_t)~(1u << b);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if (g_midi_sync_mask) {
+        if (s1h_active() || !usb.config || usb.suspended || usb.ota_req) {
+            g_midi_sync_mask = 0u;
+        } else {
+            for (uint8_t b = 0u; b < 6u; b++) {
+                if (!(g_midi_sync_mask & (1u << b))) continue;
+                size_t plen = s1_bbs_pack_sync_bit(b, pkt);
+                size_t sx_need = (5u + plen + ((plen + 6u) / 7u) + 2u) / 3u;
+                if (plen > 0u && s1_usb_midi_tx_free_pkts() >= sx_need) {
+                    if (s1_usb_midi_send_raw(pkt, plen)) {
+                        g_midi_sync_mask &= (uint8_t)~(1u << b);
+                    }
+                }
+                break;
+            }
+        }
+    }
+}
+
+static void s1_bbs_shadow_capture(s1_bbs_shadow_t *sh) {
+    for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+        const s1_mix_ch_t *c = &g_s1_mixer.ch[ch];
+        sh->active[ch]    = c->active;
+        sh->level[ch]     = c->level;
+        sh->pan[ch]       = c->pan;
+        sh->mute[ch]      = c->mute;
+        sh->solo[ch]      = c->solo;
+        sh->pre_db[ch]    = c->in_cfg.pre_db;
+        sh->in_mode[ch]   = c->in_cfg.in_mode;
+        sh->phase_inv[ch] = c->in_cfg.phase_inv;
+        sh->low_cut[ch]   = c->in_cfg.low_cut;
+        sh->voc[ch]       = c->voc;
+        for (uint8_t fx = 0u; fx < S1_FX_COUNT; fx++) {
+            for (uint8_t p = 0u; p < S1_FX_PARAMS; p++) {
+                sh->ch_fx[ch][fx][p] = c->fx[fx].p[p];
+            }
+        }
+    }
+    sh->master_vol  = g_s1_mixer.master_vol;
+    sh->master_trim = g_s1_mixer.master_trim;
+    sh->master_pan  = g_s1_mixer.master_pan;
+    sh->master_mute = g_s1_mixer.master_mute;
+    sh->dac_enabled = g_s1_mixer.dac_enabled;
+    sh->master_mono = g_s1_mixer.master_mono;
+    sh->master_lim  = g_s1_mixer.master_lim;
+    sh->song_root   = g_s1_mixer.song_root;
+    sh->song_scale  = g_s1_mixer.song_scale;
+    sh->bpm         = g_s1_mixer.bpm;
+    sh->bpm_running = g_s1_mixer.bpm_running;
+    for (uint8_t fx = 0u; fx < S1_FX_MASTER_COUNT; fx++) {
+        for (uint8_t p = 0u; p < S1_FX_PARAMS; p++) {
+            sh->master_fx[fx][p] = g_s1_mixer.master_fx[fx].p[p];
+        }
+    }
+    sh->usb_role    = (uint8_t)s1h.role;
+    sh->poll_mode   = (uint8_t)s1h_sched.mode;
+    sh->wifi_mode   = (uint8_t)s1_wifi_get_mode();
+    sh->midi_clk_on = s1h.midi_clk_on;
+    sh->save_dirty  = g_s1_ui.save_dirty;
+}
+
+static uint8_t s1_bbs_shadow_diff(void) {
+    uint8_t dirty = 0u;
+    for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+        const s1_mix_ch_t *c = &g_s1_mixer.ch[ch];
+        bool d = (g_bbs_shadow.active[ch] != c->active) ||
+                 (g_bbs_shadow.level[ch] != c->level) ||
+                 (g_bbs_shadow.pan[ch] != c->pan) ||
+                 (g_bbs_shadow.mute[ch] != c->mute) ||
+                 (g_bbs_shadow.solo[ch] != c->solo) ||
+                 (g_bbs_shadow.pre_db[ch] != c->in_cfg.pre_db) ||
+                 (g_bbs_shadow.in_mode[ch] != c->in_cfg.in_mode) ||
+                 (g_bbs_shadow.phase_inv[ch] != c->in_cfg.phase_inv) ||
+                 (g_bbs_shadow.low_cut[ch] != c->in_cfg.low_cut) ||
+                 (memcmp(&g_bbs_shadow.voc[ch], &c->voc, sizeof(c->voc)) != 0);
+        if (!d) {
+            for (uint8_t fx = 0u; fx < S1_FX_COUNT && !d; fx++) {
+                for (uint8_t p = 0u; p < S1_FX_PARAMS; p++) {
+                    if (g_bbs_shadow.ch_fx[ch][fx][p] != c->fx[fx].p[p]) {
+                        d = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (d) dirty |= (uint8_t)(1u << ch);
+    }
+    bool md = (g_bbs_shadow.master_vol != g_s1_mixer.master_vol) ||
+              (g_bbs_shadow.master_trim != g_s1_mixer.master_trim) ||
+              (g_bbs_shadow.master_pan != g_s1_mixer.master_pan) ||
+              (g_bbs_shadow.master_mute != g_s1_mixer.master_mute) ||
+              (g_bbs_shadow.dac_enabled != g_s1_mixer.dac_enabled) ||
+              (g_bbs_shadow.master_mono != g_s1_mixer.master_mono) ||
+              (g_bbs_shadow.master_lim != g_s1_mixer.master_lim) ||
+              (g_bbs_shadow.song_root != g_s1_mixer.song_root) ||
+              (g_bbs_shadow.song_scale != g_s1_mixer.song_scale) ||
+              (g_bbs_shadow.bpm != g_s1_mixer.bpm) ||
+              (g_bbs_shadow.bpm_running != g_s1_mixer.bpm_running) ||
+              (g_bbs_shadow.usb_role != (uint8_t)s1h.role) ||
+              (g_bbs_shadow.poll_mode != (uint8_t)s1h_sched.mode) ||
+              (g_bbs_shadow.wifi_mode != (uint8_t)s1_wifi_get_mode()) ||
+              (g_bbs_shadow.midi_clk_on != s1h.midi_clk_on) ||
+              (g_bbs_shadow.save_dirty != g_s1_ui.save_dirty);
+    if (!md) {
+        for (uint8_t fx = 0u; fx < S1_FX_MASTER_COUNT && !md; fx++) {
+            for (uint8_t p = 0u; p < S1_FX_PARAMS; p++) {
+                if (g_bbs_shadow.master_fx[fx][p] != g_s1_mixer.master_fx[fx].p[p]) {
+                    md = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (md) dirty |= (1u << 4);
+    return dirty;
+}
+
+static void s1_exec_ui_actions(const s1_ui_actions_t *act, uint32_t now) {
+    if (!act) return;
+    if (act->set_usb_role)     s1h_set_role(act->new_usb_role);
+    if (act->set_poll_mode)    s1h_set_mode(act->new_poll_mode);
+    if (act->trigger_rescan)   s1h_rescan();
+    if (act->set_wifi_mode)    s1_wifi_set_mode(act->new_wifi_mode);
+    if (act->toggle_midi_clk)  s1h.midi_clk_on = s1h.midi_clk_on ? 0u : 1u;
+    if (act->set_midi_clk)     s1h.midi_clk_on = act->new_midi_clk ? 1u : 0u;
+    if (act->midi_transport == 1u)      s1h_midi_queue_rt(0xFAu); /* MIDI Start */
+    else if (act->midi_transport == 2u) s1h_midi_queue_rt(0xFCu); /* MIDI Stop */
+
+    if (act->trigger_save) {
+        if (!g_flash_ok) {
+            s1_ui_hud(&g_s1_ui, "NO FLASH!", now);
+        } else if (s1_commit_store(now) != 0) {
+            s1_ui_hud(&g_s1_ui, "SAVE ERR!", now);
+        }
+    } else {
+        (void)s1_store_poll_dirty(&g_s1_store, &g_s1_mixer, &s1h_sched);
+    }
+    g_s1_ui.save_dirty = g_s1_store.dirty;
+}
+
+static void s1_bbs_on_packet(s1_bbs_src_t src, uint8_t conn_id,
+                             const uint8_t *data, size_t len, uint32_t now_ms) {
+    if (!s1_proto_verify_crc(data, len)) return;
+    uint8_t ptype = data[3];
+
+    if (ptype == S1_PKT_PARAM_SET) {
+        s1_param_evt_t evt;
+        if (!s1_proto_parse_param(data, len, &evt)) return;
+        s1_ui_actions_t act;
+        if (!s1_proto_apply_param(&g_s1_mixer, &g_s1_ui, &evt, now_ms, &act)) return;
+        s1_exec_ui_actions(&act, now_ms);
+        s1_bbs_shadow_capture(&g_bbs_shadow);
+
+        uint8_t pkt[S1_PKT_PARAM_LEN];
+        if (s1_proto_pack_param(pkt, &evt) > 0u) {
+            s1_bbs_broadcast_except(src, conn_id, pkt, S1_PKT_PARAM_LEN, now_ms);
+        }
+        /* Compound actions / GLO updates also refresh the affected BUS_SNAPSHOT */
+        if (evt.group == S1_PG_GLO || evt.group == S1_PG_ACTION) {
+            if (evt.group == S1_PG_ACTION &&
+                (evt.param == S1_P_ACT_RESET_FX || evt.param == S1_P_ACT_RESET_BUS) &&
+                evt.scope >= 0 && evt.scope < (int8_t)S1_MAX_CH) {
+                uint8_t snap[S1_PKT_CH_SNAP_LEN];
+                size_t slen = s1_proto_pack_ch_snapshot(snap, (uint8_t)evt.scope, &g_s1_mixer, &s1h_sched);
+                if (slen > 0u) s1_bbs_broadcast_all(snap, (uint16_t)slen, now_ms);
+            } else if (evt.group == S1_PG_GLO ||
+                       (evt.group == S1_PG_ACTION && evt.param != S1_P_ACT_FOCUS &&
+                        evt.param != S1_P_ACT_USB_RESCAN)) {
+                uint8_t snap[S1_PKT_MST_SNAP_LEN];
+                s1_sys_status_t sys;
+                s1_fill_sys_status(&sys);
+                size_t slen = s1_proto_pack_master_snapshot(snap, &g_s1_mixer, &s1h_sched,
+                                                            &sys, g_s1_ui.save_dirty, 0u);
+                if (slen > 0u) s1_bbs_broadcast_all(snap, (uint16_t)slen, now_ms);
+            }
+        }
+    } else if (ptype == S1_PKT_SYNC_REQ) {
+        if (src == S1_BBS_SRC_WIFI && conn_id < S1_MINI_TCP_MAX_CONNS) {
+            g_wifi_sync_mask[conn_id] |= 0x3Fu;
+        } else if (src == S1_BBS_SRC_NCM && conn_id < S1_MINI_TCP_MAX_CONNS) {
+            g_ncm_sync_mask[conn_id] |= 0x3Fu;
+        } else if (src == S1_BBS_SRC_MIDI) {
+            g_midi_sync_mask |= 0x3Fu;
+        }
+        s1_bbs_pump_sync(now_ms);
+    } else if (ptype == S1_PKT_PING) {
+        uint8_t pong[S1_PKT_SIMPLE_LEN];
+        size_t plen = s1_proto_pack_simple(pong, S1_PKT_PONG);
+        if (plen > 0u) s1_bbs_send_to(src, conn_id, pong, (uint16_t)plen, now_ms);
+    } else if (ptype == S1_PKT_WIFI_PROVISION) {
+        char ssid[33], pass[65];
+        if (s1_proto_parse_wifi_provision(data, len, ssid, pass)) {
+            if (s1_wifi_provision(ssid, pass)) {
+                char msg[40];
+                snprintf(msg, sizeof(msg), "WIFI: %.30s", ssid);
+                s1_ui_hud(&g_s1_ui, msg, now_ms);
+                g_hw_dirty_mask |= (1u << 4);
+                g_diag_dirty = 1u;
+            }
+        }
+    }
+}
+
+static void s1_wifi_ws_cb(uint8_t conn_id, const uint8_t *data, size_t len, void *ctx) {
+    (void)ctx;
+    s1_bbs_on_packet(S1_BBS_SRC_WIFI, conn_id, data, len, fm1_ms);
+}
+
+static void s1_ncm_ws_cb(uint8_t conn_id, const uint8_t *data, size_t len, void *ctx) {
+    (void)ctx;
+    s1_bbs_on_packet(S1_BBS_SRC_NCM, conn_id, data, len, fm1_ms);
+}
+
+static bool s1_net_wifi_provision_cb(const char *ssid, const char *pass, void *ctx) {
+    (void)ctx;
+    bool ok = s1_wifi_provision(ssid, pass);
+    if (ok) {
+        char msg[40];
+        snprintf(msg, sizeof(msg), "WIFI: %.30s", ssid);
+        s1_ui_hud(&g_s1_ui, msg, fm1_ms);
+        g_hw_dirty_mask |= (1u << 4);
+        g_diag_dirty = 1u;
+    }
+    return ok;
+}
+
+static void s1_net_status_json_cb(char *buf, size_t cap, void *ctx) {
+    (void)ctx;
+    s1_sys_status_t sys;
+    s1_fill_sys_status(&sys);
+    uint8_t ws_cnt = (uint8_t)(s1_mini_tcp_ws_client_count(&g_s1w.tcp) +
+                               ((!s1h_active() && usb_ncm_ready()) ? s1_usb_ncm_ws_client_count(&g_s1_ncm) : 0u));
+    snprintf(buf, cap,
+             "{\"product\":\"SUM-1\",\"version\":\"%s\",\"ip\":\"%s\","
+             "\"wifi_mode\":%u,\"wifi_link\":%u,\"usb_host\":%u,"
+             "\"bpm\":%u,\"ws_clients\":%u,\"isr_max_us\":%u,\"alnk_max_us\":%u}",
+             S1_VERSION,
+             sys.wifi_ip_str ? sys.wifi_ip_str : "0.0.0.0",
+             (unsigned)sys.wifi_mode, (unsigned)sys.wifi_link, (unsigned)sys.usb_in_host,
+             (unsigned)g_s1_mixer.bpm, (unsigned)ws_cnt,
+             (unsigned)sys.isr_max_us, (unsigned)sys.alnk_max_us);
+}
+
+static void s1_drain_usb_midi_bbs(uint32_t now_ms) {
+    while (g_midi_rx_r != g_midi_rx_w) {
+        uint32_t pkt = g_midi_rx_ring[g_midi_rx_r & (S1_MIDI_RX_RING_N - 1u)];
+        g_midi_rx_r++;
+        uint8_t cin = (uint8_t)(pkt & 0x0Fu);
+        uint8_t bytes[3] = {
+            (uint8_t)((pkt >> 8) & 0xFFu),
+            (uint8_t)((pkt >> 16) & 0xFFu),
+            (uint8_t)((pkt >> 24) & 0xFFu)
+        };
+        size_t n = 0u;
+        if (cin == 0x4u || cin == 0x7u) n = 3u;
+        else if (cin == 0x6u)           n = 2u;
+        else if (cin == 0x5u || cin == 0xFu) n = 1u;
+        for (size_t i = 0u; i < n; i++) {
+            uint8_t b = bytes[i];
+            if (b == 0xF0u) {
+                g_midi_sx_in = 1u;
+                g_midi_sx_len = 0u;
+                g_midi_sx_rx[g_midi_sx_len++] = b;
+            } else if (g_midi_sx_in) {
+                if (g_midi_sx_len < sizeof(g_midi_sx_rx)) {
+                    g_midi_sx_rx[g_midi_sx_len++] = b;
+                } else {
+                    g_midi_sx_in = 0u;
+                    g_midi_sx_len = 0u;
+                }
+                if (b == 0xF7u) {
+                    if (g_midi_sx_in && g_midi_sx_len >= 5u) {
+                        uint8_t raw[128];
+                        size_t rlen = s1_sysex_decode(g_midi_sx_rx, g_midi_sx_len, raw, sizeof(raw));
+                        if (rlen > 0u) {
+                            g_midi_bbs_active = 1u;
+                            s1_bbs_on_packet(S1_BBS_SRC_MIDI, 0u, raw, rlen, now_ms);
+                        }
+                    }
+                    g_midi_sx_in = 0u;
+                    g_midi_sx_len = 0u;
+                } else if (b & 0x80u) {
+                    /* Unexpected non-realtime status aborts SysEx */
+                    if (b < 0xF8u) {
+                        g_midi_sx_in = 0u;
+                        g_midi_sx_len = 0u;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /* ---------------- RAM-resident Wi-Fi OTA commit (zero XIP fetches) ---------------- */
-static RAMFN void s1_ota_commit_ram(const uint8_t *buf, const uint32_t *offs, uint32_t num_slots) {
+static RAMFN void s1_ota_commit_ram(uint8_t *sec_buf, uint32_t stage_lo,
+                                    const uint32_t *offs, uint32_t num_slots) {
     uint32_t took = 0u;
     __asm__ volatile("cli");
     for (uint32_t i = 0; i < num_slots; i++) {
         uint32_t off = offs[i];
+        uint32_t src_off = stage_lo + i * 4096u;
         if (off < 0x00004000u || off >= FL_APP_END || (off & 0xFFFu)) continue;
+        if (src_off < S1_OTA_STAGE_LO || (src_off + 4096u) > S1_OTA_STAGE_HI) continue;
+        fm1_wdt_feed_inl();
+        if (fl_read_ram(src_off, sec_buf, 4096u) != 0) fm1_core_reset();
         fm1_wdt_feed_inl();
         (void)fl_erase4k_ram(off, &took);
         fm1_wdt_feed_inl();
-        const uint8_t *src = buf + i * 4096u;
         for (uint32_t pg = 0; pg < 4096u; pg += 256u) {
-            (void)fl_prog_ram(off + pg, src + pg, 256u, &took);
+            (void)fl_prog_ram(off + pg, sec_buf + pg, 256u, &took);
             fm1_wdt_feed_inl();
         }
     }
@@ -357,6 +899,35 @@ static int rpc_flash_read(void *ctx, uint32_t off, void *dst, uint32_t n) {
     (void)ctx;
     return fl_read(off, dst, n);
 }
+static int rpc_flash_erase4k(void *ctx, uint32_t off) {
+    (void)ctx;
+    if (!g_flash_ok || off < S1_OTA_STAGE_LO || (off + S1_OTA_SECTOR_SIZE) > S1_OTA_STAGE_HI ||
+        (off & (S1_OTA_SECTOR_SIZE - 1u)) != 0u) {
+        return -1;
+    }
+    uint32_t took = 0u;
+    bool was_run = s1h_bus_lock();
+    memset(g_alnk_buf, 0, sizeof(g_alnk_buf));
+    __asm__ volatile("csync" ::: "memory");
+    fm1_wdt_feed();
+    int rc = fl_erase4k(off, &took);
+    fm1_wdt_feed();
+    s1h_bus_unlock(was_run);
+    return rc;
+}
+static int rpc_flash_write(void *ctx, uint32_t off, const void *src, uint32_t n) {
+    (void)ctx;
+    if (!g_flash_ok || !src || n == 0u ||
+        off < S1_OTA_STAGE_LO || off > S1_OTA_STAGE_HI || n > (S1_OTA_STAGE_HI - off)) {
+        return -1;
+    }
+    bool was_run = s1h_bus_lock();
+    fm1_wdt_feed();
+    int rc = fl_write(off, src, n);
+    fm1_wdt_feed();
+    s1h_bus_unlock(was_run);
+    return rc;
+}
 
 typedef struct {
     bool usb_was_run;
@@ -392,6 +963,8 @@ static void store_before_erase(void *ctx) {
 static void s1_on_usb_ch_added(uint8_t ch, uint64_t dev_id) {
     bool loaded = s1_store_apply_channel(&g_s1_store, &g_s1_mixer, ch, dev_id);
     s1_store_sync_clean(&g_s1_store, &g_s1_mixer, &s1h_sched);
+    if (ch < S1_MAX_CH) g_hw_dirty_mask |= (uint8_t)(1u << ch);
+    g_diag_dirty = 1u;
     if (loaded) {
         s1_diag_log(&g_s1_diag, fm1_ms, "CH%u RESTORED %08lx",
                     (unsigned)(ch + 1u), (unsigned long)(dev_id & 0xFFFFFFFFu));
@@ -408,10 +981,13 @@ static void s1_on_usb_ch_removing(uint8_t ch, uint64_t dev_id) {
         s1_voc_reset_state(&g_s1_mixer.voc_st);
     }
     s1_mixer_reset_channel(&g_s1_mixer, ch);
+    if (ch < S1_MAX_CH) g_hw_dirty_mask |= (uint8_t)(1u << ch);
+    g_diag_dirty = 1u;
 }
 
 static void s1_on_usb_ch_removed(void) {
     s1_store_sync_clean(&g_s1_store, &g_s1_mixer, &s1h_sched);
+    g_diag_dirty = 1u;
 }
 
 static int s1_commit_store(uint32_t now_ms) {
@@ -486,7 +1062,10 @@ static void s1_flush_bands(bool poll_wifi, bool force_all) {
                 g_bands_valid = 0u;
                 return;
             }
-            if (poll_wifi) s1_wifi_poll();
+            if (poll_wifi) {
+                s1_wifi_poll();
+                s1_usb_ncm_service();
+            }
         }
     }
     g_bands_valid = 1u;
@@ -570,7 +1149,8 @@ static void s1_run_deferred_action(void) {
         fm1_cpu1_stop();
         g_boot_guard.pending = 0;
         g_boot_guard.failed = 0;
-        FL_FAR(s1_ota_commit_ram)(g_ota_ram_buf, g_s1_rpc.ota.slot_off, g_s1_rpc.ota.num_slots);
+        FL_FAR(s1_ota_commit_ram)(g_ota_sec_buf, g_s1_rpc.ota.stage_lo,
+                                  g_s1_rpc.ota.slot_off, g_s1_rpc.ota.num_slots);
     }
 }
 
@@ -594,6 +1174,10 @@ static void s1_main(void) {
     g_display_ready = true;
     fm1_input_init();
     fm1_adc_init();
+    {
+        static const uint8_t k_ncm_host_mac[6] = { 0x02u, 0x53u, 0x55u, 0x4Du, 0x31u, 0x02u };
+        usb_ncm_set_mac(k_ncm_host_mac);
+    }
     usb_start();
 
     s1_mixer_init(&g_s1_mixer);
@@ -639,19 +1223,36 @@ static void s1_main(void) {
     fm1_irq_enable_all();
 
     static const s1_rpc_ops_t k_rpc_ops = {
-        .now_ms      = rpc_now_ms,
-        .set_mode    = rpc_set_mode,
-        .rescan      = rpc_rescan,
-        .set_host    = rpc_set_host,
-        .reset_stats = rpc_reset_stats,
-        .start_cap   = rpc_start_cap,
-        .flash_read  = rpc_flash_read,
-        .get_hw      = rpc_get_hw,
-        .defer_act   = rpc_defer_act,
+        .now_ms        = rpc_now_ms,
+        .set_mode      = rpc_set_mode,
+        .rescan        = rpc_rescan,
+        .set_host      = rpc_set_host,
+        .reset_stats   = rpc_reset_stats,
+        .start_cap     = rpc_start_cap,
+        .flash_read    = rpc_flash_read,
+        .flash_erase4k = rpc_flash_erase4k,
+        .flash_write   = rpc_flash_write,
+        .get_hw        = rpc_get_hw,
+        .defer_act     = rpc_defer_act,
     };
+    static const s1_net_cb_t k_wifi_net_cb = {
+        .on_ws_packet       = s1_wifi_ws_cb,
+        .on_wifi_provision  = s1_net_wifi_provision_cb,
+        .on_get_status_json = s1_net_status_json_cb,
+        .ctx                = NULL,
+    };
+    static const s1_net_cb_t k_ncm_net_cb = {
+        .on_ws_packet       = s1_ncm_ws_cb,
+        .on_wifi_provision  = s1_net_wifi_provision_cb,
+        .on_get_status_json = s1_net_status_json_cb,
+        .ctx                = NULL,
+    };
+    static const uint8_t k_ncm_dev_mac[6] = { 0x02u, 0x53u, 0x55u, 0x4Du, 0x31u, 0x01u };
+    s1_usb_ncm_init(&g_s1_ncm, k_ncm_dev_mac, 80u, &k_ncm_net_cb, s1_ncm_eth_tx, NULL);
+
     s1_rpc_init(&g_s1_rpc, &s1h_sched, &g_s1_diag,
-                g_ota_ram_buf, S1_OTA_MAX_SLOTS, &k_rpc_ops, NULL);
-    s1_wifi_init(&g_s1_rpc);
+                g_ota_sec_buf, S1_OTA_STAGE_LO, S1_OTA_STAGE_HI, &k_rpc_ops, NULL);
+    s1_wifi_init(&g_s1_rpc, &k_wifi_net_cb);
     s1_diag_log(&g_s1_diag, fm1_ms, "BOOT %s FL=%06x C1=%s(%u)", S1_VERSION,
                 (unsigned)g_flash_jedec, fm1_cpu1_on ? "ON" : "OFF", (unsigned)fm1_cpu1_gave_up);
     if (g_s1_store.has_valid) {
@@ -665,6 +1266,7 @@ static void s1_main(void) {
     /* Default to AUTO (USB Host with automatic PC Device fallback) and MIDI Clock ON */
     s1h.role        = S1_USB_ROLE_AUTO;
     s1h.midi_clk_on = 1u;
+    s1_bbs_shadow_capture(&g_bbs_shadow);
     bool     splash_active    = true;
     uint32_t splash_start_ms  = fm1_ms;
     uint32_t splash_draw_ms   = splash_start_ms;
@@ -710,9 +1312,11 @@ static void s1_main(void) {
         s1h_switch(1u);
     }
 
-    uint32_t last_ctrl_ms  = 0u;
-    uint32_t last_draw_ms  = splash_active ? splash_draw_ms : (fm1_ms - 66u);
-    uint32_t last_stats_ms = 0u;
+    uint32_t last_ctrl_ms   = 0u;
+    uint32_t last_draw_ms   = splash_active ? splash_draw_ms : (fm1_ms - 66u);
+    uint32_t last_stats_ms  = 0u;
+    uint32_t last_meters_ms = 0u;
+    uint32_t last_diag_ms   = 0u;
 
     for (;;) {
         uint32_t now = fm1_ms;
@@ -724,6 +1328,12 @@ static void s1_main(void) {
             mi_r = mi_w;
             midi_in_overflow = 0u;
             while (s1_ota_service()) fm1_wdt_feed();
+            if (!usb.config || usb.suspended || usb.ota_req) {
+                g_midi_bbs_active = 0u;
+                g_midi_sync_mask  = 0u;
+            } else {
+                s1_drain_usb_midi_bbs(now);
+            }
             if (usb.uboot_req) {
                 usb_detach();
                 fm1_delay_ms(30);
@@ -733,6 +1343,12 @@ static void s1_main(void) {
                 usb.ota_req = 0;
                 if (g_flash_ok) ota_session();
             }
+        } else {
+            g_midi_rx_r = g_midi_rx_w;
+            g_midi_sx_in = 0u;
+            g_midi_sx_len = 0u;
+            g_midi_bbs_active = 0u;
+            g_midi_sync_mask  = 0u;
         }
 
         if (!g_boots_ok && now > 2000u) {
@@ -753,8 +1369,10 @@ static void s1_main(void) {
             s1_wifi_set_quiet(false);
         }
 
-        /* Cooperative Wi-Fi debug + OTA transport (zero Wi-Fi IRQs) */
+        /* Cooperative Wi-Fi + USB CDC-NCM + paced BBS snapshot sync */
+        s1_usb_ncm_service();
         s1_wifi_poll();
+        s1_bbs_pump_sync(now);
 
         if (g_defer_act != S1_ACT_NONE && (int32_t)(now - g_defer_at_ms) >= 0) {
             s1_run_deferred_action();
@@ -807,24 +1425,12 @@ static void s1_main(void) {
                     s1_store_sync_clean(&g_s1_store, &g_s1_mixer, &s1h_sched);
                 }
 
-                if (act.set_usb_role)     s1h_set_role(act.new_usb_role);
-                if (act.set_poll_mode)    s1h_set_mode(act.new_poll_mode);
-                if (act.trigger_rescan)   s1h_rescan();
-                if (act.set_wifi_mode)    s1_wifi_set_mode(act.new_wifi_mode);
-                if (act.toggle_midi_clk)  s1h.midi_clk_on = s1h.midi_clk_on ? 0u : 1u;
-                if (act.midi_transport == 1u)      s1h_midi_queue_rt(0xFAu); /* MIDI Start */
-                else if (act.midi_transport == 2u) s1h_midi_queue_rt(0xFCu); /* MIDI Stop */
-
-                if (act.trigger_save) {
-                    if (!g_flash_ok) {
-                        s1_ui_hud(&g_s1_ui, "NO FLASH!", now);
-                    } else if (s1_commit_store(now) != 0) {
-                        s1_ui_hud(&g_s1_ui, "SAVE ERR!", now);
-                    }
+                s1_exec_ui_actions(&act, now);
+                if (s1_bbs_has_clients()) {
+                    g_hw_dirty_mask |= s1_bbs_shadow_diff();
                 } else {
-                    (void)s1_store_poll_dirty(&g_s1_store, &g_s1_mixer, &s1h_sched);
+                    s1_bbs_shadow_capture(&g_bbs_shadow);
                 }
-                g_s1_ui.save_dirty = g_s1_store.dirty;
             }
 
             s1_leds_t leds;
@@ -832,6 +1438,73 @@ static void s1_main(void) {
             s1_apply_leds(&leds);
 
             s1_mixer_meter_tick(&g_s1_mixer);
+        }
+
+        /* ~16 Hz BBS hardware-edit flush + live meters + 1 Hz SYS_DIAG */
+        if ((uint32_t)(now - last_meters_ms) >= 60u) {
+            last_meters_ms = now;
+            if (s1_bbs_has_clients()) {
+                bool wifi_stream = s1_mini_tcp_is_streaming(&g_s1w.tcp);
+                bool ncm_stream  = !s1h_active() && s1_usb_ncm_is_streaming(&g_s1_ncm);
+
+                if (g_hw_dirty_mask) {
+                    uint8_t snap[S1_PKT_CH_SNAP_LEN];
+                    for (uint8_t b = 0u; b < 5u; b++) {
+                        if (!(g_hw_dirty_mask & (1u << b))) continue;
+                        size_t slen = s1_bbs_pack_sync_bit(b, snap);
+                        if (slen > 0u) {
+                            if (g_s1w.tcp.running && !wifi_stream) {
+                                (void)s1_mini_tcp_broadcast_bin(&g_s1w.tcp, snap, (uint16_t)slen, now);
+                            }
+                            if (!s1h_active() && g_s1_ncm.running && usb_ncm_ready() && !ncm_stream) {
+                                (void)s1_usb_ncm_broadcast_bin(&g_s1_ncm, snap, (uint16_t)slen, now);
+                            }
+                            if (!s1h_active() && g_midi_bbs_active && g_midi_sync_mask == 0u) {
+                                (void)s1_usb_midi_send_raw(snap, slen);
+                            }
+                        }
+                    }
+                    g_hw_dirty_mask = 0u;
+                    s1_bbs_shadow_capture(&g_bbs_shadow);
+                }
+
+                uint8_t mpkt[S1_PKT_METERS_LEN];
+                s1_sys_status_t sys;
+                s1_fill_sys_status(&sys);
+                if (s1_proto_pack_meters(mpkt, ++g_bbs_meter_seq, &g_s1_mixer, &g_s1_ui, &sys) > 0u) {
+                    if (g_s1w.tcp.running && !wifi_stream) {
+                        (void)s1_mini_tcp_broadcast_bin(&g_s1w.tcp, mpkt, S1_PKT_METERS_LEN, now);
+                    }
+                    if (!s1h_active() && g_s1_ncm.running && usb_ncm_ready() && !ncm_stream) {
+                        (void)s1_usb_ncm_broadcast_bin(&g_s1_ncm, mpkt, S1_PKT_METERS_LEN, now);
+                    }
+                    if (!s1h_active() && g_midi_bbs_active && g_midi_sync_mask == 0u &&
+                        s1_usb_midi_tx_free_pkts() >= 32u) {
+                        (void)s1_usb_midi_send_raw(mpkt, S1_PKT_METERS_LEN);
+                    }
+                }
+
+                if (g_diag_dirty || (uint32_t)(now - last_diag_ms) >= 1000u) {
+                    last_diag_ms = now;
+                    g_diag_dirty = 0u;
+                    uint8_t dpkt[S1_PKT_DIAG_LEN];
+                    if (s1_proto_pack_sys_diag(dpkt, &g_s1_mixer, &s1h_sched, &sys) > 0u) {
+                        if (g_s1w.tcp.running && !wifi_stream) {
+                            (void)s1_mini_tcp_broadcast_bin(&g_s1w.tcp, dpkt, S1_PKT_DIAG_LEN, now);
+                        }
+                        if (!s1h_active() && g_s1_ncm.running && usb_ncm_ready() && !ncm_stream) {
+                            (void)s1_usb_ncm_broadcast_bin(&g_s1_ncm, dpkt, S1_PKT_DIAG_LEN, now);
+                        }
+                        if (!s1h_active() && g_midi_bbs_active && g_midi_sync_mask == 0u &&
+                            s1_usb_midi_tx_free_pkts() >= 48u) {
+                            (void)s1_usb_midi_send_raw(dpkt, S1_PKT_DIAG_LEN);
+                        }
+                    }
+                }
+            } else {
+                g_hw_dirty_mask = 0u;
+                g_diag_dirty = 0u;
+            }
         }
 
         /* 4 Hz USB scheduler stats window rollover */
@@ -842,8 +1515,11 @@ static void s1_main(void) {
             }
         }
 
-        /* ~30 Hz boot splash / ~15 Hz (10 Hz under heavy DSP) TFT render & dirty-band flush */
-        uint32_t draw_period = splash_active ? 33u : (g_s1_diag.alnk_last_us > 3500u ? 100u : 66u);
+        /* ~30 Hz boot splash / ~15 Hz (10 Hz heavy DSP, 4 Hz HTML stream) TFT render */
+        bool http_streaming = s1_mini_tcp_is_streaming(&g_s1w.tcp) ||
+                              (!s1h_active() && s1_usb_ncm_is_streaming(&g_s1_ncm));
+        uint32_t draw_period = splash_active ? 33u :
+                               (http_streaming ? 250u : (g_s1_diag.alnk_last_us > 3500u ? 100u : 66u));
         if ((uint32_t)(now - last_draw_ms) >= draw_period) {
             last_draw_ms = now;
             if (splash_active) {
