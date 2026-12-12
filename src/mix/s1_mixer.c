@@ -1585,7 +1585,10 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
                 s_c1_job.in_snap[k].phase_inv  = ch_in_snap[ch].phase_inv;
                 s_c1_job.in_snap[k].lc_a       = ch_in_snap[ch].lc_a;
                 s_c1_job.in_snap[k].pre_gain_q12 = ch_in_snap[ch].pre_gain_q12;
-                s_c1_job.eq_snap[k]              = ch_eq_snap[ch];
+                s_c1_job.eq_snap[k].g_lo         = ch_eq_snap[ch].g_lo;
+                s_c1_job.eq_snap[k].g_mid        = ch_eq_snap[ch].g_mid;
+                s_c1_job.eq_snap[k].g_hi         = ch_eq_snap[ch].g_hi;
+                s_c1_job.eq_snap[k].f_q14        = ch_eq_snap[ch].f_q14;
                 for (uint8_t fx = 0u; fx < S1_FX_COUNT; fx++) {
                     for (uint8_t p = 0u; p < S1_FX_PARAMS; p++) {
                         s_c1_job.fx_snap[k][fx].p[p] = ch_fx_snap[ch][fx].p[p];

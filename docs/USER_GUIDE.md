@@ -63,7 +63,9 @@ Selected scope is always shown as a pill in the **top bar** (`MST` or `CH2`…).
   (`2/4` = two inputs are live).
 - **Icons:** USB (host/device, green when inputs are streaming, amber when waiting),
   Wi-Fi (station or hotspot), Bluetooth, battery.
-- **Level meters** run green → yellow → red per side (L/R) for every channel and Master.
+- **Level meters** run green → yellow → red per side (L/R) for every channel and
+  Master, with decaying **peak-hold** tick markers and red **clip** badges when a
+  bus hits full scale.
 - **Effect row** under each meter shows the 2-letter names of all 16 white-key
   effects; ones switched **on** highlight brightly, while off ones stay faded.
 - **Bottom strip:** what **K1–K4** currently control — by default **Mix Levels**
@@ -100,12 +102,12 @@ See [Settings (GLO screen)](#settings-glo-screen).
 | **PLAY** | Mute / unmute Master | Mute / unmute the input |
 | **SEL** | Clear all solos | Tap: solo the input; hold (~½ s): clear all solos |
 | **REC** | Hold (~½ s): reset Master effects, trim, balance, limiter and mono | Hold (~½ s): reset that input completely |
-| **EDIT** | Toggle Master Edit (`RT`/`SC`/`LIM`/`OUT`; long-press resets) | Cycle Channel Edit pages (`1/2 KEY` → `2/2 IN` → exit; long-press resets current page) |
+| **EDIT** | Cycle Master Edit (`1/3 KEY` → `2/3 EQ` → `3/3 DUCK` → exit; long-press resets active page) | Cycle Channel Edit (`1/3 KEY` → `2/3 IN` → `3/3 EQ` → exit; long-press resets active page) |
 | **PRESETS** knob | Tempo (BPM) | Tempo (BPM) |
 | **SEQ** | Start / stop the tempo clock | Same |
 | **ARP** | Tap tempo (tap twice or more) | Same |
-| **SAVE** | Save BPM, Master, and connected USB device profiles to flash immediately | Same |
-| **OCT− / OCT+** | — (adjusts values on GLO) | **Vocoder octave** (`−1`, `0`, `+1`) in Vocoder mode |
+| **SAVE** | Save BPM, Master, Quick Mix Scenes, and connected USB profiles to flash immediately | Same |
+| **OCT− / OCT+** | **OCT−:** FX Bypass (tap latch / hold ≥ 350 ms A-B peek); **OCT+:** Smooth Master Fade-Out/In | Same (or **Vocoder octave** `−1..+1` in `LFO` mode) |
 | **GLO** | Cycle Settings → USB Tech → Home (press twice for USB Tech) | Same |
 | **HOME** | Leaves USB Tech / GLO; pressed on Home it returns to Master scope and Mix Levels | Same |
 
@@ -124,7 +126,7 @@ Outside Vocoder (`LFO`) mode, the middle and upper black keys provide instant li
   - **Recall:** Tap a lit scene key to jump back to that snapshot cleanly with no audio gap.
   - **Clear:** Hold **REC** and tap the scene key (`SCENE N CLEARED`).
   - **Key lights:** **Off** = empty, **faint** = saved (or modified since recall), **bright** = currently matching that scene.
-  - **What a scene captures:** Channel `level`, `pan`, `mute`, `solo`, the 15 creative channel FX (`LP`–`CH`), Master `trim`, `balance`, `mute`, `limiter`, `mono`, Master FX (`LP`–`ST`), and Song Key/Scale. It intentionally leaves **Anti-Feedback (`G5`)**, **Input Strip (`PRE`/`IN`/`PHS`/`LC`)**, **Tempo (`BPM`)**, and the physical **MASTER** pot untouched so mic safety and clock sync stay intact. Scenes live in RAM for the current session.
+  - **What a scene captures:** Channel `level`, `pan`, `mute`, `solo`, 3-band `EQ`, the 15 creative channel FX (`LP`–`CH`), Master `trim`, `balance`, `mute`, `limiter`, `mono`, Master `EQ`, Master FX (`LP`–`ST`), and Song Key/Scale. It intentionally leaves **Anti-Feedback (`G5`)**, **Input Strip (`PRE`/`IN`/`PHS`/`LC`)**, **Talkover Ducker**, **Tempo (`BPM`)**, and the physical **MASTER** pot untouched so mic safety and clock sync stay intact. Scenes recall smoothly with click-free gain slew and persist to flash when you press **SAVE**.
 
 ## Effects
 
@@ -173,7 +175,7 @@ How effects work:
 
 ### Auto-Tune (`E5` / `TN`)
 
-- **Per-input pitch correction:** Tap `E5` while an input (`CH1–CH4`) is selected (tapping `E5` from Master automatically jumps to the first active input). Raise **K1 (`MIX`)** above `0%` to enable Auto-Tune; it runs after Anti-Feedback and before the channel's other effects (`DR`, `EC`, etc.).
+- **Per-input pitch correction & built-in chromatic tuner:** Tap `E5` while an input (`CH1–CH4`) is selected (tapping `E5` from Master jumps to the first active input). Leave **K1 (`MIX`) at `0%`** to use **Dry Chromatic Tuner** mode — live pitch detection (`TUNER A4 +0c`) displays on the bottom strip and in BBS without altering the dry audio, and even works when that channel is **muted** for silent tuning! Raise **K1 (`MIX`)** above `0%` to enable Auto-Tune pitch correction (runs after Anti-Feedback and before the channel's other effects).
 - **Knobs:**
   - **K1 (`MIX`):** Dry/wet mix (`0%` = off, `100%` = full tuned vocal).
   - **K2 (`SPD`):** Retune speed (`0ms` = hard snap, higher `ms` = smoother glide).
@@ -214,24 +216,43 @@ Press **EDIT** to open setup parameters for the current scope (press again to ad
 
 ### In Master scope (`MST EDIT`)
 
+**Page 1/3 — Song Key & Master (`KEY`):**
 - **K1 (`RT`):** Global Song Root (`C`–`B`) — inherited by all channels set to `GLB`.
 - **K2 (`SC`):** Global Song Scale (`CHR`, `MAJ`, `MIN`, `DOR`, `MIX`, `PMJ`, `PMN`, `BLU`).
 - **K3 (`LIM`):** Master Soft-Limiter drive/glue (`0–100%`).
 - **K4 (`OUT`):** Master stereo/mono fold (`ST` / `MNO`).
 
+**Page 2/3 — Master 3-Band EQ (`EQ`):**
+- **K1 (`LO`):** Low shelf (`±12 dB`).
+- **K2 (`MD`):** Mid peaking band (`±12 dB`).
+- **K3 (`FRQ`):** Mid sweep frequency (`250 Hz`–`4.0 kHz`).
+- **K4 (`HI`):** High shelf (`±12 dB`).
+
+**Page 3/3 — Master Talkover Ducker (`DUCK`):**
+- **K1 (`SRC`):** Voice/sidechain trigger channel (`OFF`, `CH1`–`CH4`). Automatically ducks all other active channels whenever `SRC` speaks or plays above threshold.
+- **K2 (`DEP`):** Duck depth (`0` to `-24 dB`).
+- **K3 (`THR`):** Envelope trigger threshold (`0–100%`).
+- **K4 (`REL`):** Recovery release time (`50 ms`–`1.5 s`).
+
 ### In a channel scope (`CH1`–`CH4`)
 
-**Page 1/2 — Musical Key & Range (`KEY`):**
+**Page 1/3 — Musical Key & Range (`KEY`):**
 - **K1 (`LNK`):** Key source — `GLB` (follows Master Song Root/Scale) or `CH` (independent override for this channel). Turning `RT` or `SC` automatically switches `LNK` to `CH`.
 - **K2 (`RT`):** Channel Root (`C`–`B`).
 - **K3 (`SC`):** Channel Scale (`CHR`..`BLU`).
 - **K4 (`RNG`):** Vocal pitch-detection range (`BAS`, `ALT`, `SOP`, shared with Vocoder octave).
 
-**Page 2/2 — Input Strip (`IN`, runs pre-FX):**
+**Page 2/3 — Input Strip (`IN`, runs pre-FX):**
 - **K1 (`PRE`):** Pre-FX input gain (`-12` to `+18 dB`) — boosts quiet mics before `TN`/`LFO`/`DR`.
 - **K2 (`IN`):** Input channel routing (`ST` stereo, `L` left-to-both, `R` right-to-both, `L+R` mono sum).
 - **K3 (`PHS`):** Polarity invert (`NRM` / `INV`).
 - **K4 (`LC`):** Input low-cut rumble filter (`OFF`, `80H`, `120H`, `180H`).
+
+**Page 3/3 — Channel 3-Band EQ (`EQ`):**
+- **K1 (`LO`):** Low shelf (`±12 dB`).
+- **K2 (`MD`):** Mid peaking band (`±12 dB`).
+- **K3 (`FRQ`):** Mid sweep frequency (`250 Hz`–`4.0 kHz`).
+- **K4 (`HI`):** High shelf (`±12 dB`).
 
 ## Vocoder (`LFO`)
 
@@ -280,10 +301,11 @@ Press **LFO** to switch the currently selected input (or first active input) int
 ## Saving settings and device memory
 
 - **What gets saved:** tempo (**BPM**), Master controls (**trim**, **balance**,
-  **mute**, **song key/scale**, **limiter**, **mono**, **Master FX**), **BLE MIDI**
+  **mute**, **song key/scale**, **limiter**, **mono**, **Master EQ**, **Talkover
+  Ducker**, **Master FX**), **Quick Mix Scenes 1 & 2** (`C♯5`/`D♯5`), **BLE MIDI**
   enable/disable preference, and up to **16 remembered USB devices** (each
   device's **volume**, **pan**, **mute**, **solo**, **input strip**
-  `PRE`/`IN`/`PHS`/`LC`, **per-channel key override**, **16 effects**, and
+  `PRE`/`IN`/`PHS`/`LC`, **3-band EQ**, **per-channel key override**, **16 effects**, and
   **vocoder** `CAR`/`FMT`/`REL`/`CH`/`MIX`/`OCT` settings).
   Other global setup options (**USB ROLE**, **USB POLL**, **WIFI**, **DAC OUT**,
   **MIDI CLK**) intentionally reset to their boot defaults on power-up.
