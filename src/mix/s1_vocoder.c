@@ -104,6 +104,9 @@ void s1_voc_cfg_default(s1_voc_cfg_t *cfg) {
     cfg->scale   = S1_VOC_SCL_MAJ;
     cfg->chord   = S1_VOC_CHD_OFF;
     cfg->octave  = 0;
+    cfg->formant = 0;
+    cfg->release = 64u;
+    cfg->key_ovr = 0u;
 }
 
 void s1_voc_reset_state(s1_voc_state_t *st) {
@@ -248,7 +251,7 @@ int8_t s1_voc_diatonic_shift(uint8_t base_midi, int8_t steps, uint8_t root, uint
 
 static int32_t synth_carrier_22k(s1_voc_state_t *st, uint8_t carrier,
                                  const volatile uint8_t notes[S1_VOC_VOICES],
-                                 int32_t *max_env_out) {
+                                 uint8_t v_rel_sh, int32_t *max_env_out) {
     uint32_t noise_u = lfsr_next(st->lfsr);
     st->lfsr = noise_u;
     int32_t noise = (int32_t)(int16_t)(noise_u & 0xFFFFu) >> 1; /* -16384..16383 */
@@ -262,13 +265,13 @@ static int32_t synth_carrier_22k(s1_voc_state_t *st, uint8_t carrier,
         int32_t tgt = (req >= 24u && req <= 96u) ? 32768 : 0;
         if (tgt > 0) st->v_note[v] = req;
 
-        /* ~4 ms attack (>> 6 @ 22 kHz), ~28 ms release (>> 9 @ 22 kHz) */
+        /* ~4 ms attack (>> 6 @ 22 kHz), variable release (>> 9..11 @ 22 kHz) */
         int32_t e = st->v_env[v];
         if (tgt > e) {
             e += ((tgt - e) >> 6) + 1;
             if (e > 32768) e = 32768;
         } else if (e > 0) {
-            e -= (e >> 9) + 1;
+            e -= (e >> v_rel_sh) + 1;
             if (e < 0) e = 0;
         }
         st->v_env[v] = e;
@@ -367,18 +370,28 @@ static int32_t voc_step_22k(s1_voc_state_t *st, const s1_voc_cfg_t *cfg,
     if (asib > st->sib_env) st->sib_env += (asib - st->sib_env) >> 4;
     else st->sib_env -= (st->sib_env - asib) >> 8;
 
-    int32_t max_venv = 0;
-    int32_t car = synth_carrier_22k(st, cfg->carrier, notes, &max_venv);
+    uint8_t rel_p = cfg->release;
+    uint8_t rel_sh = (rel_p < 48u) ? 7u : (rel_p < 112u) ? 8u :
+                     (rel_p < 176u) ? 9u : (rel_p < 224u) ? 10u : 11u;
+    uint8_t v_rel_sh = (rel_p >= 192u) ? 11u : (rel_p >= 112u) ? 10u : 9u;
+    int32_t fmt = vclamp32((int32_t)cfg->formant, -3, 3);
 
-    int32_t acc = 0;
+    int32_t max_venv = 0;
+    int32_t car = synth_carrier_22k(st, cfg->carrier, notes, v_rel_sh, &max_venv);
+
     for (uint8_t b = 0; b < S1_VOC_BANDS; b++) {
         int32_t ym = bq_bp_q14(&st->mod_bq[b], b, mod_ac);
         int32_t am = (ym < 0) ? -ym : ym;
         int32_t eb = st->env[b];
         if (am > eb) eb += (am - eb) >> 5;
-        else eb -= (eb - am) >> 8;
+        else eb -= (eb - am) >> rel_sh;
         st->env[b] = eb;
+    }
 
+    int32_t acc = 0;
+    for (uint8_t b = 0; b < S1_VOC_BANDS; b++) {
+        int32_t src = (int32_t)b - fmt;
+        int32_t eb  = (src >= 0 && src < (int32_t)S1_VOC_BANDS) ? st->env[src] : 0;
         int32_t eb_eff = (eb > 96) ? (eb - 96) : 0;
         int32_t yc = bq_bp_q14(&st->car_bq[b], b, car);
         acc += (yc * eb_eff) >> 12;

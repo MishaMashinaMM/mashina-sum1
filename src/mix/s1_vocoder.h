@@ -56,6 +56,9 @@ typedef struct {
     volatile uint8_t scale;   /* 0..S1_VOC_SCL_COUNT-1 (default MAJ) */
     volatile uint8_t chord;   /* 0..S1_VOC_CHD_COUNT-1 (default OFF / 4-voice poly) */
     volatile int8_t  octave;  /* -1..+1 (default 0) */
+    volatile int8_t  formant; /* -3..+3 band formant shift (default 0) */
+    volatile uint8_t release; /* 0..255 envelope release/smear (default 64) */
+    volatile uint8_t key_ovr; /* 0 = GLB (follow song key), 1 = CH override (default 0) */
 } s1_voc_cfg_t;
 
 typedef struct {

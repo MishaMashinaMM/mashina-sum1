@@ -54,6 +54,22 @@ typedef struct {
     volatile uint8_t p[S1_FX_PARAMS];
 } s1_fx_slot_t;
 
+typedef enum {
+    S1_IN_STEREO     = 0, /* ST  */
+    S1_IN_LEFT       = 1, /* L   */
+    S1_IN_RIGHT      = 2, /* R   */
+    S1_IN_MONO       = 3, /* L+R */
+    S1_IN_MODE_COUNT = 4
+} s1_in_mode_t;
+
+/* Per-channel Stage-0 Input Strip (configured via EDIT Page 2) */
+typedef struct {
+    volatile int8_t  pre_db;    /* -12..+18 dB (default 0) */
+    volatile uint8_t in_mode;   /* s1_in_mode_t (default ST) */
+    volatile uint8_t phase_inv; /* 0 = NRM, 1 = INV (default 0) */
+    volatile uint8_t low_cut;   /* 0=OFF, 1=80Hz, 2=120Hz, 3=180Hz */
+} s1_ch_in_t;
+
 /* 2nd-order all-pass state for Hilbert 90-degree quadrature splitter */
 typedef struct {
     int32_t x1, x2, y1, y2;
@@ -100,6 +116,9 @@ typedef struct {
     volatile int8_t   pan;         /* -64 (L) .. 0 (C) .. +64 (R) */
     volatile uint8_t  mute;        /* 0/1 */
     volatile uint8_t  solo;        /* 0/1 */
+    s1_ch_in_t        in_cfg;
+    int32_t           in_lc_l;
+    int32_t           in_lc_r;
 
     /* Per-channel Anti-Feedback DSP state (W12 AFB FX) */
     s1_afb_state_t    afb_st;
@@ -128,6 +147,10 @@ typedef struct {
     volatile uint8_t  master_mute;  /* 0/1 */
     volatile uint8_t  dac_enabled;  /* 1 = output to CS4344, 0 = silence */
     volatile int8_t   master_pan;   /* -64..+64 balance (ALGORITHM encoder) */
+    volatile uint8_t  song_root;    /* 0..11 C..B (Global Song Key root, EDIT Master K1) */
+    volatile uint8_t  song_scale;   /* 0..S1_VOC_SCL_COUNT-1 (Global Song Scale, EDIT Master K2) */
+    volatile uint8_t  master_lim;   /* 0..255 soft-limiter drive/glue (EDIT Master K3) */
+    volatile uint8_t  master_mono;  /* 0=ST, 1=MONO sum (EDIT Master K4) */
 
     /* Master BPM clock (synced to USB-MIDI Clock + rhythmic FX) */
     volatile uint16_t bpm;          /* 40..240 BPM (default 120) */
@@ -159,9 +182,11 @@ typedef struct {
 
 void s1_mixer_init(s1_mixer_t *m);
 void s1_mixer_reset_fx_slot(s1_fx_slot_t *slot, uint8_t fx_id);
+void s1_mixer_reset_ch_in(s1_ch_in_t *in);
 void s1_mixer_reset_fx(s1_mixer_t *m, int8_t ch_or_master, uint8_t fx_id);
 void s1_mixer_reset_channel(s1_mixer_t *m, uint8_t idx);
 void s1_mixer_reset_master(s1_mixer_t *m);
+s1_voc_cfg_t s1_mixer_eff_voc(const s1_mixer_t *m, uint8_t ch);
 
 /* Configure/activate channel idx for a newly enumerated USB audio source (or active=0 to clear) */
 void s1_mixer_set_channel_source(s1_mixer_t *m, uint8_t idx, bool active, uint32_t src_rate);
@@ -187,5 +212,7 @@ const char *s1_fx_name(uint8_t fx_id);
 const char *s1_fx_tag(uint8_t fx_id);
 const char *s1_fx_param_name(uint8_t fx_id, uint8_t param_idx);
 void s1_fx_format_param(uint8_t fx_id, uint8_t param_idx, uint8_t val, char *out, size_t cap);
+const char *s1_in_mode_name(uint8_t mode);
+const char *s1_low_cut_name(uint8_t lc);
 
 #endif /* S1_MIXER_H */

@@ -385,6 +385,26 @@ void s1_mixer_reset_fx_slot(s1_fx_slot_t *slot, uint8_t fx_id) {
     }
 }
 
+void s1_mixer_reset_ch_in(s1_ch_in_t *in) {
+    if (!in) return;
+    in->pre_db    = 0;
+    in->in_mode   = S1_IN_STEREO;
+    in->phase_inv = 0u;
+    in->low_cut   = 0u;
+}
+
+s1_voc_cfg_t s1_mixer_eff_voc(const s1_mixer_t *m, uint8_t ch) {
+    s1_voc_cfg_t eff;
+    s1_voc_cfg_default(&eff);
+    if (!m || ch >= S1_MAX_CH) return eff;
+    eff = m->ch[ch].voc;
+    if (!eff.key_ovr) {
+        eff.root  = (m->song_root < 12u) ? m->song_root : 0u;
+        eff.scale = (m->song_scale < S1_VOC_SCL_COUNT) ? m->song_scale : (uint8_t)S1_VOC_SCL_MAJ;
+    }
+    return eff;
+}
+
 s1_fx_slot_t *s1_mixer_bus_fx(s1_mixer_t *m, int8_t ch_or_master) {
     if (!m) return NULL;
     if (ch_or_master >= 0 && ch_or_master < (int8_t)S1_MAX_CH) {
@@ -427,6 +447,9 @@ void s1_mixer_reset_channel(s1_mixer_t *m, uint8_t idx) {
     c->pan   = 0;
     c->mute  = 0u;
     c->solo  = 0u;
+    s1_mixer_reset_ch_in(&c->in_cfg);
+    c->in_lc_l = 0;
+    c->in_lc_r = 0;
     memset(&c->afb_st, 0, sizeof(c->afb_st));
     c->afb_st.gate_gain = 32768;
     s1_voc_cfg_default(&c->voc);
@@ -446,6 +469,10 @@ void s1_mixer_reset_master(s1_mixer_t *m) {
     m->master_mute = 0u;
     m->dac_enabled = 1u;
     m->master_pan  = 0;
+    m->song_root   = 0u;
+    m->song_scale  = S1_VOC_SCL_MAJ;
+    m->master_lim  = 0u;
+    m->master_mono = 0u;
     m->bpm         = S1_BPM_DEFAULT;
     m->bpm_running = 0u; /* transport stopped on boot -> first SEQ press sends Start (0xFA) */
     for (uint8_t i = 0; i < S1_FX_COUNT; i++) {
@@ -479,6 +506,8 @@ void s1_mixer_set_channel_source(s1_mixer_t *m, uint8_t idx, bool active, uint32
     c->prev_r   = 0;
     c->peak_l   = 0u;
     c->peak_r   = 0u;
+    c->in_lc_l  = 0;
+    c->in_lc_r  = 0;
     memset(&c->dsp, 0, sizeof(c->dsp));
     c->dsp.gate_env = 32768;
     memset(&c->afb_st, 0, sizeof(c->afb_st));
@@ -667,31 +696,67 @@ void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames) {
                 continue;
             }
 
+            /* 0. Stage-0 Input Strip (routing, phase invert, pre-gain -12..+18 dB, low-cut) */
+            {
+                static const uint16_t k_db_q12[31] = {
+                     1029u,  1154u,  1295u,  1453u,  1631u,  1830u,  2053u,  2303u,
+                     2584u,  2900u,  3254u,  3651u,  4096u,  4596u,  5157u,  5786u,
+                     6492u,  7284u,  8173u,  9170u, 10289u, 11544u, 12953u, 14533u,
+                    16306u, 18296u, 20529u, 23033u, 25844u, 28997u, 32536u
+                };
+                static const uint8_t k_lc_a[4] = { 0u, 3u, 5u, 8u };
+                uint8_t im = c->in_cfg.in_mode;
+                if (im == S1_IN_LEFT)       { sr = sl; }
+                else if (im == S1_IN_RIGHT) { sl = sr; }
+                else if (im == S1_IN_MONO)  { int32_t mm = (sl + sr) >> 1; sl = mm; sr = mm; }
+                if (c->in_cfg.phase_inv) { sl = -sl; sr = -sr; }
+                int32_t pdb = clamp32((int32_t)c->in_cfg.pre_db, -12, 18);
+                if (pdb != 0) {
+                    int32_t g = (int32_t)k_db_q12[pdb + 12];
+                    sl = clamp32((sl * g) >> 12, -32768, 32767);
+                    sr = clamp32((sr * g) >> 12, -32768, 32767);
+                }
+                uint8_t lc = c->in_cfg.low_cut;
+                if (lc > 0u && lc < 4u) {
+                    int32_t a = (int32_t)k_lc_a[lc];
+                    c->in_lc_l += ((sl - c->in_lc_l) * a) >> 8;
+                    c->in_lc_r += ((sr - c->in_lc_r) * a) >> 8;
+                    sl -= c->in_lc_l;
+                    sr -= c->in_lc_r;
+                } else {
+                    c->in_lc_l = sl;
+                    c->in_lc_r = sr;
+                }
+            }
+
             /* 1. Per-channel Anti-Feedback stage (runs pre-Vocoder / pre-Auto-Tune / pre-FX) */
             if (c->fx[S1_FX_AFB].p[0] > 0u) {
                 apply_afb_sample(&c->fx[S1_FX_AFB], &c->afb_st, &sl, &sr);
             }
 
             /* 1b. Optional channel vocoder (LFO), Auto-Tune (W10 TUN), and/or Choir (W11 CHO) */
-            if (m->voc_ch == (int8_t)ch) {
-                c->at_st.voiced = 0u;
-                s1_voc_process_sample(&m->voc_st, &c->voc, m->voc_notes, &sl, &sr);
-            } else {
-                bool tun_on = (c->fx[S1_FX_TUNE].p[0] > 0u);
-                bool cho_on = (c->fx[S1_FX_CHOIR].p[0] > 0u);
-                if (tun_on) {
-                    s1_at_process_sample(&c->at_st, &m->at_scratch, c->fx[S1_FX_TUNE].p, &c->voc, &sl, &sr);
-                } else if (cho_on) {
-                    s1_at_feed_sample(&c->at_st, &m->at_scratch, &c->voc, sl, sr,
-                                      s1_cho_needs_yin(c->fx[S1_FX_CHOIR].p[1]));
-                } else if (c->at_st.filled > 0u) {
-                    s1_at_reset_state(&c->at_st);
-                }
-                if (cho_on) {
-                    s1_cho_process_sample(&c->cho_st, &c->at_st, c->fx[S1_FX_CHOIR].p,
-                                          c->fx[S1_FX_TUNE].p[0], &c->voc, &sl, &sr);
-                } else if (c->cho_st.active_seen) {
-                    s1_cho_reset_state(&c->cho_st);
+            {
+                s1_voc_cfg_t eff_voc = s1_mixer_eff_voc(m, ch);
+                if (m->voc_ch == (int8_t)ch) {
+                    c->at_st.voiced = 0u;
+                    s1_voc_process_sample(&m->voc_st, &eff_voc, m->voc_notes, &sl, &sr);
+                } else {
+                    bool tun_on = (c->fx[S1_FX_TUNE].p[0] > 0u);
+                    bool cho_on = (c->fx[S1_FX_CHOIR].p[0] > 0u);
+                    if (tun_on) {
+                        s1_at_process_sample(&c->at_st, &m->at_scratch, c->fx[S1_FX_TUNE].p, &eff_voc, &sl, &sr);
+                    } else if (cho_on) {
+                        s1_at_feed_sample(&c->at_st, &m->at_scratch, &eff_voc, sl, sr,
+                                          s1_cho_needs_yin(c->fx[S1_FX_CHOIR].p[1]));
+                    } else if (c->at_st.filled > 0u) {
+                        s1_at_reset_state(&c->at_st);
+                    }
+                    if (cho_on) {
+                        s1_cho_process_sample(&c->cho_st, &c->at_st, c->fx[S1_FX_CHOIR].p,
+                                              c->fx[S1_FX_TUNE].p[0], &eff_voc, &sl, &sr);
+                    } else if (c->cho_st.active_seen) {
+                        s1_cho_reset_state(&c->cho_st);
+                    }
                 }
             }
 
@@ -735,11 +800,21 @@ void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames) {
             sum_r += wet;
         }
 
-        /* Master output stage + Q23 soft limiter */
+        /* Master output stage + optional mono fold + Q23 soft limiter */
+        if (m->master_mono) {
+            int32_t mm = (sum_l + sum_r) >> 1;
+            sum_l = mm;
+            sum_r = mm;
+        }
         sum_l = clamp32(sum_l, -65535, 65535);
         sum_r = clamp32(sum_r, -65535, 65535);
         int32_t out_l = (sum_l * (m_gl >> 1)) >> 6;
         int32_t out_r = (sum_r * (m_gr >> 1)) >> 6;
+        if (m->master_lim > 0u) {
+            int32_t drv = 256 + (int32_t)m->master_lim; /* 1.0x .. 2.0x soft-limiter glue */
+            out_l = (int32_t)(((int64_t)out_l * drv) >> 8);
+            out_r = (int32_t)(((int64_t)out_r * drv) >> 8);
+        }
         out_l = soft_clip_q23(out_l, &mclip);
         out_r = soft_clip_q23(out_r, &mclip);
 
@@ -842,4 +917,14 @@ void s1_fx_format_param(uint8_t fx_id, uint8_t param_idx, uint8_t val, char *out
         return;
     }
     snprintf(out, cap, "%u%%", (unsigned)(((int)val * 100 + 127) / 255));
+}
+
+const char *s1_in_mode_name(uint8_t mode) {
+    static const char *const k_modes[S1_IN_MODE_COUNT] = { "ST", "L", "R", "L+R" };
+    return (mode < S1_IN_MODE_COUNT) ? k_modes[mode] : "ST";
+}
+
+const char *s1_low_cut_name(uint8_t lc) {
+    static const char *const k_lc[4] = { "OFF", "80H", "120H", "180H" };
+    return (lc < 4u) ? k_lc[lc] : "OFF";
 }

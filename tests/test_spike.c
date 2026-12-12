@@ -586,6 +586,37 @@ static void test_mixer_multirate_and_fx(void) {
     assert(out[255 * 2] > 6291456 && out[255 * 2] <= 8388607);
     assert(out[255 * 2 + 1] < -6291456 && out[255 * 2 + 1] >= -8388608);
 
+    /* Stage-0 Input Strip: L/R/L+R routing, phase invert, pre-gain (+6 dB), low-cut, and Master mono/limiter */
+    s1_mixer_init(&mix);
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+    mix.ch[0].in_cfg.in_mode = S1_IN_LEFT;
+    push_const_pcm16(&mix, 0u, 2000, 0, 600u, 2u);
+    s1_mixer_render(&mix, out, 256u);
+    assert((out[255 * 2] >> 8) > 1500 && (out[255 * 2 + 1] >> 8) > 1500);
+    mix.ch[0].in_cfg.in_mode   = S1_IN_STEREO;
+    mix.ch[0].in_cfg.phase_inv = 1u;
+    mix.ch[0].in_cfg.pre_db    = 6; /* ~2x */
+    push_const_pcm16(&mix, 0u, 1500, 1500, 600u, 2u);
+    s1_mixer_render(&mix, out, 256u);
+    s1_mixer_render(&mix, out, 256u);
+    assert((out[255 * 2] >> 8) < -2400 && (out[255 * 2] >> 8) > -3400);
+    mix.ch[0].in_cfg.phase_inv = 0u;
+    mix.ch[0].in_cfg.pre_db    = 0;
+    mix.ch[0].in_cfg.low_cut   = 3u; /* 180 Hz HPF settles DC toward 0 */
+    for (int b = 0; b < 8; b++) {
+        push_const_pcm16(&mix, 0u, 4000, 4000, 256u, 2u);
+        s1_mixer_render(&mix, out, 256u);
+    }
+    int32_t dc_cut = out[255 * 2] >> 8;
+    if (dc_cut < 0) dc_cut = -dc_cut;
+    assert(dc_cut < 300);
+    s1_mixer_reset_ch_in(&mix.ch[0].in_cfg);
+    mix.master_mono = 1u;
+    mix.master_lim  = 128u;
+    push_const_pcm16(&mix, 0u, 4000, -1000, 256u, 2u);
+    s1_mixer_render(&mix, out, 256u);
+    assert(out[255 * 2] == out[255 * 2 + 1]);
+
     /* Meter decay & naming helpers */
     uint16_t before = mix.master_peak_l;
     s1_mixer_meter_tick(&mix);
@@ -919,7 +950,81 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1490u, &act);
     assert(mix.bpm_running == 0u && act.midi_transport == 2u); /* second press -> Stop (0xFC) */
 
-    /* 6. Enter GLO screen, cycle USB role & MIDI CLK, return HOME */
+    /* 6. Multi-page EDIT mode: Master (RT/SC/LIM/OUT), Ch pg 1 (LNK/RT/SC/RNG), Ch pg 2 (PRE/IN/PHS/LC) */
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_EDIT);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1495u, &act);
+    assert(s1_ui_active_scope(&ui) == -1 && s1_ui_active_kmode(&ui) == S1_KMODE_EDIT && ui.edit_page == 0u);
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_K1] = +2; /* D */
+    in.enc[S1_ENC_K2] = +1; /* MIN */
+    in.enc[S1_ENC_K3] = +8; /* LIM = 64 */
+    in.enc[S1_ENC_K4] = +1; /* MONO ON */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1496u, &act);
+    assert(mix.song_root == 2u && mix.song_scale == S1_VOC_SCL_MIN &&
+           mix.master_lim == 64u && mix.master_mono == 1u);
+    assert(s1_mixer_eff_voc(&mix, 0u).root == 2u && s1_mixer_eff_voc(&mix, 0u).scale == S1_VOC_SCL_MIN);
+    s1_ui_compute_leds(&ui, &mix, &leds);
+    assert(leds.btn[S1_BTN_EDIT] == 2u);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1496u);
+    /* Tap EDIT in Master -> exits back to previous mode */
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_EDIT);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1497u, &act);
+    assert(s1_ui_active_kmode(&ui) == S1_KMODE_LEVELS);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1497u, &act);
+    /* Select CH1, tap EDIT -> Page 1/2 (KEY), turn K2 -> auto-sets key_ovr=1; tap EDIT -> Page 2/2 (IN) */
+    ui.selected_ch = 0;
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_EDIT);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1498u, &act);
+    assert(s1_ui_active_kmode(&ui) == S1_KMODE_EDIT && ui.edit_page == 0u);
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_K2] = +2; /* D -> E with key_ovr=1 */
+    in.enc[S1_ENC_K4] = -1; /* BAS */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1498u, &act);
+    assert(mix.ch[0].voc.key_ovr == 1u && mix.ch[0].voc.root == 4u && mix.ch[0].voc.octave == -1);
+    assert(s1_mixer_eff_voc(&mix, 1u).root == 2u); /* CH2 still follows song key */
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1498u);
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_EDIT);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1499u, &act);
+    assert(s1_ui_active_kmode(&ui) == S1_KMODE_EDIT && ui.edit_page == 1u);
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_K1] = +6; /* +6 dB */
+    in.enc[S1_ENC_K2] = +1; /* L */
+    in.enc[S1_ENC_K3] = +1; /* INV */
+    in.enc[S1_ENC_K4] = +2; /* 120H */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1499u, &act);
+    assert(mix.ch[0].in_cfg.pre_db == 6 && mix.ch[0].in_cfg.in_mode == S1_IN_LEFT &&
+           mix.ch[0].in_cfg.phase_inv == 1u && mix.ch[0].in_cfg.low_cut == 2u);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1499u);
+    /* Tap EDIT again -> exits cleanly; long-press EDIT resets current page */
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_EDIT);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1499u, &act);
+    assert(s1_ui_active_kmode(&ui) == S1_KMODE_LEVELS);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1499u, &act);
+    ui.selected_ch = -1;
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_EDIT);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1499u, &act);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 2100u, &act);
+    assert(mix.song_root == 0u && mix.song_scale == S1_VOC_SCL_MAJ &&
+           mix.master_lim == 0u && mix.master_mono == 0u);
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_EDIT);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 2101u, &act); /* still held -> no-op */
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 2102u, &act);
+    in.buttons = (1u << S1_BTN_EDIT);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 2103u, &act); /* exit EDIT */
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 2104u, &act);
+
+    /* 7. Enter GLO screen, cycle USB role & MIDI CLK, return HOME */
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_GLO);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1500u, &act);
@@ -1421,6 +1526,28 @@ static void test_vocoder_dsp_and_ui(void) {
         assert(sl > 4500 && sl < 5500 && sr == sl);
     }
 
+    /* Formant shift (+3) & release smear (220) keep vocoder output bounded and distinct */
+    {
+        s1_voc_cfg_default(&cfg);
+        cfg.carrier = S1_VOC_CAR_SAW;
+        notes[0] = 48u; notes[1] = 55u; notes[2] = 0u; notes[3] = 0u;
+        int32_t peak_up = 0;
+        cfg.formant = 3;
+        cfg.release = 220u;
+        s1_voc_reset_state(&st);
+        for (uint32_t n = 0; n < 3000u; n++) {
+            int32_t saw = (int32_t)((n * 210u) & 16383u) - 8192;
+            int32_t sl = saw, sr = saw;
+            s1_voc_process_sample(&st, &cfg, notes, &sl, &sr);
+            assert(sl >= -32767 && sl <= 32767);
+            if (n > 1500u) {
+                int32_t a = (sl < 0) ? -sl : sl;
+                if (a > peak_up) peak_up = a;
+            }
+        }
+        assert(peak_up > 200);
+    }
+
     /* 2. Scale quantizer, chord builder, and root white-key markers across all scales/chords */
     s1_voc_cfg_default(&cfg);
     for (uint8_t scl = 0u; scl < S1_VOC_SCL_COUNT; scl++) {
@@ -1469,6 +1596,10 @@ static void test_vocoder_dsp_and_ui(void) {
     s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
     s1_mixer_set_channel_source(&mix, 1u, true, 44100u);
 
+    /* Set Global Song Key to D Minor (root=2, scale=MIN) so CH2 inherits it automatically */
+    mix.song_root  = 2u;
+    mix.song_scale = S1_VOC_SCL_MIN;
+
     /* Enable LPF on CH2 and verify it stays intact when entering/using/exiting Vocoder */
     mix.ch[1].fx[S1_FX_LPF].p[0] = 150u;
 
@@ -1482,22 +1613,22 @@ static void test_vocoder_dsp_and_ui(void) {
     s1_ui_compute_leds(&ui, &mix, &leds);
     assert(leds.btn[S1_BTN_LFO] == 2u);
     assert(leds.key[S1_VOC_HOLD_KEY] == 1u);             /* HOLD key faint when idle */
-    assert(leds.key[s1_voc_white_keys[0]] == 1u);        /* MAJ root key faint */
-    assert(leds.key[s1_voc_white_keys[7]] == 1u);        /* MAJ +1oct root key faint */
+    assert(leds.key[s1_voc_white_keys[0]] == 1u);        /* MIN root key faint */
+    assert(leds.key[s1_voc_white_keys[7]] == 1u);        /* MIN +1oct root key faint */
     assert(leds.key[s1_voc_white_keys[1]] == 0u);        /* non-root idle white key off */
 
-    /* Knobs: SELECT = VOC MIX, ALGO = OCTAVE, K1..K4 = CAR/ROOT/SCL/CHD */
+    /* Knobs: SELECT = VOC MIX, ALGO = OCTAVE, K1..K4 = CAR/FMT/REL/CHD */
     memset(&in, 0, sizeof(in));
     in.enc[S1_ENC_SELECT] = -4; /* 255 - 64 = 191 */
     in.enc[S1_ENC_ALGO]   = +1; /* octave +1 */
     in.enc[S1_ENC_K1]     = +2; /* SUP */
-    in.enc[S1_ENC_K2]     = +2; /* D */
-    in.enc[S1_ENC_K3]     = +1; /* MIN */
+    in.enc[S1_ENC_K2]     = +2; /* FMT +2 */
+    in.enc[S1_ENC_K3]     = +4; /* REL 64 + 64 = 128 */
     in.enc[S1_ENC_K4]     = +3; /* TRI */
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 150u, &act);
     assert(mix.ch[1].voc.mix == 191u && mix.ch[1].voc.octave == 1 &&
-           mix.ch[1].voc.carrier == S1_VOC_CAR_SUP && mix.ch[1].voc.root == 2u &&
-           mix.ch[1].voc.scale == S1_VOC_SCL_MIN && mix.ch[1].voc.chord == S1_VOC_CHD_TRI);
+           mix.ch[1].voc.carrier == S1_VOC_CAR_SUP && mix.ch[1].voc.formant == 2 &&
+           mix.ch[1].voc.release == 128u && mix.ch[1].voc.chord == S1_VOC_CHD_TRI);
 
     /* Press white key 0 + HOLD key -> releases key yet latched chord remains playing! */
     memset(&in, 0, sizeof(in));
