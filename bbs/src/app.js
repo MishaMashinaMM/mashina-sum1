@@ -1412,7 +1412,7 @@ function updateMetersLoop() {
     const h = $(holdId);
     const pct = Math.min(100, (val * 100) / 255);
     const hpct = Math.min(100, (holdVal * 100) / 255);
-    if (f) f.style.width = `${pct.toFixed(1)}%`;
+    if (f) f.style.clipPath = `inset(0 ${(100 - pct).toFixed(1)}% 0 0)`;
     if (h) h.style.left = `${hpct.toFixed(1)}%`;
   };
   const now = performance.now();
