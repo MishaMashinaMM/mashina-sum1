@@ -34,11 +34,11 @@ one of four mixer channels, mixed into the CS4344 3.5 mm DAC.
                   4 × lock-free PCM ring (1024 frames, SPSC)
                            │
                            ▼  ALNK0 ISR (44.1 kHz, I²S → CS4344)
-        per channel: drift-locked resampler → Anti-FB → Vocoder/Auto-Tune → 9 stackable FX
+        per channel: drift-locked resampler → Input Strip → Anti-FB → Vocoder/Auto-Tune/Choir → 13 stackable FX → Stutter
                      → level / pan / mute / solo → meters
                            │ sum
                            ▼
-        Master: 9 stackable FX → shared dub-echo bus → master gain → soft limiter → DAC
+        Master: 13 stackable FX → Stutter → shared Echo & Reverb buses → Mono/Lim → soft limiter → DAC
 
  main loop: UI (240×240 TFT, keys, encoders, LEDs), hub polling, Wi-Fi debug/OTA, MIDI clock
 ```
@@ -188,20 +188,28 @@ the ALNK0 ISR (44.1 kHz, Q23 samples, `HALF_FRAMES` = 256) calls
    `src_rate/86` frames (clamped 192..512, ≈ 11.6 ms). The read step is
    `base_step + clamp(2·(fill − target), ±512)` (Q16), so the ring level servos the
    rate and absorbs clock drift; linear interpolation; underrun → re-prime.
-2. **Anti-Feedback** (if `AMT > 0`): HPF 60–300 Hz, noise gate, Bode/Hilbert
-   frequency shifter (4-stage all-pass quadrature splitter, 0–12 Hz).
-3. **Vocoder / Auto-Tune / Choir**: either the 12-band half-rate (22.05 kHz) polyphonic
-   vocoder (`s1_vocoder.[ch]`, when `LFO` is active on this channel), or the
-   per-channel half-rate fixed-point Auto-Tune (`s1_autotune.[ch]`, `W10` `TUN` FX:
+2. **Stage-0 Input Strip** (`s1_ch_in_t`): `ST`/`L`/`R`/`L+R` routing, phase
+   invert, `-12..+18 dB` pre-gain, and `80/120/180 Hz` 1-pole low-cut.
+3. **Anti-Feedback** (`W16` `FB`, if `AMT > 0`): HPF 60–300 Hz, noise gate,
+   Bode/Hilbert frequency shifter (4-stage all-pass quadrature splitter, 0–12 Hz).
+4. **Vocoder / Auto-Tune / Choir**: either the 12-band half-rate (22.05 kHz) polyphonic
+   vocoder (`s1_vocoder.[ch]`, when `LFO` is active on this channel, with carrier,
+   formant band shift `FMT`, release smear `REL`, and chord mode), or the
+   per-channel half-rate fixed-point Auto-Tune (`s1_autotune.[ch]`, `W14` `TN` FX:
    11.025 kHz YIN pitch detector + pitch-synchronous dual-head granular shifter)
-   and/or 4-voice Choir (`s1_choir.[ch]`, `W11` `CHO` FX, sharing the channel's
-   22.05 kHz ring buffer and YIN tracker and reusing `LFO` root/scale/octave).
-4. **9 stackable FX** (only enabled ones run): `LPF`, `HPF`, `CRS` (bit/rate), `DRV`,
-   `GAT`/`TRM` (tempo-locked, Q24 `beat_phase`), `MNO`, `KIL`, `ECH` (send only).
-5. **Level, pan, mute, solo**, post-fader echo send, peak metering.
-6. Summed into the **Master bus**, which runs the same 9 FX, adds the shared
-   **dub echo** (16384-sample mono delay, tempo-divided, damped feedback ≤ ≈ 0.875),
-   applies the master pot × trim × balance, and a **Q23 soft limiter** (`soft_clip_q23`).
+   and/or 4-voice Choir (`s1_choir.[ch]`, `W15` `CH` FX, sharing the channel's
+   22.05 kHz ring buffer and YIN tracker). Key/scale/range come from `EDIT`
+   (Master song key or per-channel override).
+5. **13 stackable FX** (only enabled ones run, contiguous `0..12`): `LP`, `HP`,
+   `CR` (bit/rate), `DR`, `GT`/`TR` (tempo-locked, Q24 `beat_phase`), `MN`, `KL`,
+   `EC` (send), `RV` (send), `CP` (4:1 compressor + BPM sidechain pump), `PH`
+   (4-stage stereo all-pass phaser), and `ST` (shared half-rate BPM beat stutter).
+6. **Level, pan, mute, solo**, post-fader echo/reverb sends, peak metering.
+7. Summed into the **Master bus**, which runs the same 13 stackable FX (`0..12`),
+   adds the shared **dub echo** (16384-sample mono delay, tempo-divided, damped
+   feedback ≤ ≈ 0.875) and shared **stereo reverb** (half-rate 22.05 kHz pre-delay +
+   4 prime combs + 2 all-pass diffusers), optional stereo-to-mono fold (`MNO`),
+   soft-limiter drive (`LIM`), and **Q23 soft limiter** (`soft_clip_q23`).
 
 Notes / current limitations of the DSP:
 
@@ -222,15 +230,16 @@ framebuffer, gradient meters). Fully portable and covered by host tests.
   implement *hybrid* selection: a tap shorter than `S1_BK_HOLD_MS` (350 ms) with no
   other input **latches** the channel; a longer press or any activity while held makes
   it a momentary **peek** that snaps back on release.
-- **White keys 1–11** focus FX slots (`W1..W9` on any scope; `W10` `TUN` and `W11` `CHO` auto-select an input channel from Master); K1–K4 edit that slot's 4 params on the active
+- **White keys 1–16** focus FX slots (`W1..W13` `LP..ST` contiguous on any scope; `W14` `TN`, `W15` `CH`, and `W16` `FB` auto-select an input channel from Master); K1–K4 edit that slot's 4 params on the active
   scope. Long-press (`S1_LONG_PRESS_MS` 550 ms) resets the slot. LEDs light only for
   enabled slots (`p[0] > 0`) of the active scope; the focused-but-off slot is shown
   only as a dim underline.
-- **EDIT** swaps K1–K4 to the per-channel Anti-FB parameters (auto-selects the first
-  active channel from Master scope).
+- **EDIT** opens multi-page setup: on Master, Song Root/Scale + Master Limiter/Mono;
+  on a channel, Page 1/2 (`KEY`: `GLB`/`CH` link, Root, Scale, Range) and Page 2/2
+  (`IN`: `PRE` gain, `IN` routing, `PHS` polarity, `LC` low-cut). Long-press resets the active page.
 - **Home screen**: top bar (brand, scope pill, BPM + beat blink, USB/Wi-Fi/BLE/battery
   icons shared bit-for-bit with the author's other FM-1 firmware, active-channel
-  count `n/4`), 4 channel strips + Master with gradient L/R meters, a 9-slot FX tag row
+  count `n/4`), 4 channel strips + Master with gradient L/R meters, a 16-slot 2-letter FX tag row
   per bus, and a persistent K1–K4 parameter strip. A 1.5 s HUD banner confirms edits.
 - **USB Tech screen** (OCT±) and **GLO screen** (settings: role, poll mode, rescan,
   Wi-Fi mode, DAC out, MIDI clock; header shows `SUM-1 v<version>`).
@@ -297,8 +306,8 @@ Details and commands are in [DEVELOPMENT.md](DEVELOPMENT.md). In short:
 | `src/mix/s1_vocoder.[ch]` | 12-band half-rate (22.05 kHz) fixed-point polyphonic channel vocoder & scale helpers |
 | `src/mix/s1_autotune.[ch]` | Half-rate (22.05 kHz) fixed-point YIN pitch detector & pitch-synchronous granular Auto-Tune |
 | `src/mix/s1_choir.[ch]` | Half-rate (22.05 kHz) 4-voice Choir / Harmonizer sharing Auto-Tune ring & YIN tracker |
-| `src/mix/s1_mixer.[ch]` | 4-channel drift-locked mixer, Anti-Feedback, 11 stackable FX, dub echo, limiter |
-| `src/store/s1_store.[ch]` | Ping-pong flash persistence (v2 2048 B slots with v1 → v2 migration, 16 USB device profiles) |
+| `src/mix/s1_mixer.[ch]` | 4-channel drift-locked mixer, Stage-0 Input Strip, 16 white-key FX (13 stackable + 3 ch-only), echo/reverb/stutter, limiter |
+| `src/store/s1_store.[ch]` | Ping-pong flash persistence (v3 2048 B slots with v1/v2 → v3 migration, 16 USB device profiles) |
 | `src/ui/s1_ui.[ch]` | Portable UI state machine, Home/GLO/USB Tech screens, LED logic |
 | `src/ui/s1_text.[ch]` | Framebuffer text, icons, gradient meters |
 | `src/usb/uac_host_desc.h` | UAC1 + USB-MIDI descriptor parser |

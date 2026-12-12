@@ -67,7 +67,7 @@ After about 2 seconds the screen shows your inputs.
 5. **Press SAVE** to remember your settings.
 
 > [!TIP]
-> **Mic squealing?** Move it away from the speakers, hold its black key and press **EDIT**. Turn **K1** up for Anti-Feedback.
+> **Mic squealing?** Move it away from the speakers, hold its black key and tap the rightmost white key (**`G5`** / `FB`), then turn **K1** up for Anti-Feedback. Press **EDIT** on Master or any input to set the song key/scale or input pre-gain/routing.
 
 ## Quick fixes
 

@@ -20,11 +20,14 @@ together and plays the result out of the FM-1's **3.5 mm headphone/line jack**.
 ## What you can do with it
 
 - **Mix up to 4 USB audio sources** and hear them on speakers or headphones.
-- **Shape every input separately** — volume, left/right position, and 9
-  stackable effects (filters, overdrive, bit-crusher, rhythmic gate, tremolo,
-  dub echo…) — or shape the **merged mix** the same way.
-- **Tame microphone feedback** with a built-in per-channel *Anti-Feedback*
-  stage (noise gate + low-cut + tiny pitch shift).
+- **Shape every input separately** — volume, left/right position, input strip
+  (pre-gain, stereo/L/R routing, phase, low-cut), and **16 white-key effects**
+  (13 stackable on both inputs and Master: filters, bit-crusher, overdrive,
+  rhythmic gate, tremolo, mono/width, DJ kill, dub echo, reverb,
+  compressor/pump, phaser, beat stutter; plus 3 per-input vocal/mic effects:
+  Auto-Tune, 4-voice Choir, and Anti-Feedback).
+- **Tame microphone feedback** with the per-channel *Anti-Feedback* effect on
+  key `G5` (`FB` — noise gate + low-cut + tiny pitch shift).
 - **Plug and unplug devices while playing** — the other inputs keep going and
   each input keeps its settings.
 - **Keep other gear in time:** SUM-1 sends a tempo clock (BPM) to connected
