@@ -64,7 +64,6 @@ typedef enum {
 
 static struct {
     s1_wifi_mode_t      mode;
-    bool                rf_up;
     bool                radio_up;
     bool                mac_ready;
     bool                quiet;
@@ -161,17 +160,9 @@ static void s1w_init_mac(void) {
 static bool s1w_bring_radio_up(void) {
     if (g_s1w.radio_up) return true;
     s1w_init_mac();
-    if (!g_s1w.rf_up) {
-        static const uint8_t k_x106[2] = { 0x0Bu, 0x0Bu };
-        static const uint8_t k_x107[7] = { 1u, 7u, 4u, 7u, 11u, 1u, 7u };
-        static const uint8_t k_x108[1] = { 0u };
-        static const uint8_t k_x187[1] = { 0u };
-        fm1_wdt_feed();
-        fm1_rf_cal_on = 1u;
-        fm1_ble_rf_init(k_x106, k_x107, k_x108, k_x187);
-        fm1_wdt_feed();
-        g_s1w.rf_up = true;
-    }
+    /* Bring up shared 2.4 GHz RF once via rf_share.h; preserve BLE on/off state */
+    s1_ble_ensure_radio(g_s1w.mac, s1_ble_is_enabled());
+    fm1_wdt_feed();
     fm1_wifi_up(fm1_wlc_hi, fm1_wlc_c, FM1_WLC_N);
     fm1_wifi_fallback_sdk();
     fm1_wifi_mac_wr(0x1004u, fm1_wifi_mac_rd(0x1004u) | 0x0Cu);

@@ -136,6 +136,7 @@ static volatile struct {
 static uint8_t  g_flash_ok;
 static uint8_t  g_boots_ok;
 static bool     g_display_ready;
+static bool     g_top_locked;
 static uint16_t g_fb[S1_FB_W * S1_FB_H] __attribute__((aligned(4)));
 
 static s1_deferred_act_t g_defer_act;
@@ -151,6 +152,7 @@ static uint32_t g_last_batt_ms;
 static int32_t  g_cached_pot = 800; /* ~200/255 (~0 dB) until first ADC read */
 static uint8_t  g_pot_valid;
 
+#include "s1_ble_fm1.h"
 #include "s1_wifi_fm1.h"
 
 /* ---------------- USB CDC-NCM + WebMIDI + Unified BBS Protocol Bridge ---------------- */
@@ -849,6 +851,7 @@ static void ota_show(uint32_t step, int32_t code) {
     }
 }
 static void ota_commit(const uint8_t *parm) {
+    s1_ble_stop();
     g_boot_guard.pending = 0;
     g_boot_guard.failed = 0;
     usb_detach();
@@ -1127,11 +1130,13 @@ static void s1_run_deferred_action(void) {
     g_defer_act = S1_ACT_NONE;
     g_defer_at_ms = 0u;
     if (act == S1_ACT_REBOOT) {
+        s1_ble_stop();
         s1w_radio_gate_off();
         s1h_detach();
         fm1_usb_off();
         fm1_reboot();
     } else if (act == S1_ACT_UBOOT) {
+        s1_ble_stop();
         s1w_radio_gate_off();
         s1h_detach();
         fm1_usb_off();
@@ -1143,6 +1148,7 @@ static void s1_run_deferred_action(void) {
         s1_text(g_fb, 12, 80, "WIFI OTA FLASHING", s1_rgb(40, 220, 175), 2);
         s1_text(g_fb, 12, 114, "DO NOT POWER OFF...", 0xFFFFu, 1);
         s1_flush_bands(false, true);
+        s1_ble_stop();
         s1w_radio_gate_off();
         s1h_detach();
         fm1_usb_off();
@@ -1220,6 +1226,7 @@ static void s1_main(void) {
                                  S1_AUDIO_HALF_WORDS, FM1_AUDIO_RATE, isr_alnk0, 3);
     fm1_timer5_start(isr_timer5, 4);
     fm1_guard_lock_top();
+    g_top_locked = true;
     fm1_irq_enable_all();
 
     static const s1_rpc_ops_t k_rpc_ops = {
@@ -1335,12 +1342,14 @@ static void s1_main(void) {
                 s1_drain_usb_midi_bbs(now);
             }
             if (usb.uboot_req) {
+                s1_ble_stop();
                 usb_detach();
                 fm1_delay_ms(30);
                 fm1_enter_uboot();
             }
             if (usb.ota_req) {
                 usb.ota_req = 0;
+                s1_ble_stop();
                 if (g_flash_ok) ota_session();
             }
         } else {
