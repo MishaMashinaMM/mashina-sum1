@@ -59,7 +59,7 @@ extern const uint8_t s1_fx_white_keys[S1_FX_COUNT];
 extern const uint8_t s1_voc_white_keys[S1_VOC_WHITE_KEYS];
 
 typedef enum {
-    S1_SCR_MIXER    = 0,  /* Home: 4-ch mixer + Master + FX strips + K1-4 HUD */
+    S1_SCR_MIXER    = 0,  /* Home: Master + 4-ch mixer + FX strips + K1-4 HUD */
     S1_SCR_USB_TECH = 1,  /* Phase 0 USB Host packet/delivery/ISR monitor */
     S1_SCR_GLO      = 2   /* SUM-1 Settings & Connectivity screen */
 } s1_screen_t;

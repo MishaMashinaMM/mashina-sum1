@@ -48,12 +48,13 @@ Selected scope is always shown as a pill in the **top bar** (`MST` or `CH2`…).
 
 ```
  SUM-1  MST  120B   [USB] [Wi-Fi] [BT] [battery]  2/4
+ MST ▮▮▮▮▮▮▮▮▮▮▯▯▯▯   gradient L/R level meter
+     LP HP CR DR GT TR MN KL EC RV CP PH ST          ← Master effects (faded = off)
  CH1 ▮▮▮▮▮▮▮▮▮▮▯▯▯▯   gradient L/R level meter
-     LP HP CR DR GT TR MN KL EC RV CP PH ST TN CH FB ← effects (faded = off)
+     LP HP CR DR GT TR MN KL EC RV CP PH ST TN CH FB ← channel effects (faded = off)
  CH2 …
  CH3 …
  CH4 …
- MST …
  C1:100%  C2:100%  C3:100%  C4:100%         ← K1–K4 (Mix Levels by default)
 ```
 

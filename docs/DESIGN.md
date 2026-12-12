@@ -239,7 +239,7 @@ framebuffer, gradient meters). Fully portable and covered by host tests.
   (`IN`: `PRE` gain, `IN` routing, `PHS` polarity, `LC` low-cut). Long-press resets the active page.
 - **Home screen**: top bar (brand, scope pill, BPM + beat blink, USB/Wi-Fi/BLE/battery
   icons shared bit-for-bit with the author's other FM-1 firmware, active-channel
-  count `n/4`), 4 channel strips + Master with gradient L/R meters, a 16-slot 2-letter FX tag row
+  count `n/4`), Master + 4 channel strips with gradient L/R meters, a 16-slot 2-letter FX tag row
   per bus, and a persistent K1–K4 parameter strip. A 1.5 s HUD banner confirms edits.
 - **USB Tech screen** (OCT±) and **GLO screen** (settings: role, poll mode, rescan,
   Wi-Fi mode, DAC out, MIDI clock; header shows `SUM-1 v<version>`).

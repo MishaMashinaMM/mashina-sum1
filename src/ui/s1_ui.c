@@ -1044,9 +1044,45 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
     s1_fill(fb, 0, 0, S1_FB_W, S1_FB_H, bg);
     render_top_status_bar(ui, fb, mix, sched, sys, now_ms);
 
-    /* ---- 4 Input Channel Strips (y = 24, 59, 94, 129; each 33 px tall) ---- */
+    /* ---- Master Output Strip (y = 24..65, h = 42) ---- */
+    {
+        int my = 24;
+        bool mst_scope = (scope < 0);
+        bool mst_muted = (mix->master_mute != 0u || !mix->dac_enabled);
+        uint16_t mfx = s1_mixer_bus_fx_mask(mix, -1);
+
+        s1_fill(fb, 6, my, 228, 42, s1_rgb(13, 28, 30));
+        s1_rect(fb, 6, my, 228, 42, mst_muted ? red : (mst_scope ? acc : brd_on));
+
+        s1_text(fb, 12, my + 3, "MASTER", mst_scope ? acc : fg, 1);
+        if (mst_muted) {
+            s1_fill(fb, 54, my + 2, 36, 9, red);
+            s1_text(fb, 57, my + 3, "MUTED", bg, 1);
+        } else if (!sys->usb_in_host) {
+            s1_text(fb, 54, my + 3, "PC DEV", cyan, 1);
+        }
+
+        if (mix->master_clip) {
+            s1_fill(fb, 152, my + 2, 28, 9, red);
+            s1_text(fb, 155, my + 3, "CLIP", fg, 1);
+        }
+        char vbuf[16];
+        snprintf(vbuf, sizeof(vbuf), "%3u%%", (unsigned)(((int)mix->master_vol * 100 + 127) / 255));
+        s1_text(fb, 204, my + 3, vbuf, fg, 1);
+
+        s1_text(fb, 12, my + 13, "L", acc, 1);
+        s1_text(fb, 12, my + 21, "R", acc, 1);
+        s1_meter(fb, 22, my + 14, 206, 5, mix->master_peak_l, m_bg);
+        s1_meter(fb, 22, my + 21, 206, 5, mix->master_peak_r, m_bg);
+
+        /* Subtle 11-FX enabled row underneath Master meters */
+        uint8_t mst_foc = fx_is_ch_only(ui->focused_fx) ? (uint8_t)S1_FX_LPF : ui->focused_fx;
+        render_fx_tag_row(fb, my + 30, mfx, true, mst_scope, mst_foc, hide_fx_focus, true);
+    }
+
+    /* ---- 4 Input Channel Strips (y = 68, 103, 138, 173; each 33 px tall) ---- */
     for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
-        int cy = 24 + (int)ch * 35;
+        int cy = 68 + (int)ch * 35;
         const s1_mix_ch_t *mc = &mix->ch[ch];
         bool active = (mc->active != 0u);
         bool sel    = (scope == (int8_t)ch);
@@ -1115,42 +1151,6 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
 
         /* Subtle 10-FX enabled row underneath */
         render_fx_tag_row(fb, cy + 22, fxm, true, sel, ui->focused_fx, hide_fx_focus, false);
-    }
-
-    /* ---- Master Output Strip (y = 164..205, h = 42) ---- */
-    {
-        int my = 164;
-        bool mst_scope = (scope < 0);
-        bool mst_muted = (mix->master_mute != 0u || !mix->dac_enabled);
-        uint16_t mfx = s1_mixer_bus_fx_mask(mix, -1);
-
-        s1_fill(fb, 6, my, 228, 42, s1_rgb(13, 28, 30));
-        s1_rect(fb, 6, my, 228, 42, mst_muted ? red : (mst_scope ? acc : brd_on));
-
-        s1_text(fb, 12, my + 3, "MASTER", mst_scope ? acc : fg, 1);
-        if (mst_muted) {
-            s1_fill(fb, 54, my + 2, 36, 9, red);
-            s1_text(fb, 57, my + 3, "MUTED", bg, 1);
-        } else if (!sys->usb_in_host) {
-            s1_text(fb, 54, my + 3, "PC DEV", cyan, 1);
-        }
-
-        if (mix->master_clip) {
-            s1_fill(fb, 152, my + 2, 28, 9, red);
-            s1_text(fb, 155, my + 3, "CLIP", fg, 1);
-        }
-        char vbuf[16];
-        snprintf(vbuf, sizeof(vbuf), "%3u%%", (unsigned)(((int)mix->master_vol * 100 + 127) / 255));
-        s1_text(fb, 204, my + 3, vbuf, fg, 1);
-
-        s1_text(fb, 12, my + 13, "L", acc, 1);
-        s1_text(fb, 12, my + 21, "R", acc, 1);
-        s1_meter(fb, 22, my + 14, 206, 5, mix->master_peak_l, m_bg);
-        s1_meter(fb, 22, my + 21, 206, 5, mix->master_peak_r, m_bg);
-
-        /* Subtle 11-FX enabled row underneath Master meters */
-        uint8_t mst_foc = fx_is_ch_only(ui->focused_fx) ? (uint8_t)S1_FX_LPF : ui->focused_fx;
-        render_fx_tag_row(fb, my + 30, mfx, true, mst_scope, mst_foc, hide_fx_focus, true);
     }
 
     /* ---- Bottom Live K1-K4 Parameter Strip (y = 209..238, h = 30) ---- */

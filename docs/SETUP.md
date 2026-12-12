@@ -137,7 +137,7 @@ identity `FM-1_8915`), so any FM-1 flasher works.
 3. On the **Home** screen you should see:
    - the **top bar**: `SUM-1`, scope (`MST`), BPM, USB / Wi-Fi / Bluetooth /
      battery icons and the **active channel count** (`2/4`, etc.);
-   - four **channel strips** (greyed out until a device appears) plus **Master**;
+   - **Master** at the top followed by four **channel strips** (greyed out until a device appears);
    - the first four **black keys** glowing faintly for every connected input.
 4. Play audio on an input — its meter should move and you should hear it on the
    3.5 mm output.

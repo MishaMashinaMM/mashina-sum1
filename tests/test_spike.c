@@ -985,6 +985,10 @@ static void test_ui_controls_leds_and_screens(void) {
     assert(mix.ch[0].level == 208u && mix.ch[2].level == 176u && mix.ch[3].level == 248u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 50u);
     assert(fb[220 * S1_FB_W + 20] != 0u);
+    assert(fb[24 * S1_FB_W + 6] == s1_rgb(40, 220, 175));
+    assert(fb[65 * S1_FB_W + 6] == s1_rgb(40, 220, 175));
+    assert(fb[66 * S1_FB_W + 6] == s1_rgb(8, 12, 16));
+    assert(fb[68 * S1_FB_W + 6] == s1_rgb(36, 96, 94));
 
     /* 2. Master FX workflow: press W9 (ECHO) -> auto-switches to FX mode, stays at 0% until K1 turns */
     memset(&in, 0, sizeof(in));
@@ -1074,6 +1078,8 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.key[s1_fx_white_keys[S1_FX_AFB]] == 2u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1340u); /* MIXER with CH1 AFB active */
+    assert(fb[24 * S1_FB_W + 6] == s1_rgb(36, 96, 94));
+    assert(fb[68 * S1_FB_W + 6] == s1_rgb(255, 184, 77));
 
     /* Long-press W16 resets CH1 Anti-FB, and Master guard blocks AFB on Master */
     memset(&in, 0, sizeof(in));
