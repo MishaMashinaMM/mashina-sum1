@@ -193,6 +193,7 @@ typedef struct {
     uint8_t      phase_inv[S1_MAX_CH];
     uint8_t      low_cut[S1_MAX_CH];
     s1_voc_cfg_t voc[S1_MAX_CH];
+    s1_eq_cfg_t  ch_eq[S1_MAX_CH];
     uint8_t      ch_fx[S1_MAX_CH][S1_FX_COUNT][S1_FX_PARAMS];
     uint8_t      master_vol;
     uint8_t      master_trim;
@@ -203,6 +204,8 @@ typedef struct {
     uint8_t      master_lim;
     uint8_t      song_root;
     uint8_t      song_scale;
+    s1_eq_cfg_t  master_eq;
+    s1_duck_cfg_t duck;
     uint16_t     bpm;
     uint8_t      bpm_running;
     uint8_t      master_fx[S1_FX_MASTER_COUNT][S1_FX_PARAMS];
@@ -459,6 +462,10 @@ static void s1_bbs_shadow_capture(s1_bbs_shadow_t *sh) {
         sh->phase_inv[ch] = c->in_cfg.phase_inv;
         sh->low_cut[ch]   = c->in_cfg.low_cut;
         sh->voc[ch]       = c->voc;
+        sh->ch_eq[ch].low_db  = c->eq.low_db;
+        sh->ch_eq[ch].mid_db  = c->eq.mid_db;
+        sh->ch_eq[ch].hi_db   = c->eq.hi_db;
+        sh->ch_eq[ch].mid_frq = c->eq.mid_frq;
         for (uint8_t fx = 0u; fx < S1_FX_COUNT; fx++) {
             for (uint8_t p = 0u; p < S1_FX_PARAMS; p++) {
                 sh->ch_fx[ch][fx][p] = c->fx[fx].p[p];
@@ -474,6 +481,14 @@ static void s1_bbs_shadow_capture(s1_bbs_shadow_t *sh) {
     sh->master_lim  = g_s1_mixer.master_lim;
     sh->song_root   = g_s1_mixer.song_root;
     sh->song_scale  = g_s1_mixer.song_scale;
+    sh->master_eq.low_db  = g_s1_mixer.master_eq.low_db;
+    sh->master_eq.mid_db  = g_s1_mixer.master_eq.mid_db;
+    sh->master_eq.hi_db   = g_s1_mixer.master_eq.hi_db;
+    sh->master_eq.mid_frq = g_s1_mixer.master_eq.mid_frq;
+    sh->duck.src    = g_s1_mixer.duck.src;
+    sh->duck.depth  = g_s1_mixer.duck.depth;
+    sh->duck.thresh = g_s1_mixer.duck.thresh;
+    sh->duck.rel    = g_s1_mixer.duck.rel;
     sh->bpm         = g_s1_mixer.bpm;
     sh->bpm_running = g_s1_mixer.bpm_running;
     for (uint8_t fx = 0u; fx < S1_FX_MASTER_COUNT; fx++) {
@@ -502,6 +517,10 @@ static uint8_t s1_bbs_shadow_diff(void) {
                  (g_bbs_shadow.in_mode[ch] != c->in_cfg.in_mode) ||
                  (g_bbs_shadow.phase_inv[ch] != c->in_cfg.phase_inv) ||
                  (g_bbs_shadow.low_cut[ch] != c->in_cfg.low_cut) ||
+                 (g_bbs_shadow.ch_eq[ch].low_db != c->eq.low_db) ||
+                 (g_bbs_shadow.ch_eq[ch].mid_db != c->eq.mid_db) ||
+                 (g_bbs_shadow.ch_eq[ch].hi_db != c->eq.hi_db) ||
+                 (g_bbs_shadow.ch_eq[ch].mid_frq != c->eq.mid_frq) ||
                  (memcmp(&g_bbs_shadow.voc[ch], &c->voc, sizeof(c->voc)) != 0);
         if (!d) {
             for (uint8_t fx = 0u; fx < S1_FX_COUNT && !d; fx++) {
@@ -524,6 +543,14 @@ static uint8_t s1_bbs_shadow_diff(void) {
               (g_bbs_shadow.master_lim != g_s1_mixer.master_lim) ||
               (g_bbs_shadow.song_root != g_s1_mixer.song_root) ||
               (g_bbs_shadow.song_scale != g_s1_mixer.song_scale) ||
+              (g_bbs_shadow.master_eq.low_db != g_s1_mixer.master_eq.low_db) ||
+              (g_bbs_shadow.master_eq.mid_db != g_s1_mixer.master_eq.mid_db) ||
+              (g_bbs_shadow.master_eq.hi_db != g_s1_mixer.master_eq.hi_db) ||
+              (g_bbs_shadow.master_eq.mid_frq != g_s1_mixer.master_eq.mid_frq) ||
+              (g_bbs_shadow.duck.src != g_s1_mixer.duck.src) ||
+              (g_bbs_shadow.duck.depth != g_s1_mixer.duck.depth) ||
+              (g_bbs_shadow.duck.thresh != g_s1_mixer.duck.thresh) ||
+              (g_bbs_shadow.duck.rel != g_s1_mixer.duck.rel) ||
               (g_bbs_shadow.bpm != g_s1_mixer.bpm) ||
               (g_bbs_shadow.bpm_running != g_s1_mixer.bpm_running) ||
               (g_bbs_shadow.usb_role != (uint8_t)s1h.role) ||

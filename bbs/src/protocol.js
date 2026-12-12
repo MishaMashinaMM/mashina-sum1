@@ -32,6 +32,8 @@ export const PARAM_GROUP = {
   VOC: 3,
   GLO: 4,
   ACTION: 5,
+  EQ: 6,
+  DUCK: 7,
 };
 
 export const P_STRIP = {
@@ -53,6 +55,20 @@ export const P_IN = {
   MODE: 1,
   PHASE: 2,
   LOWCUT: 3,
+};
+
+export const P_EQ = {
+  LOW: 0,
+  MID: 1,
+  FRQ: 2,
+  HI: 3,
+};
+
+export const P_DUCK = {
+  SRC: 0,
+  DEP: 1,
+  THR: 2,
+  REL: 3,
 };
 
 export const P_VOC = {
@@ -95,6 +111,7 @@ export const VOC_ROOTS = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 
 export const VOC_SCALES = ['CHR', 'MAJ', 'MIN', 'DOR', 'MIX', 'PMJ', 'PMN', 'BLU'];
 export const VOC_CHORDS = ['OFF', 'OCT', '5TH', 'TRI', '7TH', 'SS2', 'SS4'];
 export const CHO_VOICINGS = ['UNI', 'OCT', '3RD', '5TH', 'TRI', '7TH', 'OPN', 'SUB'];
+export const EQ_FRQ_LABELS = ['250H', '301H', '362H', '435H', '524H', '630H', '758H', '912H', '1.1K', '1.3K', '1.6K', '1.9K', '2.3K', '2.8K', '3.3K', '4.0K'];
 export const WHITE_KEY_LABELS = ['F3', 'G3', 'A3', 'B3', 'C4', 'D4', 'E4', 'F4', 'G4', 'A4', 'B4', 'C5', 'D5', 'E5', 'F5', 'G5'];
 
 export const FX_META = [
@@ -169,6 +186,21 @@ export function formatPan(pan) {
   return `R${Math.floor((p * 100 + 32) / 64)}`;
 }
 
+export function formatEqFrq(frq) {
+  const v = Math.max(0, Math.min(255, frq | 0));
+  return EQ_FRQ_LABELS[v >> 4] || '1.1K';
+}
+
+export function formatDuckRel(rel) {
+  const v = Math.max(0, Math.min(255, rel | 0));
+  const ms = 50 + Math.floor((v * 1450 + 127) / 255);
+  if (ms >= 1000) {
+    const t = Math.floor((ms + 50) / 100);
+    return `${Math.floor(t / 10)}.${t % 10}s`;
+  }
+  return `${ms}ms`;
+}
+
 export function createDefaultState() {
   const mkFx = (cnt) => Array.from({ length: cnt }, (_, i) => [...FX_META[i].defaults]);
   const mkCh = () => ({
@@ -181,6 +213,7 @@ export function createDefaultState() {
     inMode: 0,
     phaseInv: false,
     lowCut: 0,
+    eq: { low: 0, mid: 0, frq: 128, hi: 0 },
     srcRate: 0,
     srcChannels: 0,
     srcSubframe: 0,
@@ -221,6 +254,8 @@ export function createDefaultState() {
       peakL: 0,
       peakR: 0,
       clip: false,
+      eq: { low: 0, mid: 0, frq: 128, hi: 0 },
+      duck: { src: 0, dep: 128, thr: 96, rel: 96 },
       fx: mkFx(13),
     },
     vocCh: -1,
@@ -412,6 +447,18 @@ export function parseBusSnapshot(buf) {
       pollMode: sub[15],
       wifiMode: sub[16],
       bleEnabled: Boolean(sub[17]),
+      eq: {
+        low: dv.getInt8(18),
+        mid: dv.getInt8(19),
+        frq: sub[20],
+        hi: dv.getInt8(21),
+      },
+      duck: {
+        src: sub[22],
+        dep: sub[23],
+        thr: sub[24],
+        rel: sub[25],
+      },
       fx,
     };
   }
@@ -449,6 +496,12 @@ export function parseBusSnapshot(buf) {
         formant: dv.getInt8(22),
         release: sub[23],
         keyOvr: Boolean(sub[24]),
+      },
+      eq: {
+        low: dv.getInt8(90),
+        mid: dv.getInt8(91),
+        frq: sub[92],
+        hi: dv.getInt8(93),
       },
       fx,
     };

@@ -250,6 +250,10 @@ size_t s1_proto_pack_ch_snapshot(uint8_t out[S1_PKT_CH_SNAP_LEN],
             out[26u + (size_t)fx * S1_FX_PARAMS + p] = c->fx[fx].p[p];
         }
     }
+    out[90] = (uint8_t)c->eq.low_db;
+    out[91] = (uint8_t)c->eq.mid_db;
+    out[92] = c->eq.mid_frq;
+    out[93] = (uint8_t)c->eq.hi_db;
 
     put_u16_le(out + 94, s1_crc16(out, 94u));
     return S1_PKT_CH_SNAP_LEN;
@@ -284,6 +288,14 @@ size_t s1_proto_pack_master_snapshot(uint8_t out[S1_PKT_MST_SNAP_LEN],
     out[15] = sched ? (uint8_t)sched->mode : 0u;
     out[16] = sys ? (uint8_t)sys->wifi_mode : 0u;
     out[17] = ble_enabled ? 1u : 0u;
+    out[18] = (uint8_t)mix->master_eq.low_db;
+    out[19] = (uint8_t)mix->master_eq.mid_db;
+    out[20] = mix->master_eq.mid_frq;
+    out[21] = (uint8_t)mix->master_eq.hi_db;
+    out[22] = mix->duck.src;
+    out[23] = mix->duck.depth;
+    out[24] = mix->duck.thresh;
+    out[25] = mix->duck.rel;
 
     for (uint8_t fx = 0u; fx < S1_FX_MASTER_COUNT; fx++) {
         for (uint8_t p = 0u; p < S1_FX_PARAMS; p++) {
@@ -608,6 +620,29 @@ bool s1_proto_apply_param(s1_mixer_t *mix,
             return true;
         default:
             return false;
+        }
+
+    case S1_PG_EQ: {
+        s1_eq_cfg_t *eq = (sc == S1_SCOPE_MASTER) ? &mix->master_eq :
+                          (sc >= 0 && sc < (int8_t)S1_MAX_CH) ? &mix->ch[sc].eq : NULL;
+        if (!eq) return false;
+        switch (evt->param) {
+        case S1_P_EQ_LOW: eq->low_db  = (int8_t)clamp_i(v, -12, 12); return true;
+        case S1_P_EQ_MID: eq->mid_db  = (int8_t)clamp_i(v, -12, 12); return true;
+        case S1_P_EQ_FRQ: eq->mid_frq = (uint8_t)clamp_i(v, 0, 255); return true;
+        case S1_P_EQ_HI:  eq->hi_db   = (int8_t)clamp_i(v, -12, 12); return true;
+        default: return false;
+        }
+    }
+
+    case S1_PG_DUCK:
+        if (sc != S1_SCOPE_MASTER) return false;
+        switch (evt->param) {
+        case S1_P_DUCK_SRC: mix->duck.src    = (uint8_t)clamp_i(v, 0, (int)S1_MAX_CH); return true;
+        case S1_P_DUCK_DEP: mix->duck.depth  = (uint8_t)clamp_i(v, 0, 255); return true;
+        case S1_P_DUCK_THR: mix->duck.thresh = (uint8_t)clamp_i(v, 0, 255); return true;
+        case S1_P_DUCK_REL: mix->duck.rel    = (uint8_t)clamp_i(v, 0, 255); return true;
+        default: return false;
         }
 
     default:

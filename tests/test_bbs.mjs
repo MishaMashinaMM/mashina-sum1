@@ -131,6 +131,7 @@ assert.equal(sysexDecode(new Uint8Array([0xf0, 0x7d, 0x46, 0x31, 0x00, 0x01, 0xf
   cdv.setInt8(8, 6);
   cdv.setUint32(12, 48000, true);
   chSnap[26 + 8 * 4] = 140; // ECHO SND=140
+  cdv.setInt8(90, -3); chSnap[92] = 64; cdv.setInt8(91, 5); cdv.setInt8(93, 2);
   cdv.setUint16(94, crc16(chSnap, 94), true);
   const pcs = parseBusSnapshot(chSnap);
   assert.equal(pcs.busId, 2);
@@ -142,6 +143,7 @@ assert.equal(sysexDecode(new Uint8Array([0xf0, 0x7d, 0x46, 0x31, 0x00, 0x01, 0xf
   assert.equal(pcs.preDb, 6);
   assert.equal(pcs.srcRate, 48000);
   assert.equal(pcs.fx[8][0], 140);
+  assert.deepEqual(pcs.eq, { low: -3, mid: 5, frq: 64, hi: 2 });
 
   const mstSnap = new Uint8Array(80);
   const mdv = new DataView(mstSnap.buffer);
@@ -150,6 +152,8 @@ assert.equal(sysexDecode(new Uint8Array([0xf0, 0x7d, 0x46, 0x31, 0x00, 0x01, 0xf
   mstSnap[5] = 0b00110010; // dacEnabled, midiClkOn, saveDirty
   mstSnap[6] = 210; mstSnap[7] = 200;
   mdv.setUint16(12, 132, true);
+  mdv.setInt8(18, 4); mdv.setInt8(19, -2); mstSnap[20] = 192; mdv.setInt8(21, 6);
+  mstSnap[22] = 1; mstSnap[23] = 200; mstSnap[24] = 90; mstSnap[25] = 80;
   mdv.setUint16(78, crc16(mstSnap, 78), true);
   const pms = parseBusSnapshot(mstSnap);
   assert.equal(pms.busId, -1);
@@ -157,6 +161,8 @@ assert.equal(sysexDecode(new Uint8Array([0xf0, 0x7d, 0x46, 0x31, 0x00, 0x01, 0xf
   assert.equal(pms.saveDirty, true);
   assert.equal(pms.bpm, 132);
   assert.equal(pms.fx.length, 13);
+  assert.deepEqual(pms.eq, { low: 4, mid: -2, frq: 192, hi: 6 });
+  assert.deepEqual(pms.duck, { src: 1, dep: 200, thr: 90, rel: 80 });
 
   const diag = new Uint8Array(64);
   const ddv = new DataView(diag.buffer);

@@ -480,6 +480,26 @@ void s1_store_apply_master(const s1_store_t *st, s1_mixer_t *m) {
             }
         }
     }
+    if (st->blob.reserved1[8] & 0x01u) {
+        int lo = (int8_t)st->blob.reserved1[0];
+        int md = (int8_t)st->blob.reserved1[1];
+        int hi = (int8_t)st->blob.reserved1[2];
+        m->master_eq.low_db  = (int8_t)(lo < -12 ? -12 : (lo > 12 ? 12 : lo));
+        m->master_eq.mid_db  = (int8_t)(md < -12 ? -12 : (md > 12 ? 12 : md));
+        m->master_eq.hi_db   = (int8_t)(hi < -12 ? -12 : (hi > 12 ? 12 : hi));
+        m->master_eq.mid_frq = st->blob.reserved1[3];
+    } else {
+        s1_mixer_reset_eq(&m->master_eq);
+    }
+    if (st->blob.reserved1[8] & 0x02u) {
+        uint8_t src = st->blob.reserved1[4];
+        m->duck.src    = (src <= S1_MAX_CH) ? src : 0u;
+        m->duck.depth  = st->blob.reserved1[5];
+        m->duck.thresh = st->blob.reserved1[6];
+        m->duck.rel    = st->blob.reserved1[7];
+    } else {
+        s1_mixer_reset_duck(&m->duck);
+    }
 }
 
 static void pack_voc(const s1_voc_cfg_t *v, s1_store_voc_t *out, uint8_t ext_out[2]) {
@@ -549,12 +569,43 @@ static void unpack_ch_in(int8_t pre_db, uint8_t packed, s1_ch_in_t *ic) {
     ic->low_cut   = (uint8_t)((packed >> 3) & 0x03u);
 }
 
+static void pack_eq(const s1_eq_cfg_t *eq, uint8_t out[4]) {
+    int lo = eq->low_db;
+    int md = eq->mid_db;
+    int hi = eq->hi_db;
+    if (lo < -12) lo = -12; else if (lo > 12) lo = 12;
+    if (md < -12) md = -12; else if (md > 12) md = 12;
+    if (hi < -12) hi = -12; else if (hi > 12) hi = 12;
+    out[0] = (uint8_t)(int8_t)lo;
+    out[1] = (uint8_t)(int8_t)md;
+    out[2] = (uint8_t)(int8_t)hi;
+    out[3] = (eq->mid_frq == 0u) ? 1u : eq->mid_frq;
+}
+
+static void unpack_eq(const uint8_t in[4], s1_eq_cfg_t *eq) {
+    if (!in || in[3] == 0u) {
+        s1_mixer_reset_eq(eq);
+        return;
+    }
+    int lo = (int8_t)in[0];
+    int md = (int8_t)in[1];
+    int hi = (int8_t)in[2];
+    if (lo < -12) lo = -12; else if (lo > 12) lo = 12;
+    if (md < -12) md = -12; else if (md > 12) md = 12;
+    if (hi < -12) hi = -12; else if (hi > 12) hi = 12;
+    eq->low_db  = (int8_t)lo;
+    eq->mid_db  = (int8_t)md;
+    eq->hi_db   = (int8_t)hi;
+    eq->mid_frq = (in[3] == 1u) ? 0u : in[3];
+}
+
 static void reset_channel_user_controls(s1_mix_ch_t *c) {
     c->level = 200u;
     c->pan   = 0;
     c->mute  = 0u;
     c->solo  = 0u;
     s1_mixer_reset_ch_in(&c->in_cfg);
+    s1_mixer_reset_eq(&c->eq);
     s1_voc_cfg_default(&c->voc);
     for (uint8_t f = 0; f < S1_FX_COUNT; f++) {
         s1_mixer_reset_fx_slot(&c->fx[f], f);
@@ -578,6 +629,7 @@ bool s1_store_apply_channel(s1_store_t *st, s1_mixer_t *m, uint8_t ch, uint64_t 
     c->mute  = pr->mute ? 1u : 0u;
     c->solo  = pr->solo ? 1u : 0u;
     unpack_ch_in(pr->pre_db, pr->in_cfg, &c->in_cfg);
+    unpack_eq(pr->pad, &c->eq);
     for (uint8_t f = 0; f < S1_FX_COUNT; f++) {
         for (uint8_t k = 0; k < S1_FX_PARAMS; k++) {
             c->fx[f].p[k] = pr->fx[f][k];
@@ -622,6 +674,7 @@ void s1_store_capture_channel(s1_store_t *st, const s1_mixer_t *m, uint8_t ch, u
     pr->solo   = c->solo ? 1u : 0u;
     pr->pre_db = c->in_cfg.pre_db;
     pr->in_cfg = pack_ch_in(&c->in_cfg);
+    pack_eq(&c->eq, pr->pad);
     for (uint8_t f = 0; f < S1_FX_COUNT; f++) {
         for (uint8_t k = 0; k < S1_FX_PARAMS; k++) {
             pr->fx[f][k] = c->fx[f].p[k];
@@ -645,6 +698,9 @@ bool s1_store_capture_if_changed(s1_store_t *st, const s1_mixer_t *m, uint8_t ch
         s1_voc_cfg_t tmp_voc;
         unpack_voc(&st->blob.voc_profiles[idx], exp.voc_ext, &tmp_voc);
         pack_voc(&tmp_voc, &exp_voc, exp.voc_ext);
+        s1_eq_cfg_t tmp_eq;
+        unpack_eq(exp.pad, &tmp_eq);
+        pack_eq(&tmp_eq, exp.pad);
     } else {
         memset(&exp, 0, sizeof(exp));
         exp.level = 200u;
@@ -652,6 +708,9 @@ bool s1_store_capture_if_changed(s1_store_t *st, const s1_mixer_t *m, uint8_t ch
         s1_mixer_reset_ch_in(&def_in);
         exp.pre_db = def_in.pre_db;
         exp.in_cfg = pack_ch_in(&def_in);
+        s1_eq_cfg_t def_eq;
+        s1_mixer_reset_eq(&def_eq);
+        pack_eq(&def_eq, exp.pad);
         s1_fx_slot_t slot;
         for (uint8_t f = 0; f < S1_FX_COUNT; f++) {
             s1_mixer_reset_fx_slot(&slot, f);
@@ -667,12 +726,15 @@ bool s1_store_capture_if_changed(s1_store_t *st, const s1_mixer_t *m, uint8_t ch
     uint8_t cur_vext[2];
     pack_voc(&c->voc, &cur_voc, cur_vext);
     uint8_t cur_ic = pack_ch_in(&c->in_cfg);
+    uint8_t cur_eq[4];
+    pack_eq(&c->eq, cur_eq);
     bool differs = (c->level != exp.level) ||
                    (c->pan != exp.pan) ||
                    ((c->mute ? 1u : 0u) != exp.mute) ||
                    ((c->solo ? 1u : 0u) != exp.solo) ||
                    (c->in_cfg.pre_db != exp.pre_db) ||
                    (cur_ic != exp.in_cfg) ||
+                   (memcmp(cur_eq, exp.pad, 4u) != 0) ||
                    (cur_vext[0] != exp.voc_ext[0]) ||
                    (cur_vext[1] != exp.voc_ext[1]) ||
                    (memcmp(&cur_voc, &exp_voc, sizeof(cur_voc)) != 0);
@@ -704,6 +766,16 @@ static void s1_store_capture_master(s1_store_t *st, const s1_mixer_t *m) {
             st->blob.master_fx[f][k] = m->master_fx[f].p[k];
         }
     }
+    memset(st->blob.reserved1, 0, sizeof(st->blob.reserved1));
+    st->blob.reserved1[0] = (uint8_t)m->master_eq.low_db;
+    st->blob.reserved1[1] = (uint8_t)m->master_eq.mid_db;
+    st->blob.reserved1[2] = (uint8_t)m->master_eq.hi_db;
+    st->blob.reserved1[3] = m->master_eq.mid_frq;
+    st->blob.reserved1[4] = m->duck.src;
+    st->blob.reserved1[5] = m->duck.depth;
+    st->blob.reserved1[6] = m->duck.thresh;
+    st->blob.reserved1[7] = m->duck.rel;
+    st->blob.reserved1[8] = 0x03u;
 }
 
 void s1_store_capture_all(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched) {
@@ -742,6 +814,17 @@ static uint32_t s1_store_live_sig(const s1_store_t *st, const s1_mixer_t *m, con
         for (uint8_t k = 0; k < S1_FX_PARAMS; k++) fp[k] = m->master_fx[f].p[k];
         crc = s1_store_crc32_cont(crc, fp, sizeof(fp));
     }
+    uint8_t meq_d[8] = {
+        (uint8_t)m->master_eq.low_db,
+        (uint8_t)m->master_eq.mid_db,
+        (uint8_t)m->master_eq.hi_db,
+        m->master_eq.mid_frq,
+        m->duck.src,
+        m->duck.depth,
+        m->duck.thresh,
+        m->duck.rel
+    };
+    crc = s1_store_crc32_cont(crc, meq_d, sizeof(meq_d));
     for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
         bool occ = (sched && sched->occupied[ch] && sched->cfg[ch].dev_id != 0ULL);
         uint64_t did = occ ? sched->cfg[ch].dev_id : 0ULL;
@@ -757,6 +840,9 @@ static uint32_t s1_store_live_sig(const s1_store_t *st, const s1_mixer_t *m, con
             pack_ch_in(&c->in_cfg)
         };
         crc = s1_store_crc32_cont(crc, chdr, sizeof(chdr));
+        uint8_t ceq[4];
+        pack_eq(&c->eq, ceq);
+        crc = s1_store_crc32_cont(crc, ceq, sizeof(ceq));
         for (uint8_t f = 0; f < S1_FX_COUNT; f++) {
             uint8_t fp[S1_FX_PARAMS];
             for (uint8_t k = 0; k < S1_FX_PARAMS; k++) fp[k] = c->fx[f].p[k];
@@ -833,7 +919,6 @@ int s1_store_save(s1_store_t *st) {
     st->blob.size    = S1_STORE_SLOT_SIZE;
     st->blob.seq     = st->has_valid ? (st->blob.seq + 1u) : 1u;
     memset(st->blob.reserved0, 0, sizeof(st->blob.reserved0));
-    memset(st->blob.reserved1, 0, sizeof(st->blob.reserved1));
     st->blob.crc32 = s1_store_crc32(&st->blob, offsetof(s1_store_blob_t, crc32));
 
     uint32_t sec_off  = s1_store_sec_addr(target_sec);

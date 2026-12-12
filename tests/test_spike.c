@@ -1184,7 +1184,7 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1490u, &act);
     assert(mix.bpm_running == 0u && act.midi_transport == 2u); /* second press -> Stop (0xFC) */
 
-    /* 6. Multi-page EDIT mode: Master (RT/SC/LIM/OUT), Ch pg 1 (LNK/RT/SC/RNG), Ch pg 2 (PRE/IN/PHS/LC) */
+    /* 6. Multi-page EDIT mode: Master 3 pages (KEY/EQ/DUCK), Ch 3 pages (KEY/IN/EQ) */
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_EDIT);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1495u, &act);
@@ -1201,14 +1201,35 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.btn[S1_BTN_EDIT] == 2u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1496u);
-    /* Tap EDIT in Master -> exits back to previous mode */
+    /* Tap EDIT in Master -> Page 2/3 (EQ), then Page 3/3 (DUCK), then exit */
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_EDIT);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1496u, &act);
+    assert(s1_ui_active_kmode(&ui) == S1_KMODE_EDIT && ui.edit_page == 1u);
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_K1] = +4; /* MST EQ LO +4 */
+    in.enc[S1_ENC_K3] = +2; /* MST EQ FQ 128+32=160 */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1496u, &act);
+    assert(mix.master_eq.low_db == 4 && mix.master_eq.mid_frq == 160u);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1496u);
+    in.buttons = (1u << S1_BTN_EDIT);
+    memset(in.enc, 0, sizeof(in.enc));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1497u, &act);
+    assert(s1_ui_active_kmode(&ui) == S1_KMODE_EDIT && ui.edit_page == 2u);
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_K1] = +1; /* DUCK SRC CH1 */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1497u, &act);
+    assert(mix.duck.src == 1u);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1497u);
+    in.buttons = (1u << S1_BTN_EDIT);
+    memset(in.enc, 0, sizeof(in.enc));
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1497u, &act);
     assert(s1_ui_active_kmode(&ui) == S1_KMODE_LEVELS);
+    s1_mixer_reset_eq(&mix.master_eq);
+    s1_mixer_reset_duck(&mix.duck);
     memset(&in, 0, sizeof(in));
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1497u, &act);
-    /* Select CH1, tap EDIT -> Page 1/2 (KEY), turn K2 -> auto-sets key_ovr=1; tap EDIT -> Page 2/2 (IN) */
+    /* Select CH1, tap EDIT -> Page 1/3 (KEY), Page 2/3 (IN), Page 3/3 (EQ), then exit */
     ui.selected_ch = 0;
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_EDIT);
@@ -1234,6 +1255,17 @@ static void test_ui_controls_leds_and_screens(void) {
     assert(mix.ch[0].in_cfg.pre_db == 6 && mix.ch[0].in_cfg.in_mode == S1_IN_LEFT &&
            mix.ch[0].in_cfg.phase_inv == 1u && mix.ch[0].in_cfg.low_cut == 2u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1499u);
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_EDIT);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1499u, &act);
+    assert(s1_ui_active_kmode(&ui) == S1_KMODE_EDIT && ui.edit_page == 2u);
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_K1] = +3; /* CH1 EQ LO +3 */
+    in.enc[S1_ENC_K4] = -5; /* CH1 EQ HI -5 */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1499u, &act);
+    assert(mix.ch[0].eq.low_db == 3 && mix.ch[0].eq.hi_db == -5);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1499u);
+    s1_mixer_reset_eq(&mix.ch[0].eq);
     /* Tap EDIT again -> exits cleanly; long-press EDIT resets current page */
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_EDIT);
@@ -3406,6 +3438,142 @@ static void test_mixer_peak_hold_clip_and_slew(void) {
     assert(out[255 * 2] == 0);
 }
 
+static void push_sine_pcm16(s1_mixer_t *m, uint8_t ch, uint32_t hz, int32_t amp, uint32_t frames) {
+    uint8_t buf[256];
+    uint32_t ph = 0u;
+    uint32_t inc = (uint32_t)(((uint64_t)hz << 32) / 44100ULL);
+    while (frames > 0u) {
+        uint32_t chunk = (frames > 64u) ? 64u : frames;
+        for (uint32_t i = 0; i < chunk; i++) {
+            ph += inc;
+            /* Simple triangle approximation is fine for spectral separation (low vs high) */
+            int32_t q = (int32_t)(ph >> 16);
+            int32_t tri = (q < 32768) ? (q - 16384) : (49152 - q);
+            int16_t s = (int16_t)((tri * amp) >> 14);
+            buf[i * 4u + 0u] = (uint8_t)(s & 0xFF);
+            buf[i * 4u + 1u] = (uint8_t)((s >> 8) & 0xFF);
+            buf[i * 4u + 2u] = buf[i * 4u + 0u];
+            buf[i * 4u + 3u] = buf[i * 4u + 1u];
+        }
+        s1_mixer_push_pcm(m, ch, buf, chunk * 4u, 2u, 2u);
+        frames -= chunk;
+    }
+}
+
+static void test_mixer_eq_and_ducker(void) {
+    static s1_mixer_t mix;
+    static int32_t out[256 * 2];
+    s1_mixer_init(&mix);
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+    s1_mixer_set_channel_source(&mix, 1u, true, 44100u);
+
+    /* 1. Channel 3-Band EQ: low boost amplifies 80 Hz; high cut attenuates 8 kHz */
+    mix.ch[0].eq.low_db = +12;
+    mix.ch[0].eq.hi_db  = -12;
+    push_sine_pcm16(&mix, 0u, 80u, 4000, 768u);
+    s1_mixer_render(&mix, out, 256u);
+    s1_mixer_render(&mix, out, 256u);
+    uint16_t low_pk = mix.ch[0].peak_l;
+
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+    push_sine_pcm16(&mix, 0u, 8000u, 4000, 768u);
+    s1_mixer_render(&mix, out, 256u);
+    s1_mixer_render(&mix, out, 256u);
+    uint16_t hi_pk = mix.ch[0].peak_l;
+    assert(low_pk > 7000u && hi_pk < 2500u && low_pk > hi_pk * 3u);
+
+    /* Mid EQ boost at 1.1 kHz increases 1 kHz peak vs flat */
+    s1_mixer_reset_eq(&mix.ch[0].eq);
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+    push_sine_pcm16(&mix, 0u, 1050u, 4000, 768u);
+    s1_mixer_render(&mix, out, 256u);
+    uint16_t flat_mid = mix.ch[0].peak_l;
+    mix.ch[0].eq.mid_db = +12;
+    mix.ch[0].eq.mid_frq = 128u;
+    push_sine_pcm16(&mix, 0u, 1050u, 4000, 768u);
+    s1_mixer_render(&mix, out, 256u);
+    s1_mixer_render(&mix, out, 256u);
+    assert(mix.ch[0].peak_l > flat_mid + 2000u);
+
+    /* 2. Master Talkover Ducker: CH1 signal ducks CH2, leaves CH1 untouched, recovers on silence */
+    s1_mixer_init(&mix);
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+    s1_mixer_set_channel_source(&mix, 1u, true, 44100u);
+    mix.duck.src    = 1u; /* CH1 keys the ducker */
+    mix.duck.depth  = 255u;
+    mix.duck.thresh = 160u;
+    mix.duck.rel    = 0u; /* fast recovery */
+    for (int b = 0; b < 14; b++) {
+        push_const_pcm16(&mix, 0u, 18000, 18000, (b == 0) ? 768u : 256u, 2u);
+        push_const_pcm16(&mix, 1u, 10000, 10000, (b == 0) ? 768u : 256u, 2u);
+        s1_mixer_render(&mix, out, 256u);
+        if (b < 13) s1_mixer_meter_tick(&mix);
+    }
+    assert(mix.duck_active == 1u);
+    assert(mix.ch[0].peak_l > 16000u); /* trigger CH1 stays full */
+    assert(mix.ch[1].peak_l < 3000u);  /* ducked CH2 attenuated strongly */
+
+    for (int b = 0; b < 24; b++) {
+        push_const_pcm16(&mix, 0u, 0, 0, 256u, 2u);
+        push_const_pcm16(&mix, 1u, 10000, 10000, 256u, 2u);
+        s1_mixer_render(&mix, out, 256u);
+        if (b < 23) s1_mixer_meter_tick(&mix);
+    }
+    assert(mix.duck_active == 0u && mix.ch[1].peak_l > 9000u);
+
+    /* 3. Flash store round-trip for channel EQ, Master EQ, and Master Ducker */
+    mock_flash_t mf;
+    memset(mf.mem, 0xFF, sizeof(mf.mem));
+    mf.erase_calls = mf.write_calls = mf.before_erase_calls = mf.lock_depth = 0u;
+    s1_store_io_t io = {
+        .read         = mock_fl_read,
+        .erase4k      = mock_fl_erase4k,
+        .write        = mock_fl_write,
+        .before_write = mock_fl_before_write,
+        .after_write  = mock_fl_after_write,
+        .before_erase = mock_fl_before_erase,
+        .ctx          = &mf,
+    };
+    s1_store_t st;
+    s1_sched_t sched;
+    s1_sched_init(&sched, S1_POLL_BULK_EMU);
+    s1_ch_cfg_t c0 = { .addr = 2u, .ep = 1u, .interval = 1u, .channels = 2u, .subframe = 2u, .mps = 192u, .rate = 44100u, .hub_port = 1u, .dev_id = 0x1122334455667788ULL };
+    s1_sched_set_slot(&sched, 0u, &c0);
+    s1_mixer_init(&mix);
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+    mix.ch[0].eq.low_db = -4; mix.ch[0].eq.mid_db = 5; mix.ch[0].eq.hi_db = 7; mix.ch[0].eq.mid_frq = 64u;
+    mix.master_eq.low_db = 3; mix.master_eq.mid_db = -2; mix.master_eq.hi_db = 4; mix.master_eq.mid_frq = 192u;
+    mix.duck.src = 1u; mix.duck.depth = 200u; mix.duck.thresh = 110u; mix.duck.rel = 80u;
+    s1_store_init(&st, &io);
+    s1_store_capture_all(&st, &mix, &sched);
+    assert(s1_store_save(&st) == 0);
+
+    s1_mixer_t mix2;
+    s1_store_t st2;
+    s1_mixer_init(&mix2);
+    s1_store_init(&st2, &io);
+    assert(s1_store_load(&st2));
+    s1_store_apply_master(&st2, &mix2);
+    assert(s1_store_apply_channel(&st2, &mix2, 0u, sched.cfg[0].dev_id));
+    assert(mix2.ch[0].eq.low_db == -4 && mix2.ch[0].eq.mid_db == 5 &&
+           mix2.ch[0].eq.hi_db == 7 && mix2.ch[0].eq.mid_frq == 64u);
+    assert(mix2.master_eq.low_db == 3 && mix2.master_eq.mid_db == -2 &&
+           mix2.master_eq.hi_db == 4 && mix2.master_eq.mid_frq == 192u);
+    assert(mix2.duck.src == 1u && mix2.duck.depth == 200u &&
+           mix2.duck.thresh == 110u && mix2.duck.rel == 80u);
+
+    /* 4. s1_proto apply & snapshot pack for EQ + Ducker */
+    s1_param_evt_t ev = { .scope = 0, .group = S1_PG_EQ, .slot = 0, .param = S1_P_EQ_LOW, .val = -6 };
+    assert(s1_proto_apply_param(&mix2, NULL, &ev, 0u, NULL));
+    ev.scope = S1_SCOPE_MASTER; ev.group = S1_PG_DUCK; ev.param = S1_P_DUCK_SRC; ev.val = 2;
+    assert(s1_proto_apply_param(&mix2, NULL, &ev, 0u, NULL));
+    uint8_t snap[S1_PKT_CH_SNAP_LEN];
+    assert(s1_proto_pack_ch_snapshot(snap, 0u, &mix2, &sched) == S1_PKT_CH_SNAP_LEN);
+    assert((int8_t)snap[90] == -6);
+    assert(s1_proto_pack_master_snapshot(snap, &mix2, &sched, NULL, 0u, 1u) == S1_PKT_MST_SNAP_LEN);
+    assert(snap[22] == 2u);
+}
+
 int main(void) {
     test_fm1_descriptor();
     test_scheduler_round_robin();
@@ -3419,6 +3587,7 @@ int main(void) {
     test_mixer_fx_stress_and_headroom();
     test_mixer_optimizations();
     test_mixer_peak_hold_clip_and_slew();
+    test_mixer_eq_and_ducker();
     test_ui_controls_leds_and_screens();
     test_ui_mutes_scenes_rec_sel();
     test_store_persistence_and_usb_profiles();

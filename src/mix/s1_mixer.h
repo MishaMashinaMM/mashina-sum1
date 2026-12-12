@@ -80,6 +80,61 @@ typedef struct {
     volatile uint8_t low_cut;   /* 0=OFF, 1=80Hz, 2=120Hz, 3=180Hz */
 } s1_ch_in_t;
 
+/* Per-bus 3-band parametric/shelving EQ (-12..+12 dB, flat = 0) */
+typedef struct {
+    volatile int8_t  low_db;   /* -12..+12 dB (160 Hz shelf) */
+    volatile int8_t  mid_db;   /* -12..+12 dB (bell) */
+    volatile int8_t  hi_db;    /* -12..+12 dB (3.5 kHz shelf) */
+    volatile uint8_t mid_frq;  /* 0..255 -> 250 Hz..4.0 kHz (default 128 ~1.1 kHz) */
+} s1_eq_cfg_t;
+
+typedef struct {
+    int32_t lo_l, lo_r;
+    int32_t hi_l, hi_r;
+    int32_t mbp_l, mbp_r;
+    int32_t mlp_l, mlp_r;
+} s1_eq_state_t;
+
+/* Master talkover / sidechain ducker (audio on CH[src-1] ducks all other channels) */
+typedef struct {
+    volatile uint8_t src;     /* 0=OFF, 1..4=CH1..CH4 */
+    volatile uint8_t depth;   /* 0..255 -> 0..-24 dB (default 128 ~-12 dB) */
+    volatile uint8_t thresh;  /* 0..255 sensitivity (default 96) */
+    volatile uint8_t rel;     /* 0..255 -> 50 ms..1.5 s (default 96) */
+} s1_duck_cfg_t;
+
+#define S1_SCENE_COUNT     2u
+#define S1_SCENE_CH_FX_CNT (S1_FX_AFB) /* 15 creative FX (LP..CH); preserves Anti-FB & Input Strip */
+
+typedef struct {
+    uint8_t level;
+    int8_t  pan;
+    uint8_t mute;
+    uint8_t solo;
+    int8_t  low_db;
+    int8_t  mid_db;
+    int8_t  hi_db;
+    uint8_t mid_frq;
+    uint8_t fx[S1_SCENE_CH_FX_CNT][S1_FX_PARAMS];
+} s1_scene_ch_t;
+
+typedef struct {
+    uint8_t       valid;
+    uint8_t       master_trim;
+    int8_t        master_pan;
+    uint8_t       master_mute;
+    uint8_t       master_lim;
+    uint8_t       master_mono;
+    uint8_t       song_root;
+    uint8_t       song_scale;
+    int8_t        low_db;
+    int8_t        mid_db;
+    int8_t        hi_db;
+    uint8_t       mid_frq;
+    uint8_t       master_fx[S1_FX_MASTER_COUNT][S1_FX_PARAMS];
+    s1_scene_ch_t ch[S1_MAX_CH];
+} s1_scene_t;
+
 /* 2nd-order all-pass state for Hilbert 90-degree quadrature splitter */
 typedef struct {
     int32_t x1, x2, y1, y2;
@@ -169,6 +224,8 @@ typedef struct {
     s1_ch_in_t        in_cfg;
     int32_t           in_lc_l;
     int32_t           in_lc_r;
+    s1_eq_cfg_t       eq;
+    s1_eq_state_t     eq_st;
 
     /* Per-channel Anti-Feedback DSP state (W12 AFB FX) */
     s1_afb_state_t    afb_st;
@@ -209,6 +266,12 @@ typedef struct {
     volatile uint8_t  song_scale;   /* 0..S1_VOC_SCL_COUNT-1 (Global Song Scale, EDIT Master K2) */
     volatile uint8_t  master_lim;   /* 0..255 soft-limiter drive/glue (EDIT Master K3) */
     volatile uint8_t  master_mono;  /* 0=ST, 1=MONO sum (EDIT Master K4) */
+    s1_eq_cfg_t       master_eq;
+    s1_eq_state_t     master_eq_st;
+    s1_duck_cfg_t     duck;
+    int32_t           duck_env;
+    int32_t           duck_gain_q15;
+    volatile uint8_t  duck_active;
 
     /* Master BPM clock (synced to USB-MIDI Clock + rhythmic FX) */
     volatile uint16_t bpm;          /* 40..240 BPM (default 120) */
@@ -252,6 +315,8 @@ typedef struct {
 void s1_mixer_init(s1_mixer_t *m);
 void s1_mixer_reset_fx_slot(s1_fx_slot_t *slot, uint8_t fx_id);
 void s1_mixer_reset_ch_in(s1_ch_in_t *in);
+void s1_mixer_reset_eq(s1_eq_cfg_t *eq);
+void s1_mixer_reset_duck(s1_duck_cfg_t *d);
 void s1_mixer_reset_fx(s1_mixer_t *m, int8_t ch_or_master, uint8_t fx_id);
 void s1_mixer_reset_channel(s1_mixer_t *m, uint8_t idx);
 void s1_mixer_reset_master(s1_mixer_t *m);
@@ -289,5 +354,7 @@ const char *s1_fx_param_name(uint8_t fx_id, uint8_t param_idx);
 void s1_fx_format_param(uint8_t fx_id, uint8_t param_idx, uint8_t val, char *out, size_t cap);
 const char *s1_in_mode_name(uint8_t mode);
 const char *s1_low_cut_name(uint8_t lc);
+void s1_eq_format_frq(uint8_t frq, char *out, size_t cap);
+void s1_duck_format_rel(uint8_t rel, char *out, size_t cap);
 
 #endif /* S1_MIXER_H */

@@ -54,7 +54,9 @@ typedef enum {
     S1_PG_FX     = 2u,
     S1_PG_VOC    = 3u,
     S1_PG_GLO    = 4u,
-    S1_PG_ACTION = 5u
+    S1_PG_ACTION = 5u,
+    S1_PG_EQ     = 6u,
+    S1_PG_DUCK   = 7u
 } s1_param_group_t;
 
 /* Strip parameter IDs */
@@ -79,6 +81,22 @@ enum {
     S1_P_IN_MODE   = 1u,
     S1_P_IN_PHASE  = 2u,
     S1_P_IN_LOWCUT = 3u
+};
+
+/* 3-Band EQ parameter IDs (Master & CH 0..3) */
+enum {
+    S1_P_EQ_LOW = 0u,
+    S1_P_EQ_MID = 1u,
+    S1_P_EQ_FRQ = 2u,
+    S1_P_EQ_HI  = 3u
+};
+
+/* Master Talkover Ducker parameter IDs (scope = S1_SCOPE_MASTER) */
+enum {
+    S1_P_DUCK_SRC = 0u,
+    S1_P_DUCK_DEP = 1u,
+    S1_P_DUCK_THR = 2u,
+    S1_P_DUCK_REL = 3u
 };
 
 /* Vocoder parameter IDs (CH 0..3) */

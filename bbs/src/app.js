@@ -1,8 +1,8 @@
 import {
   FX_META, IN_MODES, LOW_CUTS,
-  PARAM_GROUP, PKT_TYPE, P_ACT, P_GLO, P_IN, P_STRIP, P_VOC, SCOPE,
+  PARAM_GROUP, PKT_TYPE, P_ACT, P_DUCK, P_EQ, P_GLO, P_IN, P_STRIP, P_VOC, SCOPE,
   VOC_CARRIERS, VOC_CHORDS, VOC_ROOTS, VOC_SCALES, WHITE_KEY_LABELS,
-  createDefaultState, formatFxParam, formatPan,
+  createDefaultState, formatDuckRel, formatEqFrq, formatFxParam, formatPan,
 } from './protocol.js';
 import { Fm1Transport } from './io.js';
 
@@ -206,6 +206,23 @@ function applyRemoteParam(d) {
       renderChannelVocoder(k);
     }
     syncBusCollapseDom(sc);
+  } else if (g === PARAM_GROUP.EQ) {
+    const eq = sc === SCOPE.MASTER ? state.master.eq : (sc >= 0 && sc < 4 ? state.ch[sc].eq : null);
+    if (eq) {
+      if (p === P_EQ.LOW && draggingKey !== `eq-lo-${sc}`) eq.low = Math.max(-12, Math.min(12, v));
+      else if (p === P_EQ.MID && draggingKey !== `eq-md-${sc}`) eq.mid = Math.max(-12, Math.min(12, v));
+      else if (p === P_EQ.FRQ && draggingKey !== `eq-fq-${sc}`) eq.frq = Math.max(0, Math.min(255, v));
+      else if (p === P_EQ.HI && draggingKey !== `eq-hi-${sc}`) eq.hi = Math.max(-12, Math.min(12, v));
+      if (sc === SCOPE.MASTER) syncMasterStripDom();
+      else syncChannelStripDom(sc);
+    }
+  } else if (g === PARAM_GROUP.DUCK && sc === SCOPE.MASTER) {
+    const dk = state.master.duck;
+    if (p === P_DUCK.SRC) dk.src = Math.max(0, Math.min(4, v));
+    else if (p === P_DUCK.DEP && draggingKey !== 'dk-dep') dk.dep = Math.max(0, Math.min(255, v));
+    else if (p === P_DUCK.THR && draggingKey !== 'dk-thr') dk.thr = Math.max(0, Math.min(255, v));
+    else if (p === P_DUCK.REL && draggingKey !== 'dk-rel') dk.rel = Math.max(0, Math.min(255, v));
+    syncMasterStripDom();
   }
 }
 
@@ -278,6 +295,8 @@ function handleIncomingPacket(pkt) {
       m.songRoot = s.songRoot;
       m.songScale = s.songScale;
       m.bpm = s.bpm;
+      if (s.eq) m.eq = s.eq;
+      if (s.duck) m.duck = s.duck;
       m.fx = s.fx;
       for (let i = 0; i < 13; i++) {
         if (s.fx[i][0] > 0) lastNonZeroAmt[4][i] = s.fx[i][0];
@@ -314,6 +333,7 @@ function handleIncomingPacket(pkt) {
       ch.hubPort = s.hubPort;
       ch.srcRate = s.srcRate;
       ch.voc = s.voc;
+      if (s.eq) ch.eq = s.eq;
       ch.fx = s.fx;
       for (let i = 0; i < 16; i++) {
         if (s.fx[i][0] > 0) lastNonZeroAmt[s.busId][i] = s.fx[i][0];
@@ -466,6 +486,20 @@ function buildChannelStrips() {
         </div>
       </div>
 
+      <div class="bus-eq-row">
+        <div class="in-cell"><label for="eq-lo-m">EQ Low <b id="eq-lo-val-m">0dB</b></label><input id="eq-lo-m" type="range" min="-12" max="12" value="0"></div>
+        <div class="in-cell"><label for="eq-md-m">EQ Mid <b id="eq-md-val-m">0dB</b></label><input id="eq-md-m" type="range" min="-12" max="12" value="0"></div>
+        <div class="in-cell"><label for="eq-fq-m">Mid Frq <b id="eq-fq-val-m">1.1K</b></label><input id="eq-fq-m" type="range" min="0" max="255" value="128"></div>
+        <div class="in-cell"><label for="eq-hi-m">EQ High <b id="eq-hi-val-m">0dB</b></label><input id="eq-hi-m" type="range" min="-12" max="12" value="0"></div>
+      </div>
+
+      <div class="bus-eq-row">
+        <div class="in-cell"><label for="dk-src">Talkover Ducker</label><select id="dk-src"><option value="0">OFF</option><option value="1">CH1</option><option value="2">CH2</option><option value="3">CH3</option><option value="4">CH4</option></select></div>
+        <div class="in-cell"><label for="dk-dep">Depth <b id="dk-dep-val">-12dB</b></label><input id="dk-dep" type="range" min="0" max="255" value="128"></div>
+        <div class="in-cell"><label for="dk-thr">Thresh <b id="dk-thr-val">38%</b></label><input id="dk-thr" type="range" min="0" max="255" value="96"></div>
+        <div class="in-cell"><label for="dk-rel">Release <b id="dk-rel-val">596ms</b></label><input id="dk-rel" type="range" min="0" max="255" value="96"></div>
+      </div>
+
       <div class="bus-fx-section">
         <div class="bus-fx-toolbar">
           <div class="row">
@@ -557,6 +591,13 @@ function buildChannelStrips() {
         </div>
 
         <div id="voc-slot-${i}" class="bus-voc-slot hidden"></div>
+
+        <div class="bus-eq-row">
+          <div class="in-cell"><label for="eq-lo-${i}">EQ Low <b id="eq-lo-val-${i}">0dB</b></label><input id="eq-lo-${i}" type="range" min="-12" max="12" value="0"></div>
+          <div class="in-cell"><label for="eq-md-${i}">EQ Mid <b id="eq-md-val-${i}">0dB</b></label><input id="eq-md-${i}" type="range" min="-12" max="12" value="0"></div>
+          <div class="in-cell"><label for="eq-fq-${i}">Mid Frq <b id="eq-fq-val-${i}">1.1K</b></label><input id="eq-fq-${i}" type="range" min="0" max="255" value="128"></div>
+          <div class="in-cell"><label for="eq-hi-${i}">EQ High <b id="eq-hi-val-${i}">0dB</b></label><input id="eq-hi-${i}" type="range" min="-12" max="12" value="0"></div>
+        </div>
 
         <div class="bus-fx-section">
           <div class="bus-fx-toolbar">
@@ -730,6 +771,31 @@ function wireChannelControls(ch) {
     transport.sendParam(ch, PARAM_GROUP.VOC, 0, P_VOC.KEY_OVR, c.voc.keyOvr ? 1 : 0);
   };
 
+  wireRangeDrag($(`eq-lo-${ch}`), `eq-lo-${ch}`, (val, fin) => {
+    c.eq.low = val;
+    $(`eq-lo-val-${ch}`).textContent = `${val > 0 ? '+' : ''}${val}dB`;
+    markDirtyLocal();
+    sendParamThrottled(`eq-lo-${ch}`, ch, PARAM_GROUP.EQ, 0, P_EQ.LOW, val, fin);
+  });
+  wireRangeDrag($(`eq-md-${ch}`), `eq-md-${ch}`, (val, fin) => {
+    c.eq.mid = val;
+    $(`eq-md-val-${ch}`).textContent = `${val > 0 ? '+' : ''}${val}dB`;
+    markDirtyLocal();
+    sendParamThrottled(`eq-md-${ch}`, ch, PARAM_GROUP.EQ, 0, P_EQ.MID, val, fin);
+  });
+  wireRangeDrag($(`eq-fq-${ch}`), `eq-fq-${ch}`, (val, fin) => {
+    c.eq.frq = val;
+    $(`eq-fq-val-${ch}`).textContent = formatEqFrq(val);
+    markDirtyLocal();
+    sendParamThrottled(`eq-fq-${ch}`, ch, PARAM_GROUP.EQ, 0, P_EQ.FRQ, val, fin);
+  });
+  wireRangeDrag($(`eq-hi-${ch}`), `eq-hi-${ch}`, (val, fin) => {
+    c.eq.hi = val;
+    $(`eq-hi-val-${ch}`).textContent = `${val > 0 ? '+' : ''}${val}dB`;
+    markDirtyLocal();
+    sendParamThrottled(`eq-hi-${ch}`, ch, PARAM_GROUP.EQ, 0, P_EQ.HI, val, fin);
+  });
+
   $(`fx-all-${ch}`).onclick = () => {
     busShowAllFx[ch] = !busShowAllFx[ch];
     $(`fx-all-${ch}`).classList.toggle('active', busShowAllFx[ch]);
@@ -786,6 +852,56 @@ function wireMasterControls() {
     $('mst-lim-val').textContent = `${Math.floor((val * 100 + 127) / 255)}%`;
     markDirtyLocal();
     sendParamThrottled('mst-lim', SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_LIM, val, fin);
+  });
+
+  wireRangeDrag($('eq-lo-m'), 'eq-lo--1', (val, fin) => {
+    m.eq.low = val;
+    $('eq-lo-val-m').textContent = `${val > 0 ? '+' : ''}${val}dB`;
+    markDirtyLocal();
+    sendParamThrottled('eq-lo--1', SCOPE.MASTER, PARAM_GROUP.EQ, 0, P_EQ.LOW, val, fin);
+  });
+  wireRangeDrag($('eq-md-m'), 'eq-md--1', (val, fin) => {
+    m.eq.mid = val;
+    $('eq-md-val-m').textContent = `${val > 0 ? '+' : ''}${val}dB`;
+    markDirtyLocal();
+    sendParamThrottled('eq-md--1', SCOPE.MASTER, PARAM_GROUP.EQ, 0, P_EQ.MID, val, fin);
+  });
+  wireRangeDrag($('eq-fq-m'), 'eq-fq--1', (val, fin) => {
+    m.eq.frq = val;
+    $('eq-fq-val-m').textContent = formatEqFrq(val);
+    markDirtyLocal();
+    sendParamThrottled('eq-fq--1', SCOPE.MASTER, PARAM_GROUP.EQ, 0, P_EQ.FRQ, val, fin);
+  });
+  wireRangeDrag($('eq-hi-m'), 'eq-hi--1', (val, fin) => {
+    m.eq.hi = val;
+    $('eq-hi-val-m').textContent = `${val > 0 ? '+' : ''}${val}dB`;
+    markDirtyLocal();
+    sendParamThrottled('eq-hi--1', SCOPE.MASTER, PARAM_GROUP.EQ, 0, P_EQ.HI, val, fin);
+  });
+
+  $('dk-src').onchange = (e) => {
+    m.duck.src = Number(e.target.value);
+    markDirtyLocal();
+    transport.sendParam(SCOPE.MASTER, PARAM_GROUP.DUCK, 0, P_DUCK.SRC, m.duck.src);
+  };
+  wireRangeDrag($('dk-dep'), 'dk-dep', (val, fin) => {
+    m.duck.dep = val;
+    const db = Math.floor((val * 24 + 127) / 255);
+    $('dk-dep-val').textContent = db ? `-${db}dB` : '0dB';
+    markDirtyLocal();
+    sendParamThrottled('dk-dep', SCOPE.MASTER, PARAM_GROUP.DUCK, 0, P_DUCK.DEP, val, fin);
+  });
+  wireRangeDrag($('dk-thr'), 'dk-thr', (val, fin) => {
+    m.duck.thr = val;
+    $('dk-thr-val').textContent = `${Math.floor((val * 100 + 127) / 255)}%`;
+    markDirtyLocal();
+    sendParamThrottled('dk-thr', SCOPE.MASTER, PARAM_GROUP.DUCK, 0, P_DUCK.THR, val, fin);
+  });
+  wireRangeDrag($('dk-rel'), 'dk-rel', (val, fin) => {
+    m.duck.rel = val;
+    $('dk-rel-val').textContent = formatDuckRel(val);
+    markDirtyLocal();
+    sendParamThrottled('dk-rel', SCOPE.MASTER, PARAM_GROUP.DUCK, 0, P_DUCK.REL, val, fin);
   });
 
   $('mst-mute').onclick = () => {
@@ -885,6 +1001,19 @@ function syncChannelStripDom(ch) {
   const koEl = $(`ch-keyovr-${ch}`);
   koEl.classList.toggle('active', c.voc.keyOvr);
   koEl.textContent = c.voc.keyOvr ? 'Key Link [KEY]: CH' : 'Key Link [KEY]: GLB';
+
+  const elo = $(`eq-lo-${ch}`);
+  if (elo && draggingKey !== `eq-lo-${ch}`) elo.value = c.eq.low;
+  $(`eq-lo-val-${ch}`).textContent = `${c.eq.low > 0 ? '+' : ''}${c.eq.low}dB`;
+  const emd = $(`eq-md-${ch}`);
+  if (emd && draggingKey !== `eq-md-${ch}`) emd.value = c.eq.mid;
+  $(`eq-md-val-${ch}`).textContent = `${c.eq.mid > 0 ? '+' : ''}${c.eq.mid}dB`;
+  const efq = $(`eq-fq-${ch}`);
+  if (efq && draggingKey !== `eq-fq-${ch}`) efq.value = c.eq.frq;
+  $(`eq-fq-val-${ch}`).textContent = formatEqFrq(c.eq.frq);
+  const ehi = $(`eq-hi-${ch}`);
+  if (ehi && draggingKey !== `eq-hi-${ch}`) ehi.value = c.eq.hi;
+  $(`eq-hi-val-${ch}`).textContent = `${c.eq.hi > 0 ? '+' : ''}${c.eq.hi}dB`;
 }
 
 function syncMasterBadgesOnly() {
@@ -913,6 +1042,31 @@ function syncMasterStripDom() {
   const limEl = $('mst-lim');
   if (limEl && draggingKey !== 'mst-lim') limEl.value = m.lim;
   $('mst-lim-val').textContent = `${Math.floor((m.lim * 100 + 127) / 255)}%`;
+
+  const elo = $('eq-lo-m');
+  if (elo && draggingKey !== 'eq-lo--1') elo.value = m.eq.low;
+  $('eq-lo-val-m').textContent = `${m.eq.low > 0 ? '+' : ''}${m.eq.low}dB`;
+  const emd = $('eq-md-m');
+  if (emd && draggingKey !== 'eq-md--1') emd.value = m.eq.mid;
+  $('eq-md-val-m').textContent = `${m.eq.mid > 0 ? '+' : ''}${m.eq.mid}dB`;
+  const efq = $('eq-fq-m');
+  if (efq && draggingKey !== 'eq-fq--1') efq.value = m.eq.frq;
+  $('eq-fq-val-m').textContent = formatEqFrq(m.eq.frq);
+  const ehi = $('eq-hi-m');
+  if (ehi && draggingKey !== 'eq-hi--1') ehi.value = m.eq.hi;
+  $('eq-hi-val-m').textContent = `${m.eq.hi > 0 ? '+' : ''}${m.eq.hi}dB`;
+
+  if ($('dk-src')) $('dk-src').value = String(m.duck.src);
+  const ddep = $('dk-dep');
+  if (ddep && draggingKey !== 'dk-dep') ddep.value = m.duck.dep;
+  const db = Math.floor((m.duck.dep * 24 + 127) / 255);
+  $('dk-dep-val').textContent = db ? `-${db}dB` : '0dB';
+  const dthr = $('dk-thr');
+  if (dthr && draggingKey !== 'dk-thr') dthr.value = m.duck.thr;
+  $('dk-thr-val').textContent = `${Math.floor((m.duck.thr * 100 + 127) / 255)}%`;
+  const drel = $('dk-rel');
+  if (drel && draggingKey !== 'dk-rel') drel.value = m.duck.rel;
+  $('dk-rel-val').textContent = formatDuckRel(m.duck.rel);
 }
 
 function syncFxPillsDom(scope) {
