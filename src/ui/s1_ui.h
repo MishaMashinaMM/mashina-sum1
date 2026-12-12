@@ -100,6 +100,7 @@ typedef struct {
     uint8_t        usb_in_host;      /* 1 = currently operating in USB Host mode, 0 = Device mode */
     uint8_t        usb_dev_conn;     /* 1 = PC host connected while in Device mode */
     uint8_t        usb_vbus;         /* 1 = external USB VBUS present */
+    uint8_t        ncm_ready;        /* 1 = USB CDC-NCM network ready on 192.168.8.1 */
     uint8_t        hub_found;
     uint8_t        hub_ports;
     uint8_t        probed;
@@ -114,6 +115,10 @@ typedef struct {
     int8_t         wifi_rssi;
     const char    *wifi_ip_str;
     const char    *wifi_err_str;
+
+    uint8_t        ble_enabled;      /* 1 = BLE-MIDI radio/advertising enabled */
+    uint8_t        ble_connected;    /* 1 = BLE-MIDI central subscribed & ready */
+    const char    *ble_name;         /* e.g. "SUM-1 A1B2" */
 
     uint8_t        battery_pct;      /* 0..100 */
     uint32_t       isr_max_us;

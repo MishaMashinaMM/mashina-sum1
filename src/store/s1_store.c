@@ -322,6 +322,7 @@ void s1_store_init(s1_store_t *st, const s1_store_io_t *io) {
     st->blob.master_trim     = 200u;
     st->blob.song_root_scale = (uint8_t)(0u | ((uint8_t)S1_VOC_SCL_MAJ << 4));
     st->blob.master_flags    = 0x80u;
+    st->ble_enabled          = 1u;
 }
 
 bool s1_store_load(s1_store_t *st) {
@@ -411,12 +412,14 @@ bool s1_store_load(s1_store_t *st) {
         st->active_sec        = 0u;
         st->active_slot       = 0u;
         st->profile_lru_clock = 0u;
+        st->ble_enabled       = 1u;
         return false;
     }
 
     st->has_valid   = 1u;
     st->active_sec  = best_sec;
     st->active_slot = best_slot;
+    st->ble_enabled = ((st->blob.master_flags & 0x80u) && (st->blob.master_flags & 0x02u)) ? 0u : 1u;
 
     uint32_t max_lru = 0u;
     for (uint8_t i = 0; i < S1_STORE_MAX_PROFILES; i++) {
@@ -693,7 +696,8 @@ static void s1_store_capture_master(s1_store_t *st, const s1_mixer_t *m) {
     st->blob.master_mute     = m->master_mute ? 1u : 0u;
     st->blob.master_pan      = m->master_pan;
     st->blob.song_root_scale = (uint8_t)((m->song_root & 0x0Fu) | ((m->song_scale & 0x0Fu) << 4));
-    st->blob.master_flags    = (uint8_t)(0x80u | (m->master_mono ? 0x01u : 0x00u));
+    st->blob.master_flags    = (uint8_t)(0x80u | (m->master_mono ? 0x01u : 0x00u) |
+                                         (st->ble_enabled ? 0x00u : 0x02u));
     st->blob.master_lim      = m->master_lim;
     for (uint8_t f = 0; f < S1_FX_COUNT; f++) {
         for (uint8_t k = 0; k < S1_FX_PARAMS; k++) {
@@ -728,9 +732,11 @@ static uint32_t s1_store_live_sig(const s1_store_t *st, const s1_mixer_t *m, con
         m->master_lim
     };
     uint8_t pdirty = st ? st->profile_dirty : 0u;
+    uint8_t ble_en = st ? (st->ble_enabled ? 1u : 0u) : 1u;
     crc = s1_store_crc32_cont(crc, &bpm, sizeof(bpm));
     crc = s1_store_crc32_cont(crc, mhdr, sizeof(mhdr));
     crc = s1_store_crc32_cont(crc, &pdirty, 1u);
+    crc = s1_store_crc32_cont(crc, &ble_en, 1u);
     for (uint8_t f = 0; f < S1_FX_COUNT; f++) {
         uint8_t fp[S1_FX_PARAMS];
         for (uint8_t k = 0; k < S1_FX_PARAMS; k++) fp[k] = m->master_fx[f].p[k];
