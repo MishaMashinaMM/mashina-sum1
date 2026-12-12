@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "s1_dsp.h"
 
 #define S1_VOC_BANDS      12u
 #define S1_VOC_VOICES     4u
@@ -61,6 +62,31 @@ typedef struct {
     volatile uint8_t key_ovr; /* 0 = GLB (follow song key), 1 = CH override (default 0) */
 } s1_voc_cfg_t;
 
+/* Non-volatile snapshot of s1_voc_cfg_t for zero-reload block DSP */
+typedef struct {
+    uint8_t mix;
+    uint8_t carrier;
+    uint8_t root;
+    uint8_t scale;
+    uint8_t chord;
+    uint8_t release;
+    uint8_t key_ovr;
+    int8_t  octave;
+    int8_t  formant;
+} s1_voc_snap_t;
+
+S1_INL void s1_voc_snap_from_cfg(s1_voc_snap_t *dst, const s1_voc_cfg_t *src) {
+    dst->mix     = src->mix;
+    dst->carrier = src->carrier;
+    dst->root    = src->root;
+    dst->scale   = src->scale;
+    dst->chord   = src->chord;
+    dst->release = src->release;
+    dst->key_ovr = src->key_ovr;
+    dst->octave  = src->octave;
+    dst->formant = src->formant;
+}
+
 typedef struct {
     int32_t x1, x2;
     int32_t y1, y2;
@@ -95,6 +121,11 @@ void s1_voc_process_sample(s1_voc_state_t *st, const s1_voc_cfg_t *cfg,
                            const volatile uint8_t notes[S1_VOC_VOICES],
                            int32_t *sl, int32_t *sr);
 
+/* Block-wise RAM-resident vocoder processing on non-volatile snapshots */
+S1_RAMFN void s1_voc_process_block(s1_voc_state_t *st, const s1_voc_snap_t *cfg,
+                                   const uint8_t notes[S1_VOC_VOICES],
+                                   int32_t *bl, int32_t *br, uint32_t n);
+
 /* Map a 16-bit white-key mask into up to 4 MIDI note numbers (0 = inactive) */
 void s1_voc_build_notes(const s1_voc_cfg_t *cfg, uint16_t wkey_mask,
                         uint8_t last_wkey, uint8_t out_notes[S1_VOC_VOICES]);
@@ -103,10 +134,10 @@ void s1_voc_build_notes(const s1_voc_cfg_t *cfg, uint16_t wkey_mask,
 bool s1_voc_is_root_wkey(const s1_voc_cfg_t *cfg, uint8_t wkey_idx);
 
 /* 12-bit pitch-class mask (bit 0 = C .. bit 11 = B) for root + scale */
-uint16_t s1_voc_scale_mask(uint8_t root, uint8_t scale);
+S1_RAMFN uint16_t s1_voc_scale_mask(uint8_t root, uint8_t scale);
 
 /* Semitone offset (clamped -12..+12) for shifting base_midi by `steps` scale degrees */
-int8_t s1_voc_diatonic_shift(uint8_t base_midi, int8_t steps, uint8_t root, uint8_t scale);
+S1_RAMFN int8_t s1_voc_diatonic_shift(uint8_t base_midi, int8_t steps, uint8_t root, uint8_t scale);
 
 const char *s1_voc_carrier_name(uint8_t id);
 const char *s1_voc_root_name(uint8_t id);

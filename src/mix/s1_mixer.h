@@ -255,8 +255,14 @@ uint16_t s1_mixer_bus_fx_mask(const s1_mixer_t *m, int8_t ch_or_master);
 void s1_mixer_push_pcm(s1_mixer_t *m, uint8_t idx, const uint8_t *p, uint32_t n,
                        uint8_t channels, uint8_t subframe);
 
+/* Optional CPU1 parallel channel DSP hooks (installed by FM-1 platform at boot) */
+typedef void (*s1_c1_job_fn)(uint32_t arg);
+typedef int  (*s1_c1_run_fn)(s1_c1_job_fn fn, uint32_t arg);
+typedef int  (*s1_c1_wait_fn)(void);
+void s1_mixer_set_cpu1_hooks(s1_c1_run_fn run_fn, s1_c1_wait_fn wait_fn);
+
 /* Consumer (ALNK0 DAC ISR): resample, Anti-FB, stackable FX, mix into stereo Q23 buffer */
-void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames);
+S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames);
 
 /* Call periodically from UI loop (~30 Hz) to smoothly decay peak meters */
 void s1_mixer_meter_tick(s1_mixer_t *m);

@@ -40,13 +40,13 @@ static const uint16_t k_hann_q15[65] = {
         0u
 };
 
-static inline int32_t at_clamp32(int32_t v, int32_t lo, int32_t hi) {
+S1_INL int32_t at_clamp32(int32_t v, int32_t lo, int32_t hi) {
     if (v < lo) return lo;
     if (v > hi) return hi;
     return v;
 }
 
-static uint32_t at_log2_q12(uint32_t x) {
+static S1_RAMFN uint32_t at_log2_q12(uint32_t x) {
     if (x <= 1u) return 0u;
     uint32_t msb = 0u;
     uint32_t t = x;
@@ -64,13 +64,13 @@ static uint32_t at_log2_q12(uint32_t x) {
     return (msb << 12) + lo + (((hi - lo) * sub) >> 11);
 }
 
-uint32_t s1_at_shift_to_step_q16(int32_t shift_q8) {
+S1_RAMFN uint32_t s1_at_shift_to_step_q16(int32_t shift_q8) {
     int32_t s = at_clamp32(shift_q8, -3072, 3072);
     if (s == 0) return 65536u;
     int32_t oct = 0;
     while (s < 0)     { s += 3072; oct--; }
     while (s >= 3072) { s -= 3072; oct++; }
-    uint32_t pos_q12 = ((uint32_t)s * 4u) / 3u;
+    uint32_t pos_q12 = ((uint32_t)s * 87381u) >> 16;
     if (pos_q12 > 4095u) pos_q12 = 4095u;
     uint32_t idx = pos_q12 >> 6;
     uint32_t sub = pos_q12 & 63u;
@@ -82,7 +82,7 @@ uint32_t s1_at_shift_to_step_q16(int32_t shift_q8) {
     return val;
 }
 
-static int16_t quantize_scale_q8(int16_t det_q8, uint16_t mask, uint8_t prev_midi) {
+static S1_RAMFN int16_t quantize_scale_q8(int16_t det_q8, uint16_t mask, uint8_t prev_midi) {
     if (mask == 0u) mask = 0x0FFFu;
     int32_t base = ((int32_t)det_q8 + 128) >> 8;
     int32_t best_m = base;
@@ -107,7 +107,7 @@ static int16_t quantize_scale_q8(int16_t det_q8, uint16_t mask, uint8_t prev_mid
     return (int16_t)(best_m << 8);
 }
 
-static void at_relax_unvoiced(s1_at_state_t *st) {
+static S1_RAMFN void at_relax_unvoiced(s1_at_state_t *st) {
     st->voiced      = 0u;
     st->hold_frames = 0u;
     st->vibrato_cnt = 0u;
@@ -119,9 +119,9 @@ static void at_relax_unvoiced(s1_at_state_t *st) {
     st->step_q16    = s1_at_shift_to_step_q16(st->shift_q8);
 }
 
-static void at_analyze_frame(s1_at_state_t *st, s1_at_scratch_t *scr,
-                             const volatile uint8_t params[4],
-                             const s1_voc_cfg_t *voc) {
+static S1_RAMFN void at_analyze_frame(s1_at_state_t *st, s1_at_scratch_t *scr,
+                                      const uint8_t params[4],
+                                      const s1_voc_snap_t *voc) {
     uint16_t tau_min, tau_max;
     int8_t oct = voc ? voc->octave : 0;
     if (oct < 0) {
@@ -162,20 +162,26 @@ static void at_analyze_frame(s1_at_state_t *st, s1_at_scratch_t *scr,
             scr->d[tau] = 0u;
         } else {
             uint64_t num = (uint64_t)acc * (uint64_t)tau * 1024u;
-            uint32_t cmnd = (uint32_t)(num / running_sum);
+            uint64_t rsum = running_sum;
+            while ((num | rsum) > 0xFFFFFFFFULL) {
+                num >>= 1;
+                rsum >>= 1;
+            }
+            uint32_t cmnd = (rsum == 0u) ? 4096u : ((uint32_t)num / (uint32_t)rsum);
             scr->d[tau] = (cmnd > 4096u) ? 4096u : cmnd;
         }
     }
 
     uint16_t best_tau = 0u;
     uint32_t best_val = 4096u;
+    bool has_prev = (st->prev_tau_q4 > 0u);
+    uint32_t lo = has_prev ? (((uint32_t)st->prev_tau_q4 * 43691u) >> 16) : 0u;
+    uint32_t hi = has_prev ? (((uint32_t)st->prev_tau_q4 * 87381u) >> 16) : 0u;
     for (uint16_t tau = tau_min; tau <= tau_max; tau++) {
         uint32_t v = scr->d[tau];
         uint32_t thresh = 184u; /* 0.18 */
-        if (st->prev_tau_q4 > 0u) {
+        if (has_prev) {
             uint32_t t_q4 = (uint32_t)tau << 4;
-            uint32_t lo = (uint32_t)st->prev_tau_q4 * 2u / 3u;
-            uint32_t hi = (uint32_t)st->prev_tau_q4 * 4u / 3u;
             if (t_q4 >= lo && t_q4 <= hi) thresh = 225u; /* 0.22 continuity bonus */
         }
         if (v < thresh) {
@@ -335,7 +341,7 @@ static void at_analyze_frame(s1_at_state_t *st, s1_at_scratch_t *scr,
     st->last_cents       = (int8_t)at_clamp32(cents, -50, 50);
 }
 
-static inline int32_t at_read_ring_q16(const s1_at_state_t *st, uint32_t delay_q16) {
+S1_INL int32_t at_read_ring_q16(const s1_at_state_t *st, uint32_t delay_q16) {
     uint32_t int_d = delay_q16 >> 16;
     int32_t  frac  = (int32_t)((delay_q16 >> 8) & 255u);
     uint16_t idx0  = (uint16_t)((st->wr_pos - 1u - int_d) & S1_AT_RING_MASK);
@@ -345,9 +351,9 @@ static inline int32_t at_read_ring_q16(const s1_at_state_t *st, uint32_t delay_q
     return s0 + (((s1 - s0) * frac) >> 8);
 }
 
-int32_t s1_at_read_granular_22k(const s1_at_state_t *st, uint32_t *ph_q16,
-                                 uint32_t grain_len, uint32_t step_q16,
-                                 uint32_t base_delay_q16) {
+S1_RAMFN int32_t s1_at_read_granular_22k_fast(const s1_at_state_t *st, uint32_t *ph_q16,
+                                              uint32_t grain_len, uint32_t inv_g_q14,
+                                              uint32_t step_q16, uint32_t base_delay_q16) {
     if (!st || !ph_q16) return 0;
     uint32_t g_len = grain_len;
     if (g_len < 64u) g_len = 64u;
@@ -370,8 +376,8 @@ int32_t s1_at_read_granular_22k(const s1_at_state_t *st, uint32_t *ph_q16,
     int32_t sA = at_read_ring_q16(st, base_delay_q16 + dA);
     int32_t sB = at_read_ring_q16(st, base_delay_q16 + dB);
 
-    /* Position u in [0, 64*256) across grain_len using 32-bit math (dA>>8 < 512*256 = 131072) */
-    uint32_t u_q8 = ((dA >> 8) * 64u) / g_len;
+    /* Position u in [0, 64*256) across grain_len using precomputed reciprocal (zero per-sample div) */
+    uint32_t u_q8 = ((dA >> 8) * inv_g_q14) >> 14;
     uint32_t widx = u_q8 >> 8;
     if (widx >= 64u) widx = 63u;
     int32_t wfrac = (int32_t)(u_q8 & 255u);
@@ -384,10 +390,20 @@ int32_t s1_at_read_granular_22k(const s1_at_state_t *st, uint32_t *ph_q16,
     return at_clamp32(wet, -32767, 32767);
 }
 
-static int32_t at_push_ring_22k(s1_at_state_t *st, s1_at_scratch_t *scr,
-                                const volatile uint8_t params[4],
-                                const s1_voc_cfg_t *voc, int32_t mono_in,
-                                bool run_yin) {
+S1_RAMFN int32_t s1_at_read_granular_22k(const s1_at_state_t *st, uint32_t *ph_q16,
+                                         uint32_t grain_len, uint32_t step_q16,
+                                         uint32_t base_delay_q16) {
+    uint32_t g_len = grain_len;
+    if (g_len < 64u) g_len = 64u;
+    if (g_len > 512u) g_len = 512u;
+    uint32_t inv_g_q14 = (64u << 14) / g_len;
+    return s1_at_read_granular_22k_fast(st, ph_q16, g_len, inv_g_q14, step_q16, base_delay_q16);
+}
+
+S1_RAMFN int32_t s1_at_push_ring_22k_snap(s1_at_state_t *st, s1_at_scratch_t *scr,
+                                          const uint8_t params[4],
+                                          const s1_voc_snap_t *voc, int32_t mono_in,
+                                          bool run_yin) {
     int32_t x = at_clamp32(mono_in, -28000, 28000);
     st->dc_lp += (x - st->dc_lp) >> 7;
     int32_t x_ac = x - st->dc_lp;
@@ -409,23 +425,48 @@ static int32_t at_push_ring_22k(s1_at_state_t *st, s1_at_scratch_t *scr,
     return x_ac;
 }
 
-static int32_t at_step_22k(s1_at_state_t *st, s1_at_scratch_t *scr,
-                           const volatile uint8_t params[4],
-                           const s1_voc_cfg_t *voc, int32_t mono_in) {
-    int32_t x_ac = at_push_ring_22k(st, scr, params, voc, mono_in, true);
+S1_RAMFN int32_t s1_at_step_22k_fast(s1_at_state_t *st, s1_at_scratch_t *scr,
+                                     const uint8_t params[4],
+                                     const s1_voc_snap_t *voc, int32_t mono_in,
+                                     uint32_t *cached_g_len,
+                                     uint32_t *cached_inv_g_q14) {
+    int32_t x_ac = s1_at_push_ring_22k_snap(st, scr, params, voc, mono_in, true);
     if (st->filled < 512u || st->shift_q8 == 0) {
         return x_ac;
     }
-    return s1_at_read_granular_22k(st, &st->ph_q16, st->grain_len, st->step_q16, 0u);
+    uint32_t g_len = st->grain_len;
+    if (g_len < 64u) g_len = 64u;
+    if (g_len > 512u) g_len = 512u;
+    uint32_t inv_g;
+    if (cached_g_len && cached_inv_g_q14 && *cached_g_len == g_len) {
+        inv_g = *cached_inv_g_q14;
+    } else {
+        inv_g = (64u << 14) / g_len;
+        if (cached_g_len) *cached_g_len = g_len;
+        if (cached_inv_g_q14) *cached_inv_g_q14 = inv_g;
+    }
+    return s1_at_read_granular_22k_fast(st, &st->ph_q16, g_len, inv_g, st->step_q16, 0u);
+}
+
+S1_RAMFN void s1_at_feed_block(s1_at_state_t *st, s1_at_scratch_t *scr,
+                               const s1_voc_snap_t *voc,
+                               const int32_t *bl, const int32_t *br,
+                               uint32_t n, bool run_yin) {
+    if (!st || !scr || !bl || !br || n == 0u) return;
+    for (uint32_t i = 0u; i < n; i++) {
+        st->half_tick ^= 1u;
+        if (!st->half_tick) continue;
+        (void)s1_at_push_ring_22k_snap(st, scr, NULL, voc, (bl[i] + br[i]) >> 1, run_yin);
+    }
 }
 
 void s1_at_feed_sample(s1_at_state_t *st, s1_at_scratch_t *scr,
                        const s1_voc_cfg_t *voc,
                        int32_t sl, int32_t sr, bool run_yin) {
     if (!st || !scr) return;
-    st->half_tick ^= 1u;
-    if (!st->half_tick) return;
-    (void)at_push_ring_22k(st, scr, NULL, voc, (sl + sr) >> 1, run_yin);
+    s1_voc_snap_t v_snap;
+    if (voc) s1_voc_snap_from_cfg(&v_snap, voc);
+    S1_FAR(s1_at_feed_block)(st, scr, voc ? &v_snap : NULL, &sl, &sr, 1u, run_yin);
 }
 
 void s1_at_reset_state(s1_at_state_t *st) {
@@ -435,35 +476,54 @@ void s1_at_reset_state(s1_at_state_t *st) {
     st->step_q16  = 65536u;
 }
 
+S1_RAMFN void s1_at_process_block(s1_at_state_t *st, s1_at_scratch_t *scr,
+                                  const uint8_t params[4],
+                                  const s1_voc_snap_t *voc,
+                                  int32_t *bl, int32_t *br, uint32_t n) {
+    if (!st || !scr || !params || !bl || !br || n == 0u) return;
+    uint8_t mix = params[0];
+    if (mix == 0u) return;
+
+    int32_t mix_w = (int32_t)mix + ((int32_t)mix >> 7);
+    int32_t dry_w = 256 - mix_w;
+    uint32_t cached_g_len = 0u;
+    uint32_t cached_inv_g = 0u;
+
+    for (uint32_t i = 0u; i < n; i++) {
+        int32_t dry_l = bl[i];
+        int32_t dry_r = br[i];
+        int32_t wet;
+
+        st->half_tick ^= 1u;
+        if (st->half_tick) {
+            st->prev_out = st->cur_out;
+            st->cur_out  = s1_at_step_22k_fast(st, scr, params, voc, (dry_l + dry_r) >> 1,
+                                                 &cached_g_len, &cached_inv_g);
+            wet = st->cur_out;
+        } else {
+            wet = (st->prev_out + st->cur_out) >> 1;
+        }
+
+        if (mix == 255u) {
+            bl[i] = wet;
+            br[i] = wet;
+        } else {
+            bl[i] = (dry_l * dry_w + wet * mix_w) >> 8;
+            br[i] = (dry_r * dry_w + wet * mix_w) >> 8;
+        }
+    }
+}
+
 void s1_at_process_sample(s1_at_state_t *st, s1_at_scratch_t *scr,
                           const volatile uint8_t params[4],
                           const s1_voc_cfg_t *voc,
                           int32_t *sl, int32_t *sr) {
     if (!st || !scr || !params || !sl || !sr) return;
-    uint8_t mix = params[0];
-    if (mix == 0u) return;
-
-    int32_t dry_l = *sl;
-    int32_t dry_r = *sr;
-    int32_t wet;
-
-    st->half_tick ^= 1u;
-    if (st->half_tick) {
-        st->prev_out = st->cur_out;
-        st->cur_out  = at_step_22k(st, scr, params, voc, (dry_l + dry_r) >> 1);
-        wet = st->cur_out;
-    } else {
-        wet = (st->prev_out + st->cur_out) >> 1;
-    }
-
-    if (mix == 255u) {
-        *sl = wet;
-        *sr = wet;
-    } else {
-        int32_t dry_w = 255 - (int32_t)mix;
-        *sl = (dry_l * dry_w + wet * (int32_t)mix) / 255;
-        *sr = (dry_r * dry_w + wet * (int32_t)mix) / 255;
-    }
+    uint8_t p_snap[4];
+    for (uint8_t i = 0u; i < 4u; i++) p_snap[i] = params[i];
+    s1_voc_snap_t v_snap;
+    if (voc) s1_voc_snap_from_cfg(&v_snap, voc);
+    S1_FAR(s1_at_process_block)(st, scr, p_snap, voc ? &v_snap : NULL, sl, sr, 1u);
 }
 
 const char *s1_at_range_name(int8_t octave) {

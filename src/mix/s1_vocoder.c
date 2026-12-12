@@ -54,13 +54,13 @@ static const s1_voc_scl_def_t k_scales[S1_VOC_SCL_COUNT] = {
     {  6u, { 0u, 3u, 5u, 6u, 7u, 10u } }                             /* BLU */
 };
 
-static inline int32_t vclamp32(int32_t x, int32_t lo, int32_t hi) {
+S1_INL int32_t vclamp32(int32_t x, int32_t lo, int32_t hi) {
     if (x < lo) return lo;
     if (x > hi) return hi;
     return x;
 }
 
-static inline int32_t bq_bp_q14(s1_voc_bq_t *bq, uint8_t band, int32_t x) {
+S1_INL int32_t bq_bp_q14(s1_voc_bq_t *bq, uint8_t band, int32_t x) {
     int32_t y = ((int32_t)k_voc_b0[band] * (x - bq->x2)
                - (int32_t)k_voc_a1[band] * bq->y1
                - (int32_t)k_voc_a2[band] * bq->y2) >> 14;
@@ -72,7 +72,7 @@ static inline int32_t bq_bp_q14(s1_voc_bq_t *bq, uint8_t band, int32_t x) {
     return y;
 }
 
-static inline uint32_t lfsr_next(uint32_t s) {
+S1_INL uint32_t lfsr_next(uint32_t s) {
     s ^= s << 13;
     s ^= s >> 17;
     s ^= s << 5;
@@ -197,7 +197,7 @@ bool s1_voc_is_root_wkey(const s1_voc_cfg_t *cfg, uint8_t wkey_idx) {
     return (wkey_idx % k_scales[sidx].len) == 0u;
 }
 
-uint16_t s1_voc_scale_mask(uint8_t root, uint8_t scale) {
+S1_RAMFN uint16_t s1_voc_scale_mask(uint8_t root, uint8_t scale) {
     uint8_t sidx = (scale < S1_VOC_SCL_COUNT) ? scale : (uint8_t)S1_VOC_SCL_MAJ;
     const s1_voc_scl_def_t *sd = &k_scales[sidx];
     uint8_t r = (uint8_t)(root % 12u);
@@ -209,7 +209,7 @@ uint16_t s1_voc_scale_mask(uint8_t root, uint8_t scale) {
     return mask;
 }
 
-int8_t s1_voc_diatonic_shift(uint8_t base_midi, int8_t steps, uint8_t root, uint8_t scale) {
+S1_RAMFN int8_t s1_voc_diatonic_shift(uint8_t base_midi, int8_t steps, uint8_t root, uint8_t scale) {
     if (steps == 0) return 0;
     uint8_t sidx = (scale < S1_VOC_SCL_COUNT) ? scale : (uint8_t)S1_VOC_SCL_MAJ;
     const s1_voc_scl_def_t *sd = &k_scales[sidx];
@@ -249,9 +249,9 @@ int8_t s1_voc_diatonic_shift(uint8_t base_midi, int8_t steps, uint8_t root, uint
     return (int8_t)vclamp32(sh, -12, 12);
 }
 
-static int32_t synth_carrier_22k(s1_voc_state_t *st, uint8_t carrier,
-                                 const volatile uint8_t notes[S1_VOC_VOICES],
-                                 uint8_t v_rel_sh, int32_t *max_env_out) {
+static S1_RAMFN int32_t synth_carrier_22k(s1_voc_state_t *st, uint8_t carrier,
+                                          const uint8_t notes[S1_VOC_VOICES],
+                                          uint8_t v_rel_sh, int32_t *max_env_out) {
     uint32_t noise_u = lfsr_next(st->lfsr);
     st->lfsr = noise_u;
     int32_t noise = (int32_t)(int16_t)(noise_u & 0xFFFFu) >> 1; /* -16384..16383 */
@@ -293,7 +293,7 @@ static int32_t synth_carrier_22k(s1_voc_state_t *st, uint8_t carrier,
             st->phase2[v] += (inc >> 1);
             int32_t saw = (int32_t)(p1 >> 17) - 16384;
             int32_t sub = (st->phase2[v] & 0x80000000u) ? -14000 : 14000;
-            w = (saw * 2 + sub) / 3;
+            w = ((saw * 2 + sub) * 21845) >> 16;
             break;
         }
         case S1_VOC_CAR_SUP: {
@@ -335,9 +335,10 @@ static int32_t synth_carrier_22k(s1_voc_state_t *st, uint8_t carrier,
     return vclamp32((sum * k_voice_norm_q14[active_v]) >> 14, -24000, 24000);
 }
 
-static int32_t voc_step_22k(s1_voc_state_t *st, const s1_voc_cfg_t *cfg,
-                            const volatile uint8_t notes[S1_VOC_VOICES],
-                            int32_t mod_in) {
+static S1_RAMFN int32_t voc_step_22k(s1_voc_state_t *st, uint8_t carrier,
+                                     uint8_t rel_sh, uint8_t v_rel_sh, int32_t fmt,
+                                     const uint8_t notes[S1_VOC_VOICES],
+                                     int32_t mod_in) {
     int32_t mod = vclamp32(mod_in, -28000, 28000);
 
     /* Remove DC/hum and gate out idle mic room-noise floor */
@@ -353,7 +354,7 @@ static int32_t voc_step_22k(s1_voc_state_t *st, const s1_voc_cfg_t *cfg,
     } else if (st->mod_env >= 1400) {
         gate_tgt = 32768;
     } else {
-        gate_tgt = ((st->mod_env - 450) * 32768) / 950;
+        gate_tgt = vclamp32(((st->mod_env - 450) * 8829) >> 8, 0, 32768);
     }
     if (gate_tgt > st->gate_q15) {
         st->gate_q15 += ((gate_tgt - st->gate_q15) >> 6) + 1;
@@ -370,14 +371,8 @@ static int32_t voc_step_22k(s1_voc_state_t *st, const s1_voc_cfg_t *cfg,
     if (asib > st->sib_env) st->sib_env += (asib - st->sib_env) >> 4;
     else st->sib_env -= (st->sib_env - asib) >> 8;
 
-    uint8_t rel_p = cfg->release;
-    uint8_t rel_sh = (rel_p < 48u) ? 7u : (rel_p < 112u) ? 8u :
-                     (rel_p < 176u) ? 9u : (rel_p < 224u) ? 10u : 11u;
-    uint8_t v_rel_sh = (rel_p >= 192u) ? 11u : (rel_p >= 112u) ? 10u : 9u;
-    int32_t fmt = vclamp32((int32_t)cfg->formant, -3, 3);
-
     int32_t max_venv = 0;
-    int32_t car = synth_carrier_22k(st, cfg->carrier, notes, v_rel_sh, &max_venv);
+    int32_t car = synth_carrier_22k(st, carrier, notes, v_rel_sh, &max_venv);
 
     for (uint8_t b = 0; b < S1_VOC_BANDS; b++) {
         int32_t ym = bq_bp_q14(&st->mod_bq[b], b, mod_ac);
@@ -408,33 +403,55 @@ static int32_t voc_step_22k(s1_voc_state_t *st, const s1_voc_cfg_t *cfg,
     return vclamp32(acc, -32767, 32767);
 }
 
+S1_RAMFN void s1_voc_process_block(s1_voc_state_t *st, const s1_voc_snap_t *cfg,
+                                   const uint8_t notes[S1_VOC_VOICES],
+                                   int32_t *bl, int32_t *br, uint32_t n) {
+    if (!st || !cfg || !notes || !bl || !br || n == 0u) return;
+    uint8_t mix = cfg->mix;
+    if (mix == 0u) return;
+
+    uint8_t rel_p    = cfg->release;
+    uint8_t rel_sh   = (rel_p < 48u) ? 7u : (rel_p < 112u) ? 8u :
+                       (rel_p < 176u) ? 9u : (rel_p < 224u) ? 10u : 11u;
+    uint8_t v_rel_sh = (rel_p >= 192u) ? 11u : (rel_p >= 112u) ? 10u : 9u;
+    int32_t fmt      = vclamp32((int32_t)cfg->formant, -3, 3);
+    uint8_t carrier  = cfg->carrier;
+    int32_t mix_w    = (int32_t)mix + ((int32_t)mix >> 7);
+    int32_t dry_w    = 256 - mix_w;
+
+    for (uint32_t i = 0u; i < n; i++) {
+        int32_t dry_l = bl[i];
+        int32_t dry_r = br[i];
+        int32_t wet;
+
+        st->half_tick ^= 1u;
+        if (st->half_tick) {
+            st->prev_out = st->cur_out;
+            st->cur_out  = voc_step_22k(st, carrier, rel_sh, v_rel_sh, fmt, notes, (dry_l + dry_r) >> 1);
+            wet = st->cur_out;
+        } else {
+            wet = (st->prev_out + st->cur_out) >> 1;
+        }
+
+        if (mix == 255u) {
+            bl[i] = wet;
+            br[i] = wet;
+        } else {
+            bl[i] = (dry_l * dry_w + wet * mix_w) >> 8;
+            br[i] = (dry_r * dry_w + wet * mix_w) >> 8;
+        }
+    }
+}
+
 void s1_voc_process_sample(s1_voc_state_t *st, const s1_voc_cfg_t *cfg,
                            const volatile uint8_t notes[S1_VOC_VOICES],
                            int32_t *sl, int32_t *sr) {
     if (!st || !cfg || !notes || !sl || !sr) return;
-
-    int32_t dry_l = *sl;
-    int32_t dry_r = *sr;
-    int32_t wet;
-
-    st->half_tick ^= 1u;
-    if (st->half_tick) {
-        st->prev_out = st->cur_out;
-        st->cur_out  = voc_step_22k(st, cfg, notes, (dry_l + dry_r) >> 1);
-        wet = st->cur_out;
-    } else {
-        wet = (st->prev_out + st->cur_out) >> 1;
-    }
-
-    int32_t mix = (int32_t)cfg->mix;
-    if (mix == 255) {
-        *sl = wet;
-        *sr = wet;
-    } else if (mix > 0) {
-        int32_t dry_w = 255 - mix;
-        *sl = (dry_l * dry_w + wet * mix) / 255;
-        *sr = (dry_r * dry_w + wet * mix) / 255;
-    }
+    s1_voc_snap_t snap;
+    s1_voc_snap_from_cfg(&snap, cfg);
+    uint8_t nbuf[S1_VOC_VOICES];
+    for (uint8_t v = 0u; v < S1_VOC_VOICES; v++) nbuf[v] = notes[v];
+    S1_FAR(s1_voc_process_block)(st, &snap, nbuf, sl, sr, 1u);
 }
 
 const char *s1_voc_carrier_name(uint8_t id) {

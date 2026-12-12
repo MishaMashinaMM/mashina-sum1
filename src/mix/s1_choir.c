@@ -4,7 +4,7 @@
 #include "s1_choir.h"
 #include <string.h>
 
-static inline int32_t cho_clamp32(int32_t v, int32_t lo, int32_t hi) {
+S1_INL int32_t cho_clamp32(int32_t v, int32_t lo, int32_t hi) {
     if (v < lo) return lo;
     if (v > hi) return hi;
     return v;
@@ -32,8 +32,9 @@ const char *s1_cho_voicing_name(uint8_t id) {
     return (id < S1_CHO_VOI_COUNT) ? k_names[id] : "TRI";
 }
 
-static void cho_target_intervals(uint8_t voi, uint8_t base_midi,
-                                 const s1_voc_cfg_t *voc, int8_t iv_out[S1_CHO_VOICES]) {
+static S1_RAMFN void cho_target_intervals(uint8_t voi, uint8_t base_midi,
+                                          const s1_voc_snap_t *voc,
+                                          int8_t iv_out[S1_CHO_VOICES]) {
     uint8_t root  = voc ? voc->root  : 0u;
     uint8_t scale = voc ? voc->scale : (uint8_t)S1_VOC_SCL_MAJ;
 
@@ -82,35 +83,18 @@ static void cho_target_intervals(uint8_t voi, uint8_t base_midi,
     }
 }
 
-static void cho_step_22k(s1_cho_state_t *st, const s1_at_state_t *at,
-                         const volatile uint8_t params[4], uint8_t tune_mix,
-                         const s1_voc_cfg_t *voc, int32_t dry_mono) {
+static S1_RAMFN void cho_step_22k_fast(s1_cho_state_t *st, const s1_at_state_t *at,
+                                       uint8_t voi, int32_t mod,
+                                       const int8_t tgt_iv[S1_CHO_VOICES],
+                                       int32_t base_tune_shift,
+                                       int32_t det_depth, int32_t drift_amp,
+                                       int32_t width, const int32_t vgain[S1_CHO_VOICES],
+                                       uint32_t g_len, uint32_t inv_g_q14,
+                                       int32_t dry_mono) {
     if (at->filled < 512u) {
         st->cur_l = dry_mono;
         st->cur_r = dry_mono;
         return;
-    }
-
-    uint8_t voi = (uint8_t)(params[1] >> 5);
-    int32_t spr = (int32_t)params[2];
-    int32_t mod = (int32_t)params[3];
-
-    uint8_t base_midi = 60u;
-    if (at->voiced) {
-        if (tune_mix > 0u && at->last_target_midi > 0u) {
-            base_midi = at->last_target_midi;
-        } else {
-            int32_t bm = ((int32_t)at->det_note_q8 + 128) >> 8;
-            base_midi = (uint8_t)cho_clamp32(bm, 24, 108);
-        }
-    }
-
-    int8_t tgt_iv[S1_CHO_VOICES];
-    cho_target_intervals(voi, base_midi, voc, tgt_iv);
-
-    int32_t base_tune_shift = 0;
-    if (tune_mix > 0u) {
-        base_tune_shift = ((int32_t)at->shift_q8 * (int32_t)tune_mix) / 255;
     }
 
     /* Smooth unvoiced consonant ducking for interval voicings */
@@ -128,21 +112,6 @@ static void cho_step_22k(s1_cho_state_t *st, const s1_at_state_t *at,
     };
     static const int32_t k_stagger[S1_CHO_VOICES] = { 0, 180, 320, 440 };
     static const int32_t k_pan_base[S1_CHO_VOICES] = { -256, 256, -140, 140 };
-
-    int32_t vgain[S1_CHO_VOICES];
-    vgain[0] = 256;
-    vgain[1] = 256;
-    vgain[2] = (spr <= 64) ? 0 : ((spr >= 128) ? 256 : ((spr - 64) * 4));
-    vgain[3] = (spr <= 140) ? 0 : ((spr >= 210) ? 256 : (((spr - 140) * 256) / 70));
-
-    int32_t det_depth = (mod * 66) >> 8; /* up to +-26 cents */
-    if (voi == S1_CHO_VOI_UNI && det_depth < 8) det_depth = 8;
-    int32_t drift_amp = (mod * 28) >> 8; /* up to +-28 samples (~1.3 ms) */
-    int32_t width     = 48 + ((spr * 207) / 255); /* stereo spread 48..255 */
-
-    uint32_t g_len = at->grain_len;
-    if (g_len < 64u) g_len = 64u;
-    if (g_len > 384u) g_len = 384u;
 
     int32_t acc_l = 0, acc_r = 0;
     int32_t w_sum = 0;
@@ -169,7 +138,8 @@ static void cho_step_22k(s1_cho_state_t *st, const s1_at_state_t *at,
 
         int32_t d_samp = ((k_stagger[v] * mod) >> 8) + ((tri_q14 * drift_amp) >> 14);
         d_samp = cho_clamp32(d_samp, 0, 468);
-        int32_t vs = s1_at_read_granular_22k(at, &st->ph_q16[v], g_len, step_q16, (uint32_t)d_samp << 16);
+        int32_t vs = s1_at_read_granular_22k_fast(at, &st->ph_q16[v], g_len, inv_g_q14,
+                                                  step_q16, (uint32_t)d_samp << 16);
 
         int32_t g = vgain[v];
         if (tgt_iv[v] >= 10 || tgt_iv[v] <= -10) {
@@ -208,6 +178,171 @@ static void cho_step_22k(s1_cho_state_t *st, const s1_at_state_t *at,
     st->cur_r = cho_clamp32(st->lpf_r, -32767, 32767);
 }
 
+static S1_RAMFN uint8_t cho_compute_base_midi(const s1_at_state_t *at, uint8_t tune_mix) {
+    uint8_t base_midi = 60u;
+    if (at->voiced) {
+        if (tune_mix > 0u && at->last_target_midi > 0u) {
+            base_midi = at->last_target_midi;
+        } else {
+            int32_t bm = ((int32_t)at->det_note_q8 + 128) >> 8;
+            base_midi = (uint8_t)cho_clamp32(bm, 24, 108);
+        }
+    }
+    return base_midi;
+}
+
+static S1_RAMFN void cho_step_22k_snap(s1_cho_state_t *st, const s1_at_state_t *at,
+                                       const uint8_t params[4], uint8_t tune_mix,
+                                       const s1_voc_snap_t *voc, int32_t dry_mono) {
+    uint8_t voi = (uint8_t)(params[1] >> 5);
+    int32_t spr = (int32_t)params[2];
+    int32_t mod = (int32_t)params[3];
+
+    uint8_t base_midi = cho_compute_base_midi(at, tune_mix);
+    int8_t tgt_iv[S1_CHO_VOICES];
+    cho_target_intervals(voi, base_midi, voc, tgt_iv);
+
+    int32_t tun_mix_w = (int32_t)tune_mix + ((int32_t)tune_mix >> 7);
+    int32_t base_tune_shift = (tune_mix > 0u) ? (((int32_t)at->shift_q8 * tun_mix_w) >> 8) : 0;
+
+    int32_t vgain[S1_CHO_VOICES];
+    vgain[0] = 256;
+    vgain[1] = 256;
+    vgain[2] = (spr <= 64) ? 0 : ((spr >= 128) ? 256 : ((spr - 64) * 4));
+    vgain[3] = (spr <= 140) ? 0 : ((spr >= 210) ? 256 : (((spr - 140) * 936) >> 8));
+
+    int32_t det_depth = (mod * 66) >> 8;
+    if (voi == S1_CHO_VOI_UNI && det_depth < 8) det_depth = 8;
+    int32_t drift_amp = (mod * 28) >> 8;
+    int32_t width     = 48 + ((spr * 208) >> 8);
+
+    uint32_t g_len = at->grain_len;
+    if (g_len < 64u) g_len = 64u;
+    if (g_len > 384u) g_len = 384u;
+    uint32_t inv_g_q14 = (64u << 14) / g_len;
+
+    cho_step_22k_fast(st, at, voi, mod, tgt_iv, base_tune_shift,
+                      det_depth, drift_amp, width, vgain, g_len, inv_g_q14, dry_mono);
+}
+
+S1_RAMFN void s1_cho_process_with_at_block(s1_cho_state_t *st, s1_at_state_t *at,
+                                           s1_at_scratch_t *scr,
+                                           const uint8_t cho_p[4],
+                                           const uint8_t tun_p[4], bool tun_on,
+                                           const s1_voc_snap_t *voc,
+                                           int32_t *bl, int32_t *br, uint32_t n) {
+    if (!st || !at || !scr || !cho_p || !bl || !br || n == 0u) return;
+    uint8_t cho_mix = cho_p[0];
+    if (cho_mix == 0u) {
+        if (tun_on && tun_p) {
+            s1_at_process_block(at, scr, tun_p, voc, bl, br, n);
+        }
+        return;
+    }
+
+    st->active_seen = 1u;
+
+    uint8_t voi      = (uint8_t)(cho_p[1] >> 5);
+    bool    run_yin  = (voi != S1_CHO_VOI_UNI);
+    int32_t spr      = (int32_t)cho_p[2];
+    int32_t mod      = (int32_t)cho_p[3];
+    int32_t cho_mix_w = (int32_t)cho_mix + ((int32_t)cho_mix >> 7);
+    int32_t cho_dry_w = 256 - cho_mix_w;
+
+    uint8_t tun_mix   = (tun_on && tun_p) ? tun_p[0] : 0u;
+    int32_t tun_mix_w = (int32_t)tun_mix + ((int32_t)tun_mix >> 7);
+    int32_t tun_dry_w = 256 - tun_mix_w;
+
+    int32_t vgain[S1_CHO_VOICES];
+    vgain[0] = 256;
+    vgain[1] = 256;
+    vgain[2] = (spr <= 64) ? 0 : ((spr >= 128) ? 256 : ((spr - 64) * 4));
+    vgain[3] = (spr <= 140) ? 0 : ((spr >= 210) ? 256 : (((spr - 140) * 936) >> 8));
+
+    int32_t det_depth = (mod * 66) >> 8;
+    if (voi == S1_CHO_VOI_UNI && det_depth < 8) det_depth = 8;
+    int32_t drift_amp = (mod * 28) >> 8;
+    int32_t width     = 48 + ((spr * 208) >> 8);
+
+    uint32_t at_cached_g_len = 0u, at_cached_inv_g = 0u;
+    uint32_t cho_cached_g_len = 0u, cho_cached_inv_g = 0u;
+    uint8_t  cached_base_midi = 255u;
+    int8_t   tgt_iv[S1_CHO_VOICES] = { 0, 0, 0, 0 };
+
+    for (uint32_t i = 0u; i < n; i++) {
+        int32_t sl = bl[i];
+        int32_t sr = br[i];
+
+        at->half_tick ^= 1u;
+        if (at->half_tick) {
+            if (tun_on) {
+                at->prev_out = at->cur_out;
+                at->cur_out  = s1_at_step_22k_fast(at, scr, tun_p, voc, (sl + sr) >> 1,
+                                                   &at_cached_g_len, &at_cached_inv_g);
+                int32_t twet = at->cur_out;
+                if (tun_mix == 255u) {
+                    sl = twet;
+                    sr = twet;
+                } else {
+                    sl = (sl * tun_dry_w + twet * tun_mix_w) >> 8;
+                    sr = (sr * tun_dry_w + twet * tun_mix_w) >> 8;
+                }
+            } else {
+                (void)s1_at_push_ring_22k_snap(at, scr, NULL, voc, (sl + sr) >> 1, run_yin);
+            }
+
+            uint8_t base_midi = cho_compute_base_midi(at, tun_mix);
+            if (base_midi != cached_base_midi) {
+                cached_base_midi = base_midi;
+                cho_target_intervals(voi, base_midi, voc, tgt_iv);
+            }
+            uint32_t g_len = at->grain_len;
+            if (g_len < 64u) g_len = 64u;
+            if (g_len > 384u) g_len = 384u;
+            if (g_len != cho_cached_g_len) {
+                cho_cached_g_len = g_len;
+                cho_cached_inv_g = (64u << 14) / g_len;
+            }
+            int32_t base_tune_shift = (tun_mix > 0u) ? (((int32_t)at->shift_q8 * tun_mix_w) >> 8) : 0;
+
+            st->prev_l = st->cur_l;
+            st->prev_r = st->cur_r;
+            cho_step_22k_fast(st, at, voi, mod, tgt_iv, base_tune_shift,
+                              det_depth, drift_amp, width, vgain,
+                              cho_cached_g_len, cho_cached_inv_g, (sl + sr) >> 1);
+            int32_t wet_l = st->cur_l;
+            int32_t wet_r = st->cur_r;
+            if (cho_mix == 255u) {
+                bl[i] = wet_l;
+                br[i] = wet_r;
+            } else {
+                bl[i] = (sl * cho_dry_w + wet_l * cho_mix_w) >> 8;
+                br[i] = (sr * cho_dry_w + wet_r * cho_mix_w) >> 8;
+            }
+        } else {
+            if (tun_on) {
+                int32_t twet = (at->prev_out + at->cur_out) >> 1;
+                if (tun_mix == 255u) {
+                    sl = twet;
+                    sr = twet;
+                } else {
+                    sl = (sl * tun_dry_w + twet * tun_mix_w) >> 8;
+                    sr = (sr * tun_dry_w + twet * tun_mix_w) >> 8;
+                }
+            }
+            int32_t wet_l = (st->prev_l + st->cur_l) >> 1;
+            int32_t wet_r = (st->prev_r + st->cur_r) >> 1;
+            if (cho_mix == 255u) {
+                bl[i] = wet_l;
+                br[i] = wet_r;
+            } else {
+                bl[i] = (sl * cho_dry_w + wet_l * cho_mix_w) >> 8;
+                br[i] = (sr * cho_dry_w + wet_r * cho_mix_w) >> 8;
+            }
+        }
+    }
+}
+
 void s1_cho_process_sample(s1_cho_state_t *st, const s1_at_state_t *at,
                            const volatile uint8_t params[4],
                            uint8_t tune_mix, const s1_voc_cfg_t *voc,
@@ -222,9 +357,13 @@ void s1_cho_process_sample(s1_cho_state_t *st, const s1_at_state_t *at,
     int32_t wet_l, wet_r;
 
     if (at->half_tick) {
+        uint8_t p_snap[4];
+        for (uint8_t i = 0u; i < 4u; i++) p_snap[i] = params[i];
+        s1_voc_snap_t v_snap;
+        if (voc) s1_voc_snap_from_cfg(&v_snap, voc);
         st->prev_l = st->cur_l;
         st->prev_r = st->cur_r;
-        cho_step_22k(st, at, params, tune_mix, voc, (dry_l + dry_r) >> 1);
+        S1_FAR(cho_step_22k_snap)(st, at, p_snap, tune_mix, voc ? &v_snap : NULL, (dry_l + dry_r) >> 1);
         wet_l = st->cur_l;
         wet_r = st->cur_r;
     } else {
@@ -236,8 +375,9 @@ void s1_cho_process_sample(s1_cho_state_t *st, const s1_at_state_t *at,
         *sl = wet_l;
         *sr = wet_r;
     } else {
-        int32_t dry_w = 255 - (int32_t)mix;
-        *sl = (dry_l * dry_w + wet_l * (int32_t)mix) / 255;
-        *sr = (dry_r * dry_w + wet_r * (int32_t)mix) / 255;
+        int32_t mix_w = (int32_t)mix + ((int32_t)mix >> 7);
+        int32_t dry_w = 256 - mix_w;
+        *sl = (dry_l * dry_w + wet_l * mix_w) >> 8;
+        *sr = (dry_r * dry_w + wet_r * mix_w) >> 8;
     }
 }

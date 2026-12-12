@@ -5,11 +5,11 @@
 
 _Static_assert(sizeof(s1_mixer_t) < 92000u, "s1_mixer_t must fit FM-1 SRAM budget");
 
-static inline int32_t clamp32(int32_t v, int32_t lo, int32_t hi) {
+S1_INL int32_t clamp32(int32_t v, int32_t lo, int32_t hi) {
     return (v < lo) ? lo : ((v > hi) ? hi : v);
 }
 
-static inline uint16_t abs16(int32_t v) {
+S1_INL uint16_t abs16(int32_t v) {
     if (v < 0) v = -v;
     return (uint16_t)(v > 32767 ? 32767 : v);
 }
@@ -27,7 +27,7 @@ static const uint16_t k_sin_q15[65] = {
     32767
 };
 
-static inline int32_t sin_q15(uint32_t ph32) {
+S1_INL int32_t sin_q15(uint32_t ph32) {
     uint32_t q   = ph32 >> 30;
     uint32_t idx = (ph32 >> 24) & 63u;
     uint32_t fr  = (ph32 >> 16) & 255u;
@@ -45,12 +45,12 @@ static inline int32_t sin_q15(uint32_t ph32) {
     return (q >= 2u) ? -s : s;
 }
 
-static inline int32_t cos_q15(uint32_t ph32) {
+S1_INL int32_t cos_q15(uint32_t ph32) {
     return sin_q15(ph32 + 0x40000000u);
 }
 
 /* Soft saturation curve on Q15 [-32768..32767] */
-static inline int32_t soft_clip_q15(int32_t x) {
+S1_INL int32_t soft_clip_q15(int32_t x) {
     if (x > 49152)  return 32767;
     if (x < -49152) return -32768;
     if (x <= 16384 && x >= -16384) return x;
@@ -62,29 +62,62 @@ static inline int32_t soft_clip_q15(int32_t x) {
 }
 
 /* Smooth soft limiter for final 24-bit Q23 DAC output [-8388608..+8388607] */
-static inline int32_t soft_clip_q23(int32_t x, uint8_t *clipped) {
+static const uint16_t k_recip_q15[33] = {
+    32768u, 31775u, 30840u, 29959u, 29127u, 28340u, 27594u, 26887u,
+    26214u, 25575u, 24966u, 24385u, 23831u, 23302u, 22795u, 22310u,
+    21845u, 21399u, 20972u, 20560u, 20165u, 19784u, 19418u, 19065u,
+    18725u, 18396u, 18079u, 17772u, 17476u, 17190u, 16913u, 16644u,
+    16384u
+};
+
+/* Approximate (num * 32768) / den for 0 <= num <= den (den > 0) without division */
+S1_INL uint32_t approx_div_q15(uint32_t num, uint32_t den) {
+    if (den == 0u || num >= den) return 32768u;
+    uint32_t msb = 0u;
+    uint32_t t = den;
+    if (t >= (1u << 16)) { t >>= 16; msb += 16u; }
+    if (t >= (1u << 8))  { t >>= 8;  msb += 8u;  }
+    if (t >= (1u << 4))  { t >>= 4;  msb += 4u;  }
+    if (t >= (1u << 2))  { t >>= 2;  msb += 2u;  }
+    if (t >= (1u << 1))  { msb += 1u; }
+    uint32_t norm = (msb >= 10u) ? (den >> (msb - 10u)) : (den << (10u - msb));
+    uint32_t frac = norm - 1024u;
+    uint32_t idx  = frac >> 5;
+    uint32_t sub  = frac & 31u;
+    uint32_t r0   = k_recip_q15[idx];
+    uint32_t r1   = k_recip_q15[idx + 1u];
+    uint32_t r    = r0 - (((r0 - r1) * sub) >> 5);
+    if (msb > 16u) {
+        num >>= (msb - 16u);
+        msb = 16u;
+    }
+    uint32_t res = (num * r) >> msb;
+    return (res > 32768u) ? 32768u : res;
+}
+
+S1_INL int32_t soft_clip_q23(int32_t x, uint8_t *clipped) {
     const int32_t knee = 6291456;
     const int32_t lim  = 8388607;
     int32_t ax = (x < 0) ? -x : x;
     if (ax <= knee) return x;
     if (clipped) *clipped = 1u;
     if (ax >= 24000000) return (x < 0) ? -lim : lim;
-    uint32_t num = (uint32_t)(ax - knee);
-    uint32_t den = num + 2097152u;
-    uint32_t add = ((num >> 4) * (2097151u >> 10)) / ((den >> 14) ? (den >> 14) : 1u);
-    int32_t y = knee + (int32_t)add;
+    uint32_t num  = (uint32_t)(ax - knee);
+    uint32_t den  = num + 2097152u;
+    uint32_t frac = approx_div_q15(num >> 9, den >> 9);
+    int32_t  y    = knee + (int32_t)(frac << 6);
     if (y > lim) y = lim;
     return (x < 0) ? -y : y;
 }
 
 /* Quadratic gain taper: level 0..255 -> Q15 gain (200 ~= 1.0 unity, 255 ~= +4.2 dB) */
-static inline int32_t level_to_gain_q15(uint8_t lvl) {
+S1_INL int32_t level_to_gain_q15(uint8_t lvl) {
     uint32_t sq = (uint32_t)lvl * (uint32_t)lvl;
     return (int32_t)((sq * 819u) >> 10);
 }
 
 /* 2nd-order all-pass step: y[n] = a*(x[n] - y[n-2]) + x[n-2] (a in Q15) */
-static inline int32_t ap2_step(s1_ap2_t *s, int32_t x, int32_t a_q15) {
+S1_INL int32_t ap2_step(s1_ap2_t *s, int32_t x, int32_t a_q15) {
     int32_t d = clamp32(x - s->y2, -65535, 65535);
     int32_t y = (((a_q15 >> 1) * d) >> 14) + s->x2;
     s->x2 = s->x1;
@@ -94,348 +127,412 @@ static inline int32_t ap2_step(s1_ap2_t *s, int32_t x, int32_t a_q15) {
     return y;
 }
 
-/* Per-channel Anti-Feedback stage:
- *   p[0] = AMT (0=OFF, 1..255 = wet intensity)
- *   p[1] = GAT (noise gate threshold; ducks idle room bleed by -36 dB)
- *   p[2] = SHF (Bode/Hilbert frequency shift 0..12 Hz; breaks acoustic phase lock)
- *   p[3] = HPF (rumble high-pass 60..300 Hz) */
-static void apply_afb_sample(const s1_fx_slot_t *cfg, s1_afb_state_t *st,
-                             int32_t *pl, int32_t *pr) {
+#define S1_BLOCK_FRAMES 64u
+
+typedef struct {
+    uint8_t p[S1_FX_PARAMS];
+} s1_fx_snap_t;
+
+typedef struct {
+    uint8_t  in_mode;
+    uint8_t  phase_inv;
+    uint8_t  lc_a;
+    int32_t  pre_gain_q12;
+} s1_ch_in_snap_t;
+
+/* Per-channel Anti-Feedback stage (block-wise in .ram_text) */
+static S1_RAMFN void apply_afb_block(const s1_fx_snap_t *cfg, s1_afb_state_t *st,
+                                     int32_t *bl, int32_t *br, uint32_t n) {
     uint8_t amt = cfg->p[0];
-    if (amt == 0u) return;
+    if (amt == 0u || n == 0u) return;
 
-    int32_t l = *pl, r = *pr;
-    int32_t dry_l = l, dry_r = r;
+    uint8_t  gat_p   = cfg->p[1];
+    uint8_t  shf_p   = cfg->p[2];
+    uint8_t  hpf_p   = cfg->p[3];
+    int32_t  hpf_a   = (hpf_p > 0u) ? (2 + ((int32_t)hpf_p >> 4)) : 0;
+    int32_t  thresh  = (int32_t)gat_p * 16;
+    uint32_t shf_inc = (uint32_t)shf_p * 4583u;
+    int32_t  w       = (int32_t)amt;
+    int32_t  d       = 255 - w;
 
-    /* 1. High-pass rumble cut (alpha ~4..24 in Q8 -> ~100..650 Hz gentle slope) */
-    uint8_t hpf_p = cfg->p[3];
-    if (hpf_p > 0u) {
-        int32_t a = 2 + ((int32_t)hpf_p >> 4); /* 2..17 */
-        st->hpf_l += ((l - st->hpf_l) * a) >> 8;
-        st->hpf_r += ((r - st->hpf_r) * a) >> 8;
-        l -= st->hpf_l;
-        r -= st->hpf_r;
-    }
+    for (uint32_t i = 0u; i < n; i++) {
+        int32_t l = bl[i], r = br[i];
+        int32_t dry_l = l, dry_r = r;
 
-    /* 2. Fast Noise Gate (prevents silent-room speaker bleed from starting feedback) */
-    uint8_t gat_p = cfg->p[1];
-    if (gat_p > 0u) {
-        int32_t pk = (l < 0 ? -l : l);
-        int32_t pr_abs = (r < 0 ? -r : r);
-        if (pr_abs > pk) pk = pr_abs;
-        if (pk > st->env) {
-            st->env += (pk - st->env) >> 4;   /* fast attack ~0.5 ms */
-        } else {
-            st->env += (pk - st->env) >> 10;  /* smooth release ~23 ms */
+        if (hpf_p > 0u) {
+            st->hpf_l += ((l - st->hpf_l) * hpf_a) >> 8;
+            st->hpf_r += ((r - st->hpf_r) * hpf_a) >> 8;
+            l -= st->hpf_l;
+            r -= st->hpf_r;
         }
-        int32_t thresh = (int32_t)gat_p * 16; /* 0..4080 Q15 (-60..-18 dBFS) */
-        int32_t tgt = (st->env >= thresh) ? 32768 : 512; /* open vs -36 dB floor */
-        if (tgt > st->gate_gain) {
-            st->gate_gain += (tgt - st->gate_gain) >> 5;
-        } else {
-            st->gate_gain += (tgt - st->gate_gain) >> 9;
+
+        if (gat_p > 0u) {
+            int32_t pk = (l < 0 ? -l : l);
+            int32_t pr_abs = (r < 0 ? -r : r);
+            if (pr_abs > pk) pk = pr_abs;
+            if (pk > st->env) {
+                st->env += (pk - st->env) >> 4;
+            } else {
+                st->env += (pk - st->env) >> 10;
+            }
+            int32_t tgt = (st->env >= thresh) ? 32768 : 512;
+            if (tgt > st->gate_gain) {
+                st->gate_gain += (tgt - st->gate_gain) >> 5;
+            } else {
+                st->gate_gain += (tgt - st->gate_gain) >> 9;
+            }
+            l = (l * st->gate_gain) >> 15;
+            r = (r * st->gate_gain) >> 15;
         }
-        l = (l * st->gate_gain) >> 15;
-        r = (r * st->gate_gain) >> 15;
-    }
 
-    /* 3. Bode/Hilbert upward frequency shifter (+0..12 Hz breaks feedback phase coherence) */
-    uint8_t shf_p = cfg->p[2];
-    if (shf_p > 0u) {
-        int32_t mono = (l + r) >> 1;
-        /* Olli Niemitalo 4-stage wideband 90-deg Hilbert coefficients (Q15) */
-        int32_t qa = ap2_step(&st->a2, ap2_step(&st->a1, mono, 5300), 24020);
-        int32_t i_sig = st->a_dly;
-        st->a_dly = qa;
-        int32_t q_sig = ap2_step(&st->b2, ap2_step(&st->b1, mono, 15709), 28712);
+        if (shf_p > 0u) {
+            int32_t mono = (l + r) >> 1;
+            int32_t qa = ap2_step(&st->a2, ap2_step(&st->a1, mono, 5300), 24020);
+            int32_t i_sig = st->a_dly;
+            st->a_dly = qa;
+            int32_t q_sig = ap2_step(&st->b2, ap2_step(&st->b1, mono, 15709), 28712);
 
-        st->osc_phase += (uint32_t)shf_p * 4583u; /* 0..12.0 Hz @ 44.1 kHz */
-        int32_t cs = cos_q15(st->osc_phase);
-        int32_t sn = sin_q15(st->osc_phase);
-        int32_t shifted = ((i_sig * cs) - (q_sig * sn)) >> 15;
-        /* Preserve stereo side difference lightly while shifting the mono feedback loop */
-        int32_t side = (l - r) >> 2;
-        l = clamp32(shifted + side, -32768, 32767);
-        r = clamp32(shifted - side, -32768, 32767);
-    }
+            st->osc_phase += shf_inc;
+            int32_t cs = cos_q15(st->osc_phase);
+            int32_t sn = sin_q15(st->osc_phase);
+            int32_t shifted = ((i_sig * cs) - (q_sig * sn)) >> 15;
+            int32_t side = (l - r) >> 2;
+            l = clamp32(shifted + side, -32768, 32767);
+            r = clamp32(shifted - side, -32768, 32767);
+        }
 
-    /* Dry/wet crossfade controlled by K1:AMT (255 = 100% processed) */
-    if (amt < 255u) {
-        int32_t w = (int32_t)amt;
-        int32_t d = 255 - w;
-        l = (dry_l * d + l * w) >> 8;
-        r = (dry_r * d + r * w) >> 8;
+        if (amt < 255u) {
+            l = (dry_l * d + l * w) >> 8;
+            r = (dry_r * d + r * w) >> 8;
+        }
+        bl[i] = l;
+        br[i] = r;
     }
-    *pl = l;
-    *pr = r;
 }
 
-/* Apply all 9 stackable 4-parameter FX to one stereo Q15 sample pair */
-static void apply_stack_fx(const s1_fx_slot_t fx[S1_FX_COUNT], s1_dsp_state_t *st,
-                           int32_t *pl, int32_t *pr, uint32_t beat_phase,
-                           int32_t *echo_send) {
-    int32_t l = clamp32(*pl, -65535, 65535), r = clamp32(*pr, -65535, 65535);
+/* Apply active stackable FX stages one stage per block (tight I-cache, hoisted coefficients) */
+static S1_RAMFN void apply_stack_fx_block(const s1_fx_snap_t fx[S1_FX_COUNT], uint16_t mask,
+                                          s1_dsp_state_t *st, int32_t *bl, int32_t *br,
+                                          uint32_t n, uint32_t bp_start, uint32_t beat_step,
+                                          int32_t *echo_blk) {
+    if (n == 0u) return;
+
+    for (uint32_t i = 0u; i < n; i++) {
+        bl[i] = clamp32(bl[i], -65535, 65535);
+        br[i] = clamp32(br[i], -65535, 65535);
+    }
 
     /* 1. LPF (AMT=cutoff sweep, RES=slope/feedback, DRV=warmth, MIX=wet/dry) */
-    if (fx[S1_FX_LPF].p[0] > 0u) {
+    if (mask & S1_FX_BIT(S1_FX_LPF)) {
         uint8_t amt = fx[S1_FX_LPF].p[0];
         uint8_t res = fx[S1_FX_LPF].p[1];
         uint8_t drv = fx[S1_FX_LPF].p[2];
         uint8_t mix = fx[S1_FX_LPF].p[3];
-        int32_t a = 240 - (((int32_t)amt * 233) >> 8); /* 240 (open) .. 8 (deep) */
+        int32_t a   = 240 - (((int32_t)amt * 233) >> 8);
         if (a < 6) a = 6;
-        int32_t in_l = l, in_r = r;
-        if (drv > 0u) {
-            int32_t g = 256 + (int32_t)drv * 2;
-            in_l = soft_clip_q15((in_l * g) >> 8);
-            in_r = soft_clip_q15((in_r * g) >> 8);
+        int32_t g   = 256 + (int32_t)drv * 2;
+        int32_t fb  = ((int32_t)res * 96) >> 8;
+        int32_t dw  = 255 - (int32_t)mix;
+        for (uint32_t i = 0u; i < n; i++) {
+            int32_t l = bl[i], r = br[i];
+            int32_t in_l = l, in_r = r;
+            if (drv > 0u) {
+                in_l = soft_clip_q15((in_l * g) >> 8);
+                in_r = soft_clip_q15((in_r * g) >> 8);
+            }
+            int32_t dl = clamp32(in_l - (((st->lp2_l - st->lp1_l) * fb) >> 8), -40000, 40000);
+            int32_t dr = clamp32(in_r - (((st->lp2_r - st->lp1_r) * fb) >> 8), -40000, 40000);
+            st->lp1_l += ((dl - st->lp1_l) * a) >> 8;
+            st->lp1_r += ((dr - st->lp1_r) * a) >> 8;
+            st->lp2_l += ((st->lp1_l - st->lp2_l) * a) >> 8;
+            st->lp2_r += ((st->lp1_r - st->lp2_r) * a) >> 8;
+            int32_t wl = (res > 64u) ? st->lp2_l : st->lp1_l;
+            int32_t wr = (res > 64u) ? st->lp2_r : st->lp1_r;
+            bl[i] = (l * dw + wl * (int32_t)mix) >> 8;
+            br[i] = (r * dw + wr * (int32_t)mix) >> 8;
         }
-        /* Subtle 2-pole resonant ladder approximation */
-        int32_t fb = ((int32_t)res * 96) >> 8; /* max 0.375 Q8 (always stable) */
-        int32_t dl = clamp32(in_l - (((st->lp2_l - st->lp1_l) * fb) >> 8), -40000, 40000);
-        int32_t dr = clamp32(in_r - (((st->lp2_r - st->lp1_r) * fb) >> 8), -40000, 40000);
-        st->lp1_l += ((dl - st->lp1_l) * a) >> 8;
-        st->lp1_r += ((dr - st->lp1_r) * a) >> 8;
-        st->lp2_l += ((st->lp1_l - st->lp2_l) * a) >> 8;
-        st->lp2_r += ((st->lp1_r - st->lp2_r) * a) >> 8;
-        int32_t wl = (res > 64u) ? st->lp2_l : st->lp1_l;
-        int32_t wr = (res > 64u) ? st->lp2_r : st->lp1_r;
-        l = (l * (255 - mix) + wl * mix) >> 8;
-        r = (r * (255 - mix) + wr * mix) >> 8;
     } else {
-        st->lp1_l = st->lp2_l = l;
-        st->lp1_r = st->lp2_r = r;
+        st->lp1_l = st->lp2_l = bl[n - 1u];
+        st->lp1_r = st->lp2_r = br[n - 1u];
     }
 
     /* 2. HPF (AMT=cutoff sweep, SLP=2-pole steepness, AIR=high boost, MIX=wet/dry) */
-    if (fx[S1_FX_HPF].p[0] > 0u) {
-        uint8_t amt = fx[S1_FX_HPF].p[0];
-        uint8_t slp = fx[S1_FX_HPF].p[1];
-        uint8_t air = fx[S1_FX_HPF].p[2];
-        uint8_t mix = fx[S1_FX_HPF].p[3];
-        int32_t a = 4 + (((int32_t)amt * 191) >> 8);
-        st->hp1_l += ((l - st->hp1_l) * a) >> 8;
-        st->hp1_r += ((r - st->hp1_r) * a) >> 8;
-        int32_t wl = l - st->hp1_l;
-        int32_t wr = r - st->hp1_r;
-        if (slp > 64u) {
-            st->hp2_l += ((wl - st->hp2_l) * a) >> 8;
-            st->hp2_r += ((wr - st->hp2_r) * a) >> 8;
-            int32_t wl2 = wl - st->hp2_l;
-            int32_t wr2 = wr - st->hp2_r;
-            wl = (wl * (255 - slp) + wl2 * slp) >> 8;
-            wr = (wr * (255 - slp) + wr2 * slp) >> 8;
+    if (mask & S1_FX_BIT(S1_FX_HPF)) {
+        uint8_t amt   = fx[S1_FX_HPF].p[0];
+        uint8_t slp   = fx[S1_FX_HPF].p[1];
+        uint8_t air   = fx[S1_FX_HPF].p[2];
+        uint8_t mix   = fx[S1_FX_HPF].p[3];
+        int32_t a     = 4 + (((int32_t)amt * 191) >> 8);
+        int32_t slp_d = 255 - (int32_t)slp;
+        int32_t dw    = 255 - (int32_t)mix;
+        for (uint32_t i = 0u; i < n; i++) {
+            int32_t l = bl[i], r = br[i];
+            st->hp1_l += ((l - st->hp1_l) * a) >> 8;
+            st->hp1_r += ((r - st->hp1_r) * a) >> 8;
+            int32_t wl = l - st->hp1_l;
+            int32_t wr = r - st->hp1_r;
+            if (slp > 64u) {
+                st->hp2_l += ((wl - st->hp2_l) * a) >> 8;
+                st->hp2_r += ((wr - st->hp2_r) * a) >> 8;
+                int32_t wl2 = wl - st->hp2_l;
+                int32_t wr2 = wr - st->hp2_r;
+                wl = (wl * slp_d + wl2 * (int32_t)slp) >> 8;
+                wr = (wr * slp_d + wr2 * (int32_t)slp) >> 8;
+            }
+            if (air > 0u) {
+                wl += (wl * (int32_t)air) >> 9;
+                wr += (wr * (int32_t)air) >> 9;
+            }
+            bl[i] = (l * dw + wl * (int32_t)mix) >> 8;
+            br[i] = (r * dw + wr * (int32_t)mix) >> 8;
         }
-        if (air > 0u) {
-            wl += (wl * (int32_t)air) >> 9;
-            wr += (wr * (int32_t)air) >> 9;
-        }
-        l = (l * (255 - mix) + wl * mix) >> 8;
-        r = (r * (255 - mix) + wr * mix) >> 8;
     } else {
-        st->hp1_l = st->hp2_l = l;
-        st->hp1_r = st->hp2_r = r;
+        st->hp1_l = st->hp2_l = bl[n - 1u];
+        st->hp1_r = st->hp2_r = br[n - 1u];
     }
 
     /* 3. CRUSH (AMT=mix, BIT=bitcrush depth, DEC=sample-rate decimation, TON=post-LPF) */
-    if (fx[S1_FX_CRUSH].p[0] > 0u) {
-        uint8_t amt = fx[S1_FX_CRUSH].p[0];
-        uint8_t bit = fx[S1_FX_CRUSH].p[1];
-        uint8_t dec = fx[S1_FX_CRUSH].p[2];
-        uint8_t ton = fx[S1_FX_CRUSH].p[3];
-        uint8_t hold_n = (uint8_t)(1u + (dec >> 4)); /* 1..16x downsample */
-        uint8_t shift  = (uint8_t)(((uint32_t)bit * 13u) >> 8); /* 0..12 bits dropped */
+    if (mask & S1_FX_BIT(S1_FX_CRUSH)) {
+        uint8_t amt    = fx[S1_FX_CRUSH].p[0];
+        uint8_t bit    = fx[S1_FX_CRUSH].p[1];
+        uint8_t dec    = fx[S1_FX_CRUSH].p[2];
+        uint8_t ton    = fx[S1_FX_CRUSH].p[3];
+        uint8_t hold_n = (uint8_t)(1u + (dec >> 4));
+        uint8_t shift  = (uint8_t)(((uint32_t)bit * 13u) >> 8);
         if (shift > 12u) shift = 12u;
-        int32_t mask   = ~((1 << shift) - 1);
-        if (++st->hold_cnt >= hold_n) {
-            st->hold_cnt = 0u;
-            st->hold_l = (int16_t)(clamp32(l, -32768, 32767) & mask);
-            st->hold_r = (int16_t)(clamp32(r, -32768, 32767) & mask);
+        int32_t qmask  = ~((1 << shift) - 1);
+        int32_t ta     = 16 + (((int32_t)ton * 241) >> 8);
+        int32_t dw     = 255 - (int32_t)amt;
+        for (uint32_t i = 0u; i < n; i++) {
+            int32_t l = bl[i], r = br[i];
+            if (++st->hold_cnt >= hold_n) {
+                st->hold_cnt = 0u;
+                st->hold_l = (int16_t)(clamp32(l, -32768, 32767) & qmask);
+                st->hold_r = (int16_t)(clamp32(r, -32768, 32767) & qmask);
+            }
+            int32_t wl = st->hold_l, wr = st->hold_r;
+            st->crs_lp_l += ((wl - st->crs_lp_l) * ta) >> 8;
+            st->crs_lp_r += ((wr - st->crs_lp_r) * ta) >> 8;
+            bl[i] = (l * dw + st->crs_lp_l * (int32_t)amt) >> 8;
+            br[i] = (r * dw + st->crs_lp_r * (int32_t)amt) >> 8;
         }
-        int32_t wl = st->hold_l, wr = st->hold_r;
-        int32_t ta = 16 + (((int32_t)ton * 241) >> 8);
-        st->crs_lp_l += ((wl - st->crs_lp_l) * ta) >> 8;
-        st->crs_lp_r += ((wr - st->crs_lp_r) * ta) >> 8;
-        l = (l * (255 - amt) + st->crs_lp_l * amt) >> 8;
-        r = (r * (255 - amt) + st->crs_lp_r * amt) >> 8;
     }
 
     /* 4. DRIVE (AMT=gain, TON=post tone, ASY=asymmetric bias, MIX=wet/dry) */
-    if (fx[S1_FX_DRIVE].p[0] > 0u) {
-        uint8_t amt = fx[S1_FX_DRIVE].p[0];
-        uint8_t ton = fx[S1_FX_DRIVE].p[1];
-        uint8_t asy = fx[S1_FX_DRIVE].p[2];
-        uint8_t mix = fx[S1_FX_DRIVE].p[3];
-        int32_t g    = 256 + (int32_t)amt * 4; /* 1.0x .. 5.0x */
-        int32_t bias = (int32_t)asy * 24;
-        int32_t wl = soft_clip_q15(((l * g) >> 8) + bias) - (bias >> 2);
-        int32_t wr = soft_clip_q15(((r * g) >> 8) + bias) - (bias >> 2);
-        int32_t ta = 24 + (((int32_t)ton * 233) >> 8);
-        st->drv_lp_l += ((wl - st->drv_lp_l) * ta) >> 8;
-        st->drv_lp_r += ((wr - st->drv_lp_r) * ta) >> 8;
-        l = (l * (255 - mix) + st->drv_lp_l * mix) >> 8;
-        r = (r * (255 - mix) + st->drv_lp_r * mix) >> 8;
+    if (mask & S1_FX_BIT(S1_FX_DRIVE)) {
+        uint8_t amt   = fx[S1_FX_DRIVE].p[0];
+        uint8_t ton   = fx[S1_FX_DRIVE].p[1];
+        uint8_t asy   = fx[S1_FX_DRIVE].p[2];
+        uint8_t mix   = fx[S1_FX_DRIVE].p[3];
+        int32_t g     = 256 + (int32_t)amt * 4;
+        int32_t bias  = (int32_t)asy * 24;
+        int32_t bias4 = bias >> 2;
+        int32_t ta    = 24 + (((int32_t)ton * 233) >> 8);
+        int32_t dw    = 255 - (int32_t)mix;
+        for (uint32_t i = 0u; i < n; i++) {
+            int32_t l = bl[i], r = br[i];
+            int32_t wl = soft_clip_q15(((l * g) >> 8) + bias) - bias4;
+            int32_t wr = soft_clip_q15(((r * g) >> 8) + bias) - bias4;
+            st->drv_lp_l += ((wl - st->drv_lp_l) * ta) >> 8;
+            st->drv_lp_r += ((wr - st->drv_lp_r) * ta) >> 8;
+            bl[i] = (l * dw + st->drv_lp_l * (int32_t)mix) >> 8;
+            br[i] = (r * dw + st->drv_lp_r * (int32_t)mix) >> 8;
+        }
     }
 
     /* 5. GATE (BPM-synced rhythmic chop: AMT=depth, DIV=1/4..1/32, DTY=duty, SMH=smooth) */
-    if (fx[S1_FX_GATE].p[0] > 0u) {
-        uint8_t amt = fx[S1_FX_GATE].p[0];
-        uint8_t div = fx[S1_FX_GATE].p[1] >> 6; /* 0=1/4, 1=1/8, 2=1/16, 3=1/32 */
-        uint8_t dty = fx[S1_FX_GATE].p[2];      /* 0..255 -> ~15..85% open */
-        uint8_t smh = fx[S1_FX_GATE].p[3];
-        uint32_t ph = (beat_phase >> (16u - div)) & 255u;
-        uint32_t open_w = 38u + (((uint32_t)dty * 180u) >> 8);
-        int32_t closed_lvl = (int32_t)(((uint32_t)(255u - amt) * 32896u) >> 8);
-        int32_t tgt = (ph < open_w) ? 32768 : closed_lvl;
-        int32_t sh  = 3 + (smh >> 6); /* 3..6 -> ~0.2..1.5 ms edge */
-        st->gate_env += (tgt - st->gate_env) >> sh;
-        int32_t ge = st->gate_env >> 1;
-        l = (l * ge) >> 14;
-        r = (r * ge) >> 14;
+    if (mask & S1_FX_BIT(S1_FX_GATE)) {
+        uint8_t  amt        = fx[S1_FX_GATE].p[0];
+        uint8_t  div        = fx[S1_FX_GATE].p[1] >> 6;
+        uint8_t  dty        = fx[S1_FX_GATE].p[2];
+        uint8_t  smh        = fx[S1_FX_GATE].p[3];
+        uint32_t open_w     = 38u + (((uint32_t)dty * 180u) >> 8);
+        int32_t  closed_lvl = (int32_t)(((uint32_t)(255u - amt) * 32896u) >> 8);
+        int32_t  sh         = 3 + (smh >> 6);
+        uint8_t  ph_sh      = (uint8_t)(16u - div);
+        uint32_t bp         = bp_start;
+        for (uint32_t i = 0u; i < n; i++) {
+            bp += beat_step;
+            uint32_t ph  = (bp >> ph_sh) & 255u;
+            int32_t  tgt = (ph < open_w) ? 32768 : closed_lvl;
+            st->gate_env += (tgt - st->gate_env) >> sh;
+            int32_t ge = st->gate_env >> 1;
+            bl[i] = (bl[i] * ge) >> 14;
+            br[i] = (br[i] * ge) >> 14;
+        }
     } else {
         st->gate_env = 32768;
     }
 
     /* 6. TREM (BPM auto-pan / tremolo: AMT=depth, DIV=1/2..1/16, PAN=spread, SHP=tri..sq) */
-    if (fx[S1_FX_TREM].p[0] > 0u) {
-        uint8_t amt = fx[S1_FX_TREM].p[0];
-        uint8_t div = fx[S1_FX_TREM].p[1] >> 6; /* 0=1/2, 1=1/4, 2=1/8, 3=1/16 */
-        uint8_t pan = fx[S1_FX_TREM].p[2];      /* 0=mono trem, 255=full ping-pong */
-        uint8_t shp = fx[S1_FX_TREM].p[3];
-        uint32_t ph = (beat_phase >> (17u - div)) & 255u;
-        int32_t tri = (ph < 128u) ? (int32_t)(ph * 2u) : (int32_t)((255u - ph) * 2u);
-        int32_t sq  = (ph < 128u) ? 255 : 0;
-        int32_t mod_l = (tri * (255 - shp) + sq * shp) >> 8;
-        int32_t mod_r = (mod_l * (255 - pan) + (255 - mod_l) * pan) >> 8;
-        int32_t gl = 256 - (((255 - mod_l) * (int32_t)amt) >> 8);
-        int32_t gr = 256 - (((255 - mod_r) * (int32_t)amt) >> 8);
-        l = (l * gl) >> 8;
-        r = (r * gr) >> 8;
+    if (mask & S1_FX_BIT(S1_FX_TREM)) {
+        uint8_t  amt   = fx[S1_FX_TREM].p[0];
+        uint8_t  div   = fx[S1_FX_TREM].p[1] >> 6;
+        uint8_t  pan   = fx[S1_FX_TREM].p[2];
+        uint8_t  shp   = fx[S1_FX_TREM].p[3];
+        uint8_t  ph_sh = (uint8_t)(17u - div);
+        int32_t  shp_d = 255 - (int32_t)shp;
+        int32_t  pan_d = 255 - (int32_t)pan;
+        uint32_t bp    = bp_start;
+        for (uint32_t i = 0u; i < n; i++) {
+            bp += beat_step;
+            uint32_t ph = (bp >> ph_sh) & 255u;
+            int32_t tri = (ph < 128u) ? (int32_t)(ph * 2u) : (int32_t)((255u - ph) * 2u);
+            int32_t sq  = (ph < 128u) ? 255 : 0;
+            int32_t mod_l = (tri * shp_d + sq * (int32_t)shp) >> 8;
+            int32_t mod_r = (mod_l * pan_d + (255 - mod_l) * (int32_t)pan) >> 8;
+            int32_t gl = 256 - (((255 - mod_l) * (int32_t)amt) >> 8);
+            int32_t gr = 256 - (((255 - mod_r) * (int32_t)amt) >> 8);
+            bl[i] = (bl[i] * gl) >> 8;
+            br[i] = (br[i] * gr) >> 8;
+        }
     }
 
     /* 7. MONO / WIDTH (AMT=mono collapse, BAS=bass mono, BAL=L/R balance, SID=width) */
-    if (fx[S1_FX_MONO].p[0] > 0u) {
-        uint8_t amt = fx[S1_FX_MONO].p[0];
-        uint8_t bas = fx[S1_FX_MONO].p[1];
-        uint8_t bal = fx[S1_FX_MONO].p[2];
-        int32_t mid = (l + r) >> 1;
-        int32_t side = (l - r) >> 1;
-        if (bas > 0u) {
-            int32_t a = 6 + (bas >> 4);
-            st->mono_lp_l += ((side - st->mono_lp_l) * a) >> 8;
-            side -= st->mono_lp_l; /* collapse low-end side to mono */
+    if (mask & S1_FX_BIT(S1_FX_MONO)) {
+        uint8_t amt   = fx[S1_FX_MONO].p[0];
+        uint8_t bas   = fx[S1_FX_MONO].p[1];
+        uint8_t bal   = fx[S1_FX_MONO].p[2];
+        int32_t a     = 6 + (bas >> 4);
+        int32_t amt_d = 255 - (int32_t)amt;
+        int32_t b     = (int32_t)bal - 128;
+        int32_t bal_l = (b > 0) ? (128 - b) : 128;
+        int32_t bal_r = (b < 0) ? (128 + b) : 128;
+        for (uint32_t i = 0u; i < n; i++) {
+            int32_t l = bl[i], r = br[i];
+            int32_t mid = (l + r) >> 1;
+            int32_t side = (l - r) >> 1;
+            if (bas > 0u) {
+                st->mono_lp_l += ((side - st->mono_lp_l) * a) >> 8;
+                side -= st->mono_lp_l;
+            }
+            side = (side * amt_d) >> 8;
+            l = mid + side;
+            r = mid - side;
+            if (b > 0)      l = (l * bal_l) >> 7;
+            else if (b < 0) r = (r * bal_r) >> 7;
+            bl[i] = l;
+            br[i] = r;
         }
-        side = (side * (255 - amt)) >> 8;
-        l = mid + side;
-        r = mid - side;
-        int32_t b = (int32_t)bal - 128;
-        if (b > 0)      l = (l * (128 - b)) >> 7;
-        else if (b < 0) r = (r * (128 + b)) >> 7;
     }
 
     /* 8. KILL / DJ CUT (AMT=cut depth, MOD=FULL/LOW/MID/HI, FRQ=crossover, MIX=wet) */
-    if (fx[S1_FX_KILL].p[0] > 0u) {
+    if (mask & S1_FX_BIT(S1_FX_KILL)) {
         uint8_t amt = fx[S1_FX_KILL].p[0];
-        uint8_t mod = fx[S1_FX_KILL].p[1] >> 6; /* 0=FULL, 1=LOW, 2=MID, 3=HIGH */
+        uint8_t mod = fx[S1_FX_KILL].p[1] >> 6;
         uint8_t frq = fx[S1_FX_KILL].p[2];
-        int32_t al = 12 + (frq >> 3); /* low split */
-        int32_t ah = 60 + (frq >> 1); /* high split */
+        int32_t al  = 12 + (frq >> 3);
+        int32_t ah  = 60 + (frq >> 1);
         if (ah > 220) ah = 220;
-        st->kill_lp_l += ((l - st->kill_lp_l) * al) >> 8;
-        st->kill_lp_r += ((r - st->kill_lp_r) * al) >> 8;
-        st->kill_hp_l += ((l - st->kill_hp_l) * ah) >> 8;
-        st->kill_hp_r += ((r - st->kill_hp_r) * ah) >> 8;
-        int32_t cut_l, cut_r;
-        if (mod == 0u)      { cut_l = l; cut_r = r; }                                    /* FULL */
-        else if (mod == 1u) { cut_l = st->kill_lp_l; cut_r = st->kill_lp_r; }            /* LOW */
-        else if (mod == 2u) { cut_l = st->kill_hp_l - st->kill_lp_l; cut_r = st->kill_hp_r - st->kill_lp_r; } /* MID */
-        else                { cut_l = l - st->kill_hp_l; cut_r = r - st->kill_hp_r; }    /* HIGH */
-        int32_t km = (int32_t)amt + ((int32_t)amt >> 7); /* 0..256 */
-        l -= (cut_l * km) >> 8;
-        r -= (cut_r * km) >> 8;
+        int32_t km  = (int32_t)amt + ((int32_t)amt >> 7);
+        for (uint32_t i = 0u; i < n; i++) {
+            int32_t l = bl[i], r = br[i];
+            st->kill_lp_l += ((l - st->kill_lp_l) * al) >> 8;
+            st->kill_lp_r += ((r - st->kill_lp_r) * al) >> 8;
+            st->kill_hp_l += ((l - st->kill_hp_l) * ah) >> 8;
+            st->kill_hp_r += ((r - st->kill_hp_r) * ah) >> 8;
+            int32_t cut_l, cut_r;
+            if (mod == 0u)      { cut_l = l; cut_r = r; }
+            else if (mod == 1u) { cut_l = st->kill_lp_l; cut_r = st->kill_lp_r; }
+            else if (mod == 2u) { cut_l = st->kill_hp_l - st->kill_lp_l; cut_r = st->kill_hp_r - st->kill_lp_r; }
+            else                { cut_l = l - st->kill_hp_l; cut_r = r - st->kill_hp_r; }
+            bl[i] = l - ((cut_l * km) >> 8);
+            br[i] = r - ((cut_r * km) >> 8);
+        }
     }
 
-    /* 9. ECHO send (SND=send level, DIV/FBK/TON handled by shared echo bus) */
-    if (echo_send && fx[S1_FX_ECHO].p[0] > 0u) {
-        int32_t mono = (l + r) >> 1;
-        *echo_send += (mono * (int32_t)fx[S1_FX_ECHO].p[0]) >> 8;
+    /* 9. ECHO send (Master bus send between KILL and COMP) */
+    if (echo_blk && (mask & S1_FX_BIT(S1_FX_ECHO))) {
+        int32_t snd = (int32_t)fx[S1_FX_ECHO].p[0];
+        for (uint32_t i = 0u; i < n; i++) {
+            int32_t mono = (bl[i] + br[i]) >> 1;
+            echo_blk[i] += (mono * snd) >> 8;
+        }
     }
-
-    /* 10. REVERB send handled at channel post-fader & Master bus */
 
     /* 11. COMP / PUMP (AMT=blend, THR=threshold, PMP=BPM sidechain duck, MUP=makeup gain) */
-    if (fx[S1_FX_COMP].p[0] > 0u) {
-        uint8_t amt   = fx[S1_FX_COMP].p[0];
-        uint8_t thr_p = fx[S1_FX_COMP].p[1];
-        uint8_t pmp_p = fx[S1_FX_COMP].p[2];
-        uint8_t mup_p = fx[S1_FX_COMP].p[3];
-
-        int32_t al = (l < 0) ? -l : l;
-        int32_t ar = (r < 0) ? -r : r;
-        int32_t pk = (al > ar) ? al : ar;
-        if (pk > st->comp_env) st->comp_env += (pk - st->comp_env) >> 4;
-        else                   st->comp_env += (pk - st->comp_env) >> 9;
-
-        int32_t thr = 24000 - (((int32_t)thr_p * 21500) >> 8);
+    if (mask & S1_FX_BIT(S1_FX_COMP)) {
+        uint8_t  amt   = fx[S1_FX_COMP].p[0];
+        uint8_t  thr_p = fx[S1_FX_COMP].p[1];
+        uint8_t  pmp_p = fx[S1_FX_COMP].p[2];
+        uint8_t  mup_p = fx[S1_FX_COMP].p[3];
+        int32_t  thr   = 24000 - (((int32_t)thr_p * 21500) >> 8);
         if (thr < 2500) thr = 2500;
-        int32_t tgt_g = 32768;
-        if (st->comp_env > thr && st->comp_env > 0) {
-            int32_t out_env = thr + ((st->comp_env - thr) >> 2); /* 4:1 ratio */
-            tgt_g = (int32_t)(((int64_t)out_env * 32768) / st->comp_env);
-        }
-        tgt_g = 32768 - (((32768 - tgt_g) * (int32_t)amt) >> 8);
-        if (tgt_g < st->comp_gain) st->comp_gain += (tgt_g - st->comp_gain) >> 4;
-        else                       st->comp_gain += (tgt_g - st->comp_gain) >> 8;
+        int32_t  mup_q8 = 256 + (((int32_t)mup_p * (int32_t)amt * 3) >> 8);
+        uint32_t bp     = bp_start;
+        for (uint32_t i = 0u; i < n; i++) {
+            bp += beat_step;
+            int32_t l = bl[i], r = br[i];
+            int32_t al = (l < 0) ? -l : l;
+            int32_t ar = (r < 0) ? -r : r;
+            int32_t pk = (al > ar) ? al : ar;
+            if (pk > st->comp_env) st->comp_env += (pk - st->comp_env) >> 4;
+            else                   st->comp_env += (pk - st->comp_env) >> 9;
 
-        int32_t mup_q8 = 256 + (((int32_t)mup_p * (int32_t)amt * 3) >> 8); /* 1.0x..4.0x */
-        int32_t pump_q8 = 256;
-        if (pmp_p > 0u) {
-            uint32_t ph  = (beat_phase >> 16) & 255u;
-            int32_t  inv = 255 - (int32_t)ph;
-            int32_t  dk  = ((int32_t)pmp_p * inv * inv) >> 16;
-            pump_q8 = 256 - ((dk * (int32_t)amt) >> 8);
-            if (pump_q8 < 16) pump_q8 = 16;
+            int32_t tgt_g = 32768;
+            if (st->comp_env > thr && st->comp_env > 0) {
+                int32_t out_env = thr + ((st->comp_env - thr) >> 2);
+                tgt_g = (int32_t)approx_div_q15((uint32_t)out_env, (uint32_t)st->comp_env);
+            }
+            tgt_g = 32768 - (((32768 - tgt_g) * (int32_t)amt) >> 8);
+            if (tgt_g < st->comp_gain) st->comp_gain += (tgt_g - st->comp_gain) >> 4;
+            else                       st->comp_gain += (tgt_g - st->comp_gain) >> 8;
+
+            int32_t pump_q8 = 256;
+            if (pmp_p > 0u) {
+                uint32_t ph  = (bp >> 16) & 255u;
+                int32_t  inv = 255 - (int32_t)ph;
+                int32_t  dk  = ((int32_t)pmp_p * inv * inv) >> 16;
+                pump_q8 = 256 - ((dk * (int32_t)amt) >> 8);
+                if (pump_q8 < 16) pump_q8 = 16;
+            }
+            int32_t gm    = (st->comp_gain * mup_q8) >> 8;
+            int32_t g_q15 = (gm * pump_q8) >> 8;
+            int32_t g_q12 = g_q15 >> 3;
+            bl[i] = soft_clip_q15((clamp32(l, -131071, 131071) * g_q12) >> 12);
+            br[i] = soft_clip_q15((clamp32(r, -131071, 131071) * g_q12) >> 12);
         }
-        int32_t g_q15 = (int32_t)(((int64_t)st->comp_gain * mup_q8 * pump_q8) >> 16);
-        l = soft_clip_q15((int32_t)(((int64_t)l * g_q15) >> 15));
-        r = soft_clip_q15((int32_t)(((int64_t)r * g_q15) >> 15));
     } else {
         st->comp_env  = 0;
         st->comp_gain = 32768;
     }
 
     /* 12. PHASER (4-stage stereo allpass: AMT=depth/mix, RAT=LFO rate, FBK=resonance, CLR=center) */
-    if (fx[S1_FX_PHASER].p[0] > 0u) {
-        uint8_t amt = fx[S1_FX_PHASER].p[0];
-        uint8_t rat = fx[S1_FX_PHASER].p[1];
-        uint8_t fbk = fx[S1_FX_PHASER].p[2];
-        uint8_t clr = fx[S1_FX_PHASER].p[3];
+    if (mask & S1_FX_BIT(S1_FX_PHASER)) {
+        uint8_t  amt     = fx[S1_FX_PHASER].p[0];
+        uint8_t  rat     = fx[S1_FX_PHASER].p[1];
+        uint8_t  fbk     = fx[S1_FX_PHASER].p[2];
+        uint8_t  clr     = fx[S1_FX_PHASER].p[3];
+        uint32_t lfo_inc = 14500u + (uint32_t)rat * 2250u;
+        int32_t  ctr     = 8000 + (((int32_t)clr * 16000) >> 8);
+        int32_t  fbk_q8  = ((int32_t)fbk * 180) >> 8;
+        int32_t  dw      = 255 - (int32_t)amt;
+        for (uint32_t i = 0u; i < n; i++) {
+            int32_t l = bl[i], r = br[i];
+            st->ph_lfo += lfo_inc;
+            int32_t lfo_l = (sin_q15(st->ph_lfo) + 32768) >> 1;
+            int32_t lfo_r = (sin_q15(st->ph_lfo + 0x40000000u) + 32768) >> 1;
+            int32_t a_l   = clamp32(ctr + (((lfo_l - 16384) * 11000) >> 14), 3276, 30500);
+            int32_t a_r   = clamp32(ctr + (((lfo_r - 16384) * 11000) >> 14), 3276, 30500);
 
-        st->ph_lfo += 14500u + (uint32_t)rat * 2250u;
-        int32_t lfo_l = (sin_q15(st->ph_lfo) + 32768) >> 1;
-        int32_t lfo_r = (sin_q15(st->ph_lfo + 0x40000000u) + 32768) >> 1;
-        int32_t ctr   = 8000 + (((int32_t)clr * 16000) >> 8);
-        int32_t a_l   = clamp32(ctr + (((lfo_l - 16384) * 11000) >> 14), 3276, 30500);
-        int32_t a_r   = clamp32(ctr + (((lfo_r - 16384) * 11000) >> 14), 3276, 30500);
-        int32_t fbk_q8 = ((int32_t)fbk * 180) >> 8;
+            int32_t xl = clamp32(l + ((st->ph_fb_l * fbk_q8) >> 8), -40000, 40000);
+            int32_t xr = clamp32(r + ((st->ph_fb_r * fbk_q8) >> 8), -40000, 40000);
+            for (uint8_t s = 0u; s < 4u; s++) {
+                int32_t vl = xl - ((a_l * st->ph_ap_l[s]) >> 15);
+                xl = st->ph_ap_l[s] + ((a_l * vl) >> 15);
+                st->ph_ap_l[s] = clamp32(vl, -45000, 45000);
 
-        int32_t xl = clamp32(l + ((st->ph_fb_l * fbk_q8) >> 8), -40000, 40000);
-        int32_t xr = clamp32(r + ((st->ph_fb_r * fbk_q8) >> 8), -40000, 40000);
-        for (uint8_t s = 0u; s < 4u; s++) {
-            int32_t vl = xl - ((a_l * st->ph_ap_l[s]) >> 15);
-            xl = st->ph_ap_l[s] + ((a_l * vl) >> 15);
-            st->ph_ap_l[s] = clamp32(vl, -45000, 45000);
-
-            int32_t vr = xr - ((a_r * st->ph_ap_r[s]) >> 15);
-            xr = st->ph_ap_r[s] + ((a_r * vr) >> 15);
-            st->ph_ap_r[s] = clamp32(vr, -45000, 45000);
+                int32_t vr = xr - ((a_r * st->ph_ap_r[s]) >> 15);
+                xr = st->ph_ap_r[s] + ((a_r * vr) >> 15);
+                st->ph_ap_r[s] = clamp32(vr, -45000, 45000);
+            }
+            st->ph_fb_l = clamp32(xl, -32768, 32767);
+            st->ph_fb_r = clamp32(xr, -32768, 32767);
+            int32_t wl = clamp32((l + xl) >> 1, -32768, 32767);
+            int32_t wr = clamp32((r + xr) >> 1, -32768, 32767);
+            bl[i] = (l * dw + wl * (int32_t)amt) >> 8;
+            br[i] = (r * dw + wr * (int32_t)amt) >> 8;
         }
-        st->ph_fb_l = clamp32(xl, -32768, 32767);
-        st->ph_fb_r = clamp32(xr, -32768, 32767);
-        int32_t wl = clamp32((l + xl) >> 1, -32768, 32767);
-        int32_t wr = clamp32((r + xr) >> 1, -32768, 32767);
-        l = (l * (255 - amt) + wl * amt) >> 8;
-        r = (r * (255 - amt) + wr * amt) >> 8;
     } else {
         for (uint8_t s = 0u; s < 4u; s++) {
             st->ph_ap_l[s] = 0;
@@ -444,158 +541,165 @@ static void apply_stack_fx(const s1_fx_slot_t fx[S1_FX_COUNT], s1_dsp_state_t *s
         st->ph_fb_l = 0;
         st->ph_fb_r = 0;
     }
-
-    *pl = l;
-    *pr = r;
 }
 
-static void reverb_process_sample(s1_reverb_t *rev, const s1_fx_slot_t *cfg,
-                                  int32_t rev_in, int32_t *out_l, int32_t *out_r) {
-    rev->half_tick ^= 1u;
-    if (rev->half_tick) {
-        rev->prev_l = rev->cur_l;
-        rev->prev_r = rev->cur_r;
+static S1_RAMFN void reverb_process_block(s1_reverb_t *rev, const s1_fx_snap_t *cfg,
+                                          const int32_t *rev_blk, int32_t *sum_l, int32_t *sum_r,
+                                          uint32_t n) {
+    if (n == 0u) return;
 
-        if (rev_in != 0) {
-            rev->tail_cnt = 66150u; /* ~3 s decay window @ 22.05 kHz */
-        } else if (rev->tail_cnt > 0u) {
-            rev->tail_cnt--;
+    static const uint16_t k_comb_len[4] = { 557u, 593u, 631u, 677u };
+    int16_t *const k_comb_buf[4] = { rev->c0, rev->c1, rev->c2, rev->c3 };
+
+    uint32_t pre_dly = 1u + (((uint32_t)cfg->p[3] * 990u) >> 8);
+    if (pre_dly >= S1_REV_PRE_LEN) pre_dly = S1_REV_PRE_LEN - 1u;
+    int32_t fbk = 80 + (((int32_t)cfg->p[1] * 148) >> 8);
+    int32_t dmp = 32 + (((255 - (int32_t)cfg->p[2]) * 210) >> 8);
+
+    for (uint32_t i = 0u; i < n; i++) {
+        int32_t rin = rev_blk[i];
+        if (rin == 0 && rev->tail_cnt == 0u) continue;
+
+        rev->half_tick ^= 1u;
+        if (rev->half_tick) {
+            rev->prev_l = rev->cur_l;
+            rev->prev_r = rev->cur_r;
+
+            if (rin != 0) {
+                rev->tail_cnt = 66150u; /* ~3 s decay window @ 22.05 kHz */
+            } else if (rev->tail_cnt > 0u) {
+                rev->tail_cnt--;
+            }
+
+            if (rev->tail_cnt > 0u) {
+                rev->pre[rev->pre_pos] = (int16_t)clamp32(rin, -32768, 32767);
+                int32_t xin = rev->pre[(rev->pre_pos - pre_dly) & S1_REV_PRE_MASK];
+                rev->pre_pos = (uint16_t)((rev->pre_pos + 1u) & S1_REV_PRE_MASK);
+
+                int32_t c_out[4];
+                for (uint8_t c = 0u; c < 4u; c++) {
+                    uint16_t idx = rev->cp[c];
+                    int32_t  rd  = k_comb_buf[c][idx];
+                    rev->clp[c] += ((rd - rev->clp[c]) * dmp) >> 8;
+                    int32_t wr   = clamp32(xin + ((rev->clp[c] * fbk) >> 8), -32768, 32767);
+                    k_comb_buf[c][idx] = (int16_t)wr;
+                    if (++idx >= k_comb_len[c]) idx = 0u;
+                    rev->cp[c] = idx;
+                    c_out[c] = rd;
+                }
+
+                int32_t sl = (c_out[0] + c_out[2]) >> 1;
+                int32_t sr = (c_out[1] + c_out[3]) >> 1;
+
+                {
+                    uint16_t idx = rev->app[0];
+                    int32_t  buf = rev->ap0[idx];
+                    int32_t  v   = clamp32(sl + (buf >> 1), -32768, 32767);
+                    rev->ap0[idx] = (int16_t)v;
+                    sl = clamp32(buf - (v >> 1), -32768, 32767);
+                    if (++idx >= 113u) idx = 0u;
+                    rev->app[0] = idx;
+                }
+                {
+                    uint16_t idx = rev->app[1];
+                    int32_t  buf = rev->ap1[idx];
+                    int32_t  v   = clamp32(sr + (buf >> 1), -32768, 32767);
+                    rev->ap1[idx] = (int16_t)v;
+                    sr = clamp32(buf - (v >> 1), -32768, 32767);
+                    if (++idx >= 277u) idx = 0u;
+                    rev->app[1] = idx;
+                }
+                rev->cur_l = sl;
+                rev->cur_r = sr;
+            } else {
+                rev->cur_l = 0;
+                rev->cur_r = 0;
+            }
         }
 
-        if (rev->tail_cnt > 0u) {
-            static const uint16_t k_comb_len[4] = { 557u, 593u, 631u, 677u };
-            int16_t *const k_comb_buf[4] = { rev->c0, rev->c1, rev->c2, rev->c3 };
-
-            uint32_t pre_dly = 1u + (((uint32_t)cfg->p[3] * 990u) >> 8);
-            if (pre_dly >= S1_REV_PRE_LEN) pre_dly = S1_REV_PRE_LEN - 1u;
-            rev->pre[rev->pre_pos] = (int16_t)clamp32(rev_in, -32768, 32767);
-            int32_t xin = rev->pre[(rev->pre_pos - pre_dly) & S1_REV_PRE_MASK];
-            rev->pre_pos = (uint16_t)((rev->pre_pos + 1u) & S1_REV_PRE_MASK);
-
-            int32_t fbk = 80 + (((int32_t)cfg->p[1] * 148) >> 8); /* 80..228 (~0.31..0.89) */
-            int32_t dmp = 32 + (((255 - (int32_t)cfg->p[2]) * 210) >> 8); /* high DMP = darker */
-
-            int32_t c_out[4];
-            for (uint8_t c = 0u; c < 4u; c++) {
-                uint16_t idx = rev->cp[c];
-                int32_t  rd  = k_comb_buf[c][idx];
-                rev->clp[c] += ((rd - rev->clp[c]) * dmp) >> 8;
-                int32_t wr   = clamp32(xin + ((rev->clp[c] * fbk) >> 8), -32768, 32767);
-                k_comb_buf[c][idx] = (int16_t)wr;
-                if (++idx >= k_comb_len[c]) idx = 0u;
-                rev->cp[c] = idx;
-                c_out[c] = rd;
-            }
-
-            int32_t sl = (c_out[0] + c_out[2]) >> 1;
-            int32_t sr = (c_out[1] + c_out[3]) >> 1;
-
-            /* 2 parallel-branch allpass diffusers (L: 113, R: 277) */
-            {
-                uint16_t idx = rev->app[0];
-                int32_t  buf = rev->ap0[idx];
-                int32_t  v   = clamp32(sl + (buf >> 1), -32768, 32767);
-                rev->ap0[idx] = (int16_t)v;
-                sl = clamp32(buf - (v >> 1), -32768, 32767);
-                if (++idx >= 113u) idx = 0u;
-                rev->app[0] = idx;
-            }
-            {
-                uint16_t idx = rev->app[1];
-                int32_t  buf = rev->ap1[idx];
-                int32_t  v   = clamp32(sr + (buf >> 1), -32768, 32767);
-                rev->ap1[idx] = (int16_t)v;
-                sr = clamp32(buf - (v >> 1), -32768, 32767);
-                if (++idx >= 277u) idx = 0u;
-                rev->app[1] = idx;
-            }
-            rev->cur_l = sl;
-            rev->cur_r = sr;
-        } else {
-            rev->cur_l = 0;
-            rev->cur_r = 0;
-        }
+        int32_t wl = rev->half_tick ? rev->cur_l : ((rev->prev_l + rev->cur_l) >> 1);
+        int32_t wr = rev->half_tick ? rev->cur_r : ((rev->prev_r + rev->cur_r) >> 1);
+        sum_l[i] += (wl * 140) >> 8;
+        sum_r[i] += (wr * 140) >> 8;
     }
-
-    int32_t wl = rev->half_tick ? rev->cur_l : ((rev->prev_l + rev->cur_l) >> 1);
-    int32_t wr = rev->half_tick ? rev->cur_r : ((rev->prev_r + rev->cur_r) >> 1);
-    *out_l = (wl * 140) >> 8;
-    *out_r = (wr * 140) >> 8;
 }
 
-static void stut_process_sample(s1_stut_t *st, const s1_fx_slot_t *cfg,
-                                uint16_t bpm, int32_t *pl, int32_t *pr) {
+static S1_RAMFN void stut_process_block(s1_stut_t *st, const s1_fx_snap_t *cfg,
+                                        uint16_t bpm, int32_t *bl, int32_t *br, uint32_t n) {
     uint8_t amt = cfg->p[0];
-    if (amt == 0u) return;
+    if (amt == 0u || n == 0u) return;
 
-    uint8_t div = cfg->p[1] >> 6; /* 0=1/4, 1=1/8, 2=1/16, 3=1/32 */
-    uint32_t q22 = 1323000u / (uint32_t)bpm; /* samples per quarter note @ 22.05 kHz */
-    uint32_t slen = q22 >> div;
+    uint8_t  div      = cfg->p[1] >> 6; /* 0=1/4, 1=1/8, 2=1/16, 3=1/32 */
+    uint32_t q22      = 1323000u / (uint32_t)bpm;
+    uint32_t slen     = q22 >> div;
     if (slen < 256u) slen = 256u;
     if (slen >= S1_STUT_FRAMES) slen = S1_STUT_FRAMES - 1u;
 
-    int32_t dry_l = *pl, dry_r = *pr;
-    st->half_tick ^= 1u;
-    if (st->half_tick) {
-        st->prev_out = st->cur_out;
-        if (!st->frozen) {
-            st->slice_len = slen;
-            st->buf[st->wr_pos] = (int16_t)clamp32((dry_l + dry_r) >> 1, -32768, 32767);
-            st->wr_pos++;
-            if (st->wr_pos >= slen) {
-                st->cap_len  = st->wr_pos;
-                st->frozen   = 1u;
-                st->rd_q16   = 0u;
-                st->rep_gain = 32768;
-            }
-            st->cur_out = (dry_l + dry_r) >> 1;
-        } else {
-            uint32_t max_l = (st->cap_len > 0u) ? (uint32_t)st->cap_len : st->slice_len;
-            uint32_t L = (slen <= max_l) ? slen : max_l;
-            if (L < 256u) L = 256u;
-            st->slice_len = L;
-            uint32_t L_q16 = L << 16;
-            if (st->rd_q16 >= L_q16) st->rd_q16 %= L_q16;
-            uint8_t pit = cfg->p[2];
-            uint32_t step_q16 = (pit < 128u)
-                                    ? (32768u + (uint32_t)pit * 256u)
-                                    : (65536u + ((uint32_t)(pit - 128u) * 65536u) / 127u);
-            uint32_t idx0 = st->rd_q16 >> 16;
-            if (idx0 >= L) idx0 = L - 1u;
-            uint32_t idx1 = (idx0 + 1u < L) ? (idx0 + 1u) : 0u;
-            int32_t frac = (int32_t)((st->rd_q16 >> 8) & 255u);
-            int32_t s = st->buf[idx0] + (((st->buf[idx1] - st->buf[idx0]) * frac) >> 8);
+    uint8_t  pit      = cfg->p[2];
+    uint32_t step_q16 = (pit < 128u)
+                            ? (32768u + (uint32_t)pit * 256u)
+                            : (65536u + (uint32_t)(pit - 128u) * 516u);
+    uint8_t  dec      = cfg->p[3];
+    int32_t  dec_mul  = 256 - (int32_t)(dec >> 2);
+    int32_t  dw       = 255 - (int32_t)amt;
 
-            /* 32-sample loop-boundary crossfade to eliminate clicks */
-            if (L > 64u && idx0 >= L - 32u) {
-                uint32_t k = L - idx0; /* 32..1 */
-                uint32_t head_i = 32u - k;
-                int32_t h = st->buf[head_i];
-                s = (s * (int32_t)k + h * (int32_t)(32u - k)) >> 5;
-            }
+    for (uint32_t i = 0u; i < n; i++) {
+        int32_t dry_l = bl[i], dry_r = br[i];
+        st->half_tick ^= 1u;
+        if (st->half_tick) {
+            st->prev_out = st->cur_out;
+            if (!st->frozen) {
+                st->slice_len = slen;
+                st->buf[st->wr_pos] = (int16_t)clamp32((dry_l + dry_r) >> 1, -32768, 32767);
+                st->wr_pos++;
+                if (st->wr_pos >= slen) {
+                    st->cap_len  = st->wr_pos;
+                    st->frozen   = 1u;
+                    st->rd_q16   = 0u;
+                    st->rep_gain = 32768;
+                }
+                st->cur_out = (dry_l + dry_r) >> 1;
+            } else {
+                uint32_t max_l = (st->cap_len > 0u) ? (uint32_t)st->cap_len : st->slice_len;
+                uint32_t L = (slen <= max_l) ? slen : max_l;
+                if (L < 256u) L = 256u;
+                st->slice_len = L;
+                uint32_t L_q16 = L << 16;
+                while (st->rd_q16 >= L_q16) st->rd_q16 -= L_q16;
+                uint32_t idx0 = st->rd_q16 >> 16;
+                if (idx0 >= L) idx0 = L - 1u;
+                uint32_t idx1 = (idx0 + 1u < L) ? (idx0 + 1u) : 0u;
+                int32_t frac = (int32_t)((st->rd_q16 >> 8) & 255u);
+                int32_t s = st->buf[idx0] + (((st->buf[idx1] - st->buf[idx0]) * frac) >> 8);
 
-            st->cur_out = (s * st->rep_gain) >> 15;
-            st->rd_q16 += step_q16;
-            if (st->rd_q16 >= L_q16) {
-                st->rd_q16 %= L_q16;
-                uint8_t dec = cfg->p[3];
-                if (dec > 0u) {
-                    st->rep_gain = (st->rep_gain * (256 - (int32_t)(dec >> 2))) >> 8;
+                if (L > 64u && idx0 >= L - 32u) {
+                    uint32_t k = L - idx0;
+                    uint32_t head_i = 32u - k;
+                    int32_t h = st->buf[head_i];
+                    s = (s * (int32_t)k + h * (int32_t)(32u - k)) >> 5;
+                }
+
+                st->cur_out = (s * st->rep_gain) >> 15;
+                st->rd_q16 += step_q16;
+                if (st->rd_q16 >= L_q16) {
+                    while (st->rd_q16 >= L_q16) st->rd_q16 -= L_q16;
+                    if (dec > 0u) {
+                        st->rep_gain = (st->rep_gain * dec_mul) >> 8;
+                    }
                 }
             }
         }
-    }
 
-    if (!st->frozen) return; /* pass dry audio cleanly while capturing initial slice */
+        if (!st->frozen) continue;
 
-    int32_t wet = st->half_tick ? st->cur_out : ((st->prev_out + st->cur_out) >> 1);
-    if (amt >= 240u) {
-        *pl = wet;
-        *pr = wet;
-    } else {
-        int32_t dw = 255 - (int32_t)amt;
-        *pl = (dry_l * dw + wet * (int32_t)amt) >> 8;
-        *pr = (dry_r * dw + wet * (int32_t)amt) >> 8;
+        int32_t wet = st->half_tick ? st->cur_out : ((st->prev_out + st->cur_out) >> 1);
+        if (amt >= 240u) {
+            bl[i] = wet;
+            br[i] = wet;
+        } else {
+            bl[i] = (dry_l * dw + wet * (int32_t)amt) >> 8;
+            br[i] = (dry_r * dw + wet * (int32_t)amt) >> 8;
+        }
     }
 }
 
@@ -803,7 +907,7 @@ void s1_mixer_push_pcm(s1_mixer_t *m, uint8_t idx, const uint8_t *p, uint32_t n,
     c->w_idx = w;
 }
 
-static uint32_t echo_delay_samples(uint16_t bpm, uint8_t div_param) {
+S1_INL uint32_t echo_delay_samples(uint16_t bpm, uint8_t div_param) {
     if (bpm < S1_BPM_MIN) bpm = S1_BPM_MIN;
     if (bpm > S1_BPM_MAX) bpm = S1_BPM_MAX;
     uint32_t q = 2646000u / (uint32_t)bpm; /* samples per quarter note @ 44.1 kHz */
@@ -818,27 +922,283 @@ static uint32_t echo_delay_samples(uint16_t bpm, uint8_t div_param) {
     return d;
 }
 
-void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames) {
+static s1_c1_run_fn  g_c1_run;
+static s1_c1_wait_fn g_c1_wait;
+
+void s1_mixer_set_cpu1_hooks(s1_c1_run_fn run_fn, s1_c1_wait_fn wait_fn) {
+    g_c1_run  = run_fn;
+    g_c1_wait = wait_fn;
+}
+
+/* Private Auto-Tune scratch & parallel channel job buffer for CPU1 */
+static s1_at_scratch_t s_at_scratch_c1;
+
+typedef struct {
+    s1_mixer_t     *m;
+    uint32_t        n;
+    uint32_t        bp_start;
+    uint32_t        beat_step;
+    uint16_t        bpm;
+    int8_t          stut_owner;
+    int8_t          voc_ch;
+    uint8_t         voc_notes[S1_VOC_VOICES];
+    uint8_t         count;
+    uint8_t         ch_id[3];
+    uint32_t        got[3];
+    int16_t         in_l[3][S1_BLOCK_FRAMES];
+    int16_t         in_r[3][S1_BLOCK_FRAMES];
+    s1_ch_in_snap_t in_snap[3];
+    s1_fx_snap_t    fx_snap[3][S1_FX_COUNT];
+    uint16_t        fx_mask[3];
+    s1_voc_snap_t   eff_voc[3];
+    int32_t         gain_l[3];
+    int32_t         gain_r[3];
+    int32_t         sum_l[S1_BLOCK_FRAMES];
+    int32_t         sum_r[S1_BLOCK_FRAMES];
+    int32_t         echo_blk[S1_BLOCK_FRAMES];
+    int32_t         rev_blk[S1_BLOCK_FRAMES];
+    uint16_t        pl[3];
+    uint16_t        pr[3];
+} s1_c1_job_t;
+
+static s1_c1_job_t s_c1_job;
+
+S1_INL uint32_t resample_ch_block(s1_mix_ch_t *c, uint32_t *step_q16,
+                                         int32_t *bl32, int32_t *br32,
+                                         int16_t *bl16, int16_t *br16, uint32_t n) {
+    uint32_t stp = *step_q16;
+    if (stp == 0u) return 0u;
+    uint32_t w = c->w_idx;
+    for (uint32_t i = 0u; i < n; i++) {
+        while (c->pos_q16 >= 65536u && c->r_idx != w) {
+            uint32_t idx = (c->r_idx & S1_RING_MASK) * 2u;
+            c->prev_l = c->ring[idx];
+            c->prev_r = c->ring[idx + 1u];
+            c->r_idx++;
+            c->pos_q16 -= 65536u;
+        }
+        if (c->r_idx != w) {
+            uint32_t idx   = (c->r_idx & S1_RING_MASK) * 2u;
+            int32_t  cur_l = c->ring[idx];
+            int32_t  cur_r = c->ring[idx + 1u];
+            int32_t  f8    = (int32_t)(c->pos_q16 >> 8);
+            int32_t  sl    = ((int32_t)c->prev_l * (256 - f8) + cur_l * f8) >> 8;
+            int32_t  sr    = ((int32_t)c->prev_r * (256 - f8) + cur_r * f8) >> 8;
+            if (bl32) { bl32[i] = sl; br32[i] = sr; }
+            else      { bl16[i] = (int16_t)sl; br16[i] = (int16_t)sr; }
+            c->pos_q16 += stp;
+        } else {
+            c->primed = 0u;
+            c->underruns++;
+            *step_q16 = 0u;
+            return i;
+        }
+    }
+    return n;
+}
+
+S1_INL void drain_ch_block(s1_mix_ch_t *c, uint32_t *step_q16, uint32_t n) {
+    uint32_t stp = *step_q16;
+    if (stp == 0u) return;
+    uint32_t w = c->w_idx;
+    for (uint32_t i = 0u; i < n; i++) {
+        while (c->pos_q16 >= 65536u && c->r_idx != w) {
+            uint32_t idx = (c->r_idx & S1_RING_MASK) * 2u;
+            c->prev_l = c->ring[idx];
+            c->prev_r = c->ring[idx + 1u];
+            c->r_idx++;
+            c->pos_q16 -= 65536u;
+        }
+        if (c->r_idx != w) {
+            c->pos_q16 += stp;
+        } else {
+            c->primed = 0u;
+            c->underruns++;
+            *step_q16 = 0u;
+            return;
+        }
+    }
+}
+
+static S1_RAMFN void process_channel_dsp(s1_mixer_t *m, uint8_t ch,
+                                         s1_at_scratch_t *at_scr,
+                                         const s1_ch_in_snap_t *in,
+                                         const s1_fx_snap_t fx[S1_FX_COUNT],
+                                         uint16_t fx_mask,
+                                         const s1_voc_snap_t *eff_voc,
+                                         int8_t voc_ch,
+                                         const uint8_t voc_notes[S1_VOC_VOICES],
+                                         int8_t stut_owner, uint16_t bpm,
+                                         uint32_t bp_start, uint32_t beat_step,
+                                         int32_t gain_l, int32_t gain_r,
+                                         int32_t *bl, int32_t *br, uint32_t n,
+                                         int32_t *sum_l, int32_t *sum_r,
+                                         int32_t *echo_blk, int32_t *rev_blk,
+                                         uint16_t *out_pl, uint16_t *out_pr) {
+    s1_mix_ch_t *c = &m->ch[ch];
+
+    /* 0. Stage-0 Input Strip (routing, phase invert, pre-gain -12..+18 dB, low-cut) */
+    {
+        uint8_t im    = in->in_mode;
+        uint8_t pinv  = in->phase_inv;
+        int32_t pgain = in->pre_gain_q12;
+        uint8_t lc_a  = in->lc_a;
+        for (uint32_t i = 0u; i < n; i++) {
+            int32_t sl = bl[i], sr = br[i];
+            if (im == S1_IN_LEFT)       { sr = sl; }
+            else if (im == S1_IN_RIGHT) { sl = sr; }
+            else if (im == S1_IN_MONO)  { int32_t mm = (sl + sr) >> 1; sl = mm; sr = mm; }
+            if (pinv) { sl = -sl; sr = -sr; }
+            if (pgain != 4096) {
+                sl = clamp32((sl * pgain) >> 12, -32768, 32767);
+                sr = clamp32((sr * pgain) >> 12, -32768, 32767);
+            }
+            if (lc_a > 0u) {
+                c->in_lc_l += ((sl - c->in_lc_l) * (int32_t)lc_a) >> 8;
+                c->in_lc_r += ((sr - c->in_lc_r) * (int32_t)lc_a) >> 8;
+                sl -= c->in_lc_l;
+                sr -= c->in_lc_r;
+            }
+            bl[i] = sl;
+            br[i] = sr;
+        }
+        if (lc_a == 0u) {
+            c->in_lc_l = bl[n - 1u];
+            c->in_lc_r = br[n - 1u];
+        }
+    }
+
+    /* 1. Per-channel Anti-Feedback stage (runs pre-Vocoder / pre-Auto-Tune / pre-FX) */
+    if (fx_mask & S1_FX_BIT(S1_FX_AFB)) {
+        apply_afb_block(&fx[S1_FX_AFB], &c->afb_st, bl, br, n);
+    }
+
+    /* 1b. Optional channel vocoder (LFO), Auto-Tune (W14 TUN), and/or Choir (W15 CHO) */
+    if (voc_ch == (int8_t)ch) {
+        c->at_st.voiced = 0u;
+        s1_voc_process_block(&m->voc_st, eff_voc, voc_notes, bl, br, n);
+    } else {
+        bool tun_on = (fx_mask & S1_FX_BIT(S1_FX_TUNE)) != 0u;
+        bool cho_on = (fx_mask & S1_FX_BIT(S1_FX_CHOIR)) != 0u;
+        if (cho_on) {
+            s1_cho_process_with_at_block(&c->cho_st, &c->at_st, at_scr,
+                                         fx[S1_FX_CHOIR].p, fx[S1_FX_TUNE].p, tun_on,
+                                         eff_voc, bl, br, n);
+        } else {
+            if (c->cho_st.active_seen) {
+                S1_FAR(s1_cho_reset_state)(&c->cho_st);
+            }
+            if (tun_on) {
+                s1_at_process_block(&c->at_st, at_scr, fx[S1_FX_TUNE].p, eff_voc, bl, br, n);
+            } else if (c->at_st.filled > 0u) {
+                S1_FAR(s1_at_reset_state)(&c->at_st);
+            }
+        }
+    }
+
+    /* 2. Stackable per-channel FX (skip echo/reverb/stut/tune/choir/afb) */
+    {
+        uint16_t stack_mask = fx_mask & (uint16_t)~(S1_FX_BIT(S1_FX_ECHO) | S1_FX_BIT(S1_FX_REVERB) |
+                                                    S1_FX_BIT(S1_FX_STUT) | S1_FX_BIT(S1_FX_TUNE) |
+                                                    S1_FX_BIT(S1_FX_CHOIR) | S1_FX_BIT(S1_FX_AFB));
+        if (stack_mask != 0u) {
+            apply_stack_fx_block(fx, stack_mask, &c->dsp, bl, br, n, bp_start, beat_step, NULL);
+        }
+    }
+    if (stut_owner == (int8_t)ch) {
+        stut_process_block(&m->stut, &fx[S1_FX_STUT], bpm, bl, br, n);
+    }
+
+    /* 3. Per-channel level, pan, post-fader echo/reverb sends, metering, and bus sum */
+    {
+        int32_t  gl_h     = gain_l >> 1;
+        int32_t  gr_h     = gain_r >> 1;
+        uint8_t  echo_snd = fx[S1_FX_ECHO].p[0];
+        uint8_t  rev_snd  = fx[S1_FX_REVERB].p[0];
+        uint16_t pl       = *out_pl;
+        uint16_t pr       = *out_pr;
+        for (uint32_t i = 0u; i < n; i++) {
+            int32_t sl = (clamp32(bl[i], -65535, 65535) * gl_h) >> 14;
+            int32_t sr = (clamp32(br[i], -65535, 65535) * gr_h) >> 14;
+            if (echo_snd > 0u) {
+                echo_blk[i] += (((sl + sr) >> 1) * (int32_t)echo_snd) >> 8;
+            }
+            if (rev_snd > 0u) {
+                rev_blk[i] += (((sl + sr) >> 1) * (int32_t)rev_snd) >> 8;
+            }
+            uint16_t al = abs16(sl), ar = abs16(sr);
+            if (al > pl) pl = al;
+            if (ar > pr) pr = ar;
+            sum_l[i] += sl;
+            sum_r[i] += sr;
+        }
+        *out_pl = pl;
+        *out_pr = pr;
+    }
+}
+
+static S1_RAMFN void s1_c1_channel_worker(uint32_t arg) {
+    (void)arg;
+    s1_c1_job_t *j = &s_c1_job;
+    uint32_t n = j->n;
+    for (uint32_t i = 0u; i < n; i++) {
+        j->sum_l[i]    = 0;
+        j->sum_r[i]    = 0;
+        j->echo_blk[i] = 0;
+        j->rev_blk[i]  = 0;
+    }
+    int32_t ch_l[S1_BLOCK_FRAMES];
+    int32_t ch_r[S1_BLOCK_FRAMES];
+    for (uint8_t k = 0u; k < j->count; k++) {
+        uint32_t got = j->got[k];
+        if (got == 0u) continue;
+        for (uint32_t i = 0u; i < got; i++) {
+            ch_l[i] = (int32_t)j->in_l[k][i];
+            ch_r[i] = (int32_t)j->in_r[k][i];
+        }
+        process_channel_dsp(j->m, j->ch_id[k], &s_at_scratch_c1,
+                            &j->in_snap[k], j->fx_snap[k], j->fx_mask[k],
+                            &j->eff_voc[k], j->voc_ch, j->voc_notes,
+                            j->stut_owner, j->bpm, j->bp_start, j->beat_step,
+                            j->gain_l[k], j->gain_r[k],
+                            ch_l, ch_r, got,
+                            j->sum_l, j->sum_r, j->echo_blk, j->rev_blk,
+                            &j->pl[k], &j->pr[k]);
+    }
+}
+
+S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames) {
     if (!m || !out_q23_lr || num_frames == 0u) return;
 
+    static const uint16_t k_db_q12[31] = {
+         1029u,  1154u,  1295u,  1453u,  1631u,  1830u,  2053u,  2303u,
+         2584u,  2900u,  3254u,  3651u,  4096u,  4596u,  5157u,  5786u,
+         6492u,  7284u,  8173u,  9170u, 10289u, 11544u, 12953u, 14533u,
+        16306u, 18296u, 20529u, 23033u, 25844u, 28997u, 32536u
+    };
+    static const uint8_t k_lc_a[4] = { 0u, 3u, 5u, 8u };
+
     uint8_t any_solo = 0u;
-    for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+    for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
         if (m->ch[ch].active && m->ch[ch].solo) {
             any_solo = 1u;
             break;
         }
     }
 
-    uint32_t step_q16[S1_MAX_CH];
-    int32_t  gain_l[S1_MAX_CH], gain_r[S1_MAX_CH];
-    uint16_t ch_fx_mask[S1_MAX_CH];
-    uint8_t  ch_audible[S1_MAX_CH];
-    uint16_t ch_pl[S1_MAX_CH] = { 0 }, ch_pr[S1_MAX_CH] = { 0 };
+    uint32_t        step_q16[S1_MAX_CH];
+    int32_t         gain_l[S1_MAX_CH], gain_r[S1_MAX_CH];
+    uint16_t        ch_fx_mask[S1_MAX_CH];
+    uint8_t         ch_audible[S1_MAX_CH];
+    uint16_t        ch_pl[S1_MAX_CH], ch_pr[S1_MAX_CH];
+    s1_ch_in_snap_t ch_in_snap[S1_MAX_CH];
+    s1_fx_snap_t    ch_fx_snap[S1_MAX_CH][S1_FX_COUNT];
+    s1_voc_snap_t   ch_voc_snap[S1_MAX_CH];
 
     /* Pick echo & reverb bus parameters from Master if enabled, else first active channel */
     const s1_fx_slot_t *echo_cfg = &m->master_fx[S1_FX_ECHO];
     if (echo_cfg->p[0] == 0u) {
-        for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+        for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
             if (m->ch[ch].active && m->ch[ch].fx[S1_FX_ECHO].p[0] > 0u) {
                 echo_cfg = &m->ch[ch].fx[S1_FX_ECHO];
                 break;
@@ -847,18 +1207,24 @@ void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames) {
     }
     const s1_fx_slot_t *rev_cfg = &m->master_fx[S1_FX_REVERB];
     if (rev_cfg->p[0] == 0u) {
-        for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+        for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
             if (m->ch[ch].active && m->ch[ch].fx[S1_FX_REVERB].p[0] > 0u) {
                 rev_cfg = &m->ch[ch].fx[S1_FX_REVERB];
                 break;
             }
         }
     }
+    s1_fx_snap_t echo_cfg_snap, rev_cfg_snap;
+    for (uint8_t p = 0u; p < S1_FX_PARAMS; p++) {
+        echo_cfg_snap.p[p] = echo_cfg->p[p];
+        rev_cfg_snap.p[p]  = rev_cfg->p[p];
+    }
+
     int8_t stut_owner = -2;
     if (m->master_fx[S1_FX_STUT].p[0] > 0u) {
         stut_owner = -1;
     } else {
-        for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+        for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
             if (m->ch[ch].active && m->ch[ch].fx[S1_FX_STUT].p[0] > 0u) {
                 stut_owner = (int8_t)ch;
                 break;
@@ -875,21 +1241,33 @@ void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames) {
         m->stut.prev_out  = 0;
         m->stut.cur_out   = 0;
     }
+
     uint16_t bpm = m->bpm;
     if (bpm < S1_BPM_MIN) bpm = S1_BPM_MIN;
     if (bpm > S1_BPM_MAX) bpm = S1_BPM_MAX;
     uint32_t beat_step = ((uint32_t)bpm * 2048u) / 323u;
-    uint32_t echo_dly  = echo_delay_samples(bpm, echo_cfg->p[1]);
-    int32_t  echo_fbk  = ((int32_t)echo_cfg->p[2] * 224) >> 8; /* max ~0.875 feedback */
-    int32_t  echo_ton  = 24 + (((int32_t)echo_cfg->p[3] * 232) >> 8);
+    uint32_t echo_dly  = echo_delay_samples(bpm, echo_cfg_snap.p[1]);
+    int32_t  echo_fbk  = ((int32_t)echo_cfg_snap.p[2] * 224) >> 8;
+    int32_t  echo_ton  = 24 + (((int32_t)echo_cfg_snap.p[3] * 232) >> 8);
 
-    for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+    int8_t  voc_ch    = m->voc_ch;
+    uint8_t s_root    = (m->song_root < 12u) ? m->song_root : 0u;
+    uint8_t s_scale   = (m->song_scale < S1_VOC_SCL_COUNT) ? m->song_scale : (uint8_t)S1_VOC_SCL_MAJ;
+    uint8_t voc_notes[S1_VOC_VOICES];
+    for (uint8_t v = 0u; v < S1_VOC_VOICES; v++) {
+        voc_notes[v] = (voc_ch >= 0) ? m->voc_notes[v] : 0u;
+    }
+
+    uint8_t audible_cnt = 0u;
+    for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
         s1_mix_ch_t *c = &m->ch[ch];
         step_q16[ch]   = 0u;
         gain_l[ch]     = 0;
         gain_r[ch]     = 0;
         ch_audible[ch] = 0u;
-        ch_fx_mask[ch] = s1_mixer_bus_fx_mask(m, (int8_t)ch);
+        ch_fx_mask[ch] = 0u;
+        ch_pl[ch]      = 0u;
+        ch_pr[ch]      = 0u;
 
         if (!c->active) continue;
 
@@ -931,207 +1309,305 @@ void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_frames) {
             gain_l[ch]  = (pan > 0) ? ((g * (64 - pan)) >> 6) : g;
             gain_r[ch]  = (pan < 0) ? ((g * (64 + pan)) >> 6) : g;
             ch_audible[ch] = 1u;
+            audible_cnt++;
+
+            /* Snapshot Stage-0 Input Strip */
+            ch_in_snap[ch].in_mode   = c->in_cfg.in_mode;
+            ch_in_snap[ch].phase_inv = c->in_cfg.phase_inv;
+            int32_t pdb = clamp32((int32_t)c->in_cfg.pre_db, -12, 18);
+            ch_in_snap[ch].pre_gain_q12 = (int32_t)k_db_q12[pdb + 12];
+            uint8_t lc = c->in_cfg.low_cut;
+            ch_in_snap[ch].lc_a = (lc > 0u && lc < 4u) ? k_lc_a[lc] : 0u;
+
+            /* Snapshot all 16 FX slots and build bitmask once */
+            uint16_t mask = 0u;
+            for (uint8_t fx = 0u; fx < S1_FX_COUNT; fx++) {
+                uint8_t p0 = c->fx[fx].p[0];
+                ch_fx_snap[ch][fx].p[0] = p0;
+                if (p0 > 0u) {
+                    mask |= (uint16_t)S1_FX_BIT(fx);
+                    ch_fx_snap[ch][fx].p[1] = c->fx[fx].p[1];
+                    ch_fx_snap[ch][fx].p[2] = c->fx[fx].p[2];
+                    ch_fx_snap[ch][fx].p[3] = c->fx[fx].p[3];
+                } else {
+                    ch_fx_snap[ch][fx].p[1] = 0u;
+                    ch_fx_snap[ch][fx].p[2] = 0u;
+                    ch_fx_snap[ch][fx].p[3] = 0u;
+                }
+            }
+            ch_fx_mask[ch] = mask;
+
+            /* Snapshot effective Vocoder/Tune/Choir config only when active */
+            if (voc_ch == (int8_t)ch || (mask & (S1_FX_BIT(S1_FX_TUNE) | S1_FX_BIT(S1_FX_CHOIR)))) {
+                s1_voc_snap_from_cfg(&ch_voc_snap[ch], &c->voc);
+                if (!ch_voc_snap[ch].key_ovr) {
+                    ch_voc_snap[ch].root  = s_root;
+                    ch_voc_snap[ch].scale = s_scale;
+                }
+            }
         }
     }
 
-    uint16_t m_fx_mask = s1_mixer_bus_fx_mask(m, -1);
+    s1_fx_snap_t m_fx_snap[S1_FX_COUNT];
+    uint16_t     m_fx_mask = 0u;
+    for (uint8_t fx = 0u; fx < S1_FX_MASTER_COUNT; fx++) {
+        uint8_t p0 = m->master_fx[fx].p[0];
+        m_fx_snap[fx].p[0] = p0;
+        if (p0 > 0u) {
+            m_fx_mask |= (uint16_t)S1_FX_BIT(fx);
+            m_fx_snap[fx].p[1] = m->master_fx[fx].p[1];
+            m_fx_snap[fx].p[2] = m->master_fx[fx].p[2];
+            m_fx_snap[fx].p[3] = m->master_fx[fx].p[3];
+        } else {
+            m_fx_snap[fx].p[1] = 0u;
+            m_fx_snap[fx].p[2] = 0u;
+            m_fx_snap[fx].p[3] = 0u;
+        }
+    }
+
     int32_t m_pot  = (!m->dac_enabled || m->master_mute) ? 0 : level_to_gain_q15(m->master_vol);
     int32_t m_trim = level_to_gain_q15(m->master_trim);
     int32_t m_gain = (m_pot * (m_trim >> 1)) >> 14; /* Q15 */
     if (m_gain > 65535) m_gain = 65535;
     int32_t m_gl   = (m->master_pan > 0) ? ((m_gain * (64 - m->master_pan)) >> 6) : m_gain;
     int32_t m_gr   = (m->master_pan < 0) ? ((m_gain * (64 + m->master_pan)) >> 6) : m_gain;
+    uint8_t m_mono = m->master_mono;
+    uint8_t m_lim  = m->master_lim;
     uint16_t mpl = 0u, mpr = 0u;
     uint8_t mclip = 0u;
 
-    for (uint32_t i = 0; i < num_frames; i++) {
-        m->beat_phase += beat_step;
-        uint32_t bp = m->beat_phase;
-        int32_t sum_l = 0, sum_r = 0;
-        int32_t echo_in = 0;
-        int32_t rev_in  = 0;
-
-        for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
-            s1_mix_ch_t *c = &m->ch[ch];
-            if (step_q16[ch] == 0u) continue;
-
-            uint32_t w = c->w_idx;
-            while (c->pos_q16 >= 65536u && c->r_idx != w) {
-                uint32_t idx = (c->r_idx & S1_RING_MASK) * 2u;
-                c->prev_l = c->ring[idx];
-                c->prev_r = c->ring[idx + 1u];
-                c->r_idx++;
-                c->pos_q16 -= 65536u;
+    /* Partition audible channels between CPU0 and CPU1 when dual-core hooks are active */
+    uint8_t c0_list[S1_MAX_CH], c0_cnt = 0u;
+    uint8_t c1_cnt = 0u;
+    bool use_c1 = (g_c1_run != NULL && g_c1_wait != NULL && audible_cnt >= 2u);
+    if (use_c1) {
+        uint32_t w0 = (m_fx_mask != 0u) ? 2u : 0u;
+        uint32_t w1 = 0u;
+        uint8_t  seen = 0u;
+        for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+            if (!ch_audible[ch]) continue;
+            seen++;
+            uint16_t fm = ch_fx_mask[ch];
+            uint32_t wt = 1u;
+            if (voc_ch == (int8_t)ch)          wt += 6u;
+            if (fm & S1_FX_BIT(S1_FX_TUNE))    wt += 6u;
+            if (fm & S1_FX_BIT(S1_FX_CHOIR))   wt += 6u;
+            if (fm & S1_FX_BIT(S1_FX_AFB))     wt += 3u;
+            if (fm & S1_FX_BIT(S1_FX_PHASER))  wt += 2u;
+            if (fm & S1_FX_BIT(S1_FX_COMP))    wt += 1u;
+            for (uint8_t fx = 0u; fx < S1_FX_MASTER_COUNT; fx++) {
+                if (fm & S1_FX_BIT(fx)) wt++;
             }
-            int32_t sl = 0, sr = 0;
-            if (c->r_idx != w) {
-                uint32_t idx = (c->r_idx & S1_RING_MASK) * 2u;
-                int32_t cur_l = c->ring[idx];
-                int32_t cur_r = c->ring[idx + 1u];
-                int32_t f8 = (int32_t)(c->pos_q16 >> 8);
-                sl = ((int32_t)c->prev_l * (256 - f8) + cur_l * f8) >> 8;
-                sr = ((int32_t)c->prev_r * (256 - f8) + cur_r * f8) >> 8;
-                c->pos_q16 += step_q16[ch];
+            bool pick_c1 = (c1_cnt < 3u) && (w1 <= w0 || (c0_cnt > 0u && c1_cnt == 0u));
+            if (c0_cnt == 0u && seen == audible_cnt) pick_c1 = false;
+            if (pick_c1) {
+                uint8_t k = c1_cnt++;
+                s_c1_job.ch_id[k]              = ch;
+                s_c1_job.in_snap[k].in_mode    = ch_in_snap[ch].in_mode;
+                s_c1_job.in_snap[k].phase_inv  = ch_in_snap[ch].phase_inv;
+                s_c1_job.in_snap[k].lc_a       = ch_in_snap[ch].lc_a;
+                s_c1_job.in_snap[k].pre_gain_q12 = ch_in_snap[ch].pre_gain_q12;
+                for (uint8_t fx = 0u; fx < S1_FX_COUNT; fx++) {
+                    for (uint8_t p = 0u; p < S1_FX_PARAMS; p++) {
+                        s_c1_job.fx_snap[k][fx].p[p] = ch_fx_snap[ch][fx].p[p];
+                    }
+                }
+                s_c1_job.fx_mask[k]          = fm;
+                s_c1_job.eff_voc[k].mix      = ch_voc_snap[ch].mix;
+                s_c1_job.eff_voc[k].carrier  = ch_voc_snap[ch].carrier;
+                s_c1_job.eff_voc[k].root     = ch_voc_snap[ch].root;
+                s_c1_job.eff_voc[k].scale    = ch_voc_snap[ch].scale;
+                s_c1_job.eff_voc[k].chord    = ch_voc_snap[ch].chord;
+                s_c1_job.eff_voc[k].release  = ch_voc_snap[ch].release;
+                s_c1_job.eff_voc[k].key_ovr  = ch_voc_snap[ch].key_ovr;
+                s_c1_job.eff_voc[k].octave   = ch_voc_snap[ch].octave;
+                s_c1_job.eff_voc[k].formant  = ch_voc_snap[ch].formant;
+                s_c1_job.gain_l[k]  = gain_l[ch];
+                s_c1_job.gain_r[k]  = gain_r[ch];
+                s_c1_job.pl[k]      = 0u;
+                s_c1_job.pr[k]      = 0u;
+                w1 += wt;
             } else {
-                c->primed = 0u;
-                c->underruns++;
-                step_q16[ch] = 0u;
-                continue;
+                c0_list[c0_cnt++] = ch;
+                w0 += wt;
             }
+        }
+        if (c1_cnt == 0u) {
+            use_c1 = false;
+        } else {
+            s_c1_job.m          = m;
+            s_c1_job.beat_step  = beat_step;
+            s_c1_job.bpm        = bpm;
+            s_c1_job.stut_owner = stut_owner;
+            s_c1_job.voc_ch     = voc_ch;
+            for (uint8_t v = 0u; v < S1_VOC_VOICES; v++) s_c1_job.voc_notes[v] = voc_notes[v];
+            s_c1_job.count      = c1_cnt;
+        }
+    }
+    if (!use_c1) {
+        for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+            if (ch_audible[ch]) c0_list[c0_cnt++] = ch;
+        }
+    }
 
-            /* 0. Stage-0 Input Strip (routing, phase invert, pre-gain -12..+18 dB, low-cut) */
-            {
-                static const uint16_t k_db_q12[31] = {
-                     1029u,  1154u,  1295u,  1453u,  1631u,  1830u,  2053u,  2303u,
-                     2584u,  2900u,  3254u,  3651u,  4096u,  4596u,  5157u,  5786u,
-                     6492u,  7284u,  8173u,  9170u, 10289u, 11544u, 12953u, 14533u,
-                    16306u, 18296u, 20529u, 23033u, 25844u, 28997u, 32536u
-                };
-                static const uint8_t k_lc_a[4] = { 0u, 3u, 5u, 8u };
-                uint8_t im = c->in_cfg.in_mode;
-                if (im == S1_IN_LEFT)       { sr = sl; }
-                else if (im == S1_IN_RIGHT) { sl = sr; }
-                else if (im == S1_IN_MONO)  { int32_t mm = (sl + sr) >> 1; sl = mm; sr = mm; }
-                if (c->in_cfg.phase_inv) { sl = -sl; sr = -sr; }
-                int32_t pdb = clamp32((int32_t)c->in_cfg.pre_db, -12, 18);
-                if (pdb != 0) {
-                    int32_t g = (int32_t)k_db_q12[pdb + 12];
-                    sl = clamp32((sl * g) >> 12, -32768, 32767);
-                    sr = clamp32((sr * g) >> 12, -32768, 32767);
-                }
-                uint8_t lc = c->in_cfg.low_cut;
-                if (lc > 0u && lc < 4u) {
-                    int32_t a = (int32_t)k_lc_a[lc];
-                    c->in_lc_l += ((sl - c->in_lc_l) * a) >> 8;
-                    c->in_lc_r += ((sr - c->in_lc_r) * a) >> 8;
-                    sl -= c->in_lc_l;
-                    sr -= c->in_lc_r;
-                } else {
-                    c->in_lc_l = sl;
-                    c->in_lc_r = sr;
-                }
-            }
+    int32_t blk_l[S1_BLOCK_FRAMES], blk_r[S1_BLOCK_FRAMES];
+    int32_t echo_blk[S1_BLOCK_FRAMES], rev_blk[S1_BLOCK_FRAMES];
+    int32_t ch_l[S1_BLOCK_FRAMES], ch_r[S1_BLOCK_FRAMES];
 
-            /* 1. Per-channel Anti-Feedback stage (runs pre-Vocoder / pre-Auto-Tune / pre-FX) */
-            if (c->fx[S1_FX_AFB].p[0] > 0u) {
-                apply_afb_sample(&c->fx[S1_FX_AFB], &c->afb_st, &sl, &sr);
-            }
+    for (uint32_t off = 0u; off < num_frames; off += S1_BLOCK_FRAMES) {
+        uint32_t n = num_frames - off;
+        if (n > S1_BLOCK_FRAMES) n = S1_BLOCK_FRAMES;
 
-            /* 1b. Optional channel vocoder (LFO), Auto-Tune (W10 TUN), and/or Choir (W11 CHO) */
-            {
-                s1_voc_cfg_t eff_voc = s1_mixer_eff_voc(m, ch);
-                if (m->voc_ch == (int8_t)ch) {
-                    c->at_st.voiced = 0u;
-                    s1_voc_process_sample(&m->voc_st, &eff_voc, m->voc_notes, &sl, &sr);
-                } else {
-                    bool tun_on = (c->fx[S1_FX_TUNE].p[0] > 0u);
-                    bool cho_on = (c->fx[S1_FX_CHOIR].p[0] > 0u);
-                    if (tun_on) {
-                        s1_at_process_sample(&c->at_st, &m->at_scratch, c->fx[S1_FX_TUNE].p, &eff_voc, &sl, &sr);
-                    } else if (cho_on) {
-                        s1_at_feed_sample(&c->at_st, &m->at_scratch, &eff_voc, sl, sr,
-                                          s1_cho_needs_yin(c->fx[S1_FX_CHOIR].p[1]));
-                    } else if (c->at_st.filled > 0u) {
-                        s1_at_reset_state(&c->at_st);
-                    }
-                    if (cho_on) {
-                        s1_cho_process_sample(&c->cho_st, &c->at_st, c->fx[S1_FX_CHOIR].p,
-                                              c->fx[S1_FX_TUNE].p[0], &eff_voc, &sl, &sr);
-                    } else if (c->cho_st.active_seen) {
-                        s1_cho_reset_state(&c->cho_st);
-                    }
-                }
-            }
+        uint32_t bp_start = m->beat_phase;
+        m->beat_phase = bp_start + n * beat_step;
 
-            /* 2. Stackable per-channel FX (skip echo/reverb/stut/tune/choir/afb) */
-            if (ch_fx_mask[ch] & ~(S1_FX_BIT(S1_FX_ECHO) | S1_FX_BIT(S1_FX_REVERB) |
-                                   S1_FX_BIT(S1_FX_STUT) | S1_FX_BIT(S1_FX_TUNE) |
-                                   S1_FX_BIT(S1_FX_CHOIR) | S1_FX_BIT(S1_FX_AFB))) {
-                apply_stack_fx(c->fx, &c->dsp, &sl, &sr, bp, NULL);
-            }
-            if (stut_owner == (int8_t)ch) {
-                stut_process_sample(&m->stut, &c->fx[S1_FX_STUT], bpm, &sl, &sr);
-            }
+        for (uint32_t i = 0u; i < n; i++) {
+            blk_l[i]    = 0;
+            blk_r[i]    = 0;
+            echo_blk[i] = 0;
+            rev_blk[i]  = 0;
+        }
 
-            /* 3. Per-channel level, pan, post-fader echo/reverb sends, and metering */
-            if (ch_audible[ch]) {
-                sl = clamp32(sl, -65535, 65535);
-                sr = clamp32(sr, -65535, 65535);
-                sl = (sl * (gain_l[ch] >> 1)) >> 14;
-                sr = (sr * (gain_r[ch] >> 1)) >> 14;
-                if (c->fx[S1_FX_ECHO].p[0] > 0u) {
-                    echo_in += (((sl + sr) >> 1) * (int32_t)c->fx[S1_FX_ECHO].p[0]) >> 8;
-                }
-                if (c->fx[S1_FX_REVERB].p[0] > 0u) {
-                    rev_in += (((sl + sr) >> 1) * (int32_t)c->fx[S1_FX_REVERB].p[0]) >> 8;
-                }
-                uint16_t al = abs16(sl), ar = abs16(sr);
-                if (al > ch_pl[ch]) ch_pl[ch] = al;
-                if (ar > ch_pr[ch]) ch_pr[ch] = ar;
-                sum_l += sl;
-                sum_r += sr;
+        /* Drain muted / zero-level active channels without running FX */
+        for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+            if (step_q16[ch] > 0u && !ch_audible[ch]) {
+                drain_ch_block(&m->ch[ch], &step_q16[ch], n);
+            }
+        }
+
+        /* Pre-resample CPU1 channels on CPU0 (keeps ring access strictly on CPU0) */
+        bool c1_dispatched = false;
+        bool c1_has_work   = false;
+        if (use_c1) {
+            s_c1_job.n        = n;
+            s_c1_job.bp_start = bp_start;
+            for (uint8_t k = 0u; k < c1_cnt; k++) {
+                uint8_t ch = s_c1_job.ch_id[k];
+                uint32_t got = resample_ch_block(&m->ch[ch], &step_q16[ch],
+                                                 NULL, NULL,
+                                                 s_c1_job.in_l[k], s_c1_job.in_r[k], n);
+                s_c1_job.got[k] = got;
+                if (got > 0u) c1_has_work = true;
+            }
+            if (c1_has_work) {
+                c1_dispatched = (g_c1_run(s1_c1_channel_worker, 0u) != 0);
+            }
+        }
+
+        /* CPU0 resamples and processes its assigned channels in parallel */
+        for (uint8_t k = 0u; k < c0_cnt; k++) {
+            uint8_t ch = c0_list[k];
+            uint32_t got = resample_ch_block(&m->ch[ch], &step_q16[ch], ch_l, ch_r, NULL, NULL, n);
+            if (got == 0u) continue;
+            process_channel_dsp(m, ch, &m->at_scratch,
+                                &ch_in_snap[ch], ch_fx_snap[ch], ch_fx_mask[ch],
+                                &ch_voc_snap[ch], voc_ch, voc_notes,
+                                stut_owner, bpm, bp_start, beat_step,
+                                gain_l[ch], gain_r[ch],
+                                ch_l, ch_r, got,
+                                blk_l, blk_r, echo_blk, rev_blk,
+                                &ch_pl[ch], &ch_pr[ch]);
+        }
+
+        /* Wait for CPU1 (or fall back locally) and merge its stereo/send buffers */
+        if (use_c1 && c1_has_work) {
+            if (!c1_dispatched || g_c1_wait() != 0) {
+                s1_c1_channel_worker(0u);
+            }
+            for (uint32_t i = 0u; i < n; i++) {
+                blk_l[i]    += s_c1_job.sum_l[i];
+                blk_r[i]    += s_c1_job.sum_r[i];
+                echo_blk[i] += s_c1_job.echo_blk[i];
+                rev_blk[i]  += s_c1_job.rev_blk[i];
             }
         }
 
         /* Stackable Master FX on merged stereo sum */
         if (m_fx_mask != 0u) {
-            apply_stack_fx(m->master_fx, &m->master_dsp, &sum_l, &sum_r, bp, &echo_in);
+            apply_stack_fx_block(m_fx_snap, m_fx_mask, &m->master_dsp,
+                                 blk_l, blk_r, n, bp_start, beat_step, echo_blk);
             if (stut_owner == -1) {
-                stut_process_sample(&m->stut, &m->master_fx[S1_FX_STUT], bpm, &sum_l, &sum_r);
+                stut_process_block(&m->stut, &m_fx_snap[S1_FX_STUT], bpm, blk_l, blk_r, n);
             }
-            if (m->master_fx[S1_FX_REVERB].p[0] > 0u) {
-                rev_in += (((sum_l + sum_r) >> 1) * (int32_t)m->master_fx[S1_FX_REVERB].p[0]) >> 8;
+            if (m_fx_mask & S1_FX_BIT(S1_FX_REVERB)) {
+                int32_t rev_snd = (int32_t)m_fx_snap[S1_FX_REVERB].p[0];
+                for (uint32_t i = 0u; i < n; i++) {
+                    rev_blk[i] += (((blk_l[i] + blk_r[i]) >> 1) * rev_snd) >> 8;
+                }
             }
         }
 
         /* Shared BPM-synced tape-damped dub echo return (decays smoothly after send -> 0) */
-        uint32_t rd_pos = (m->echo_pos - echo_dly) & S1_ECHO_MASK;
-        int32_t delayed = m->echo_buf[rd_pos];
-        m->echo_lp += ((delayed - m->echo_lp) * echo_ton) >> 8;
-        int32_t next_echo = clamp32(echo_in + ((m->echo_lp * echo_fbk) >> 8), -32768, 32767);
-        m->echo_buf[m->echo_pos] = (int16_t)next_echo;
-        m->echo_pos = (m->echo_pos + 1u) & S1_ECHO_MASK;
-        if (m->echo_lp != 0) {
-            int32_t wet = (m->echo_lp * 180) >> 8;
-            sum_l += wet;
-            sum_r += wet;
+        {
+            uint32_t epos = m->echo_pos;
+            int32_t  elp  = m->echo_lp;
+            for (uint32_t i = 0u; i < n; i++) {
+                uint32_t rd_pos = (epos - echo_dly) & S1_ECHO_MASK;
+                int32_t delayed = m->echo_buf[rd_pos];
+                elp += ((delayed - elp) * echo_ton) >> 8;
+                int32_t next_echo = clamp32(echo_blk[i] + ((elp * echo_fbk) >> 8), -32768, 32767);
+                m->echo_buf[epos] = (int16_t)next_echo;
+                epos = (epos + 1u) & S1_ECHO_MASK;
+                if (elp != 0) {
+                    int32_t wet = (elp * 180) >> 8;
+                    blk_l[i] += wet;
+                    blk_r[i] += wet;
+                }
+            }
+            m->echo_pos = epos;
+            m->echo_lp  = elp;
         }
 
         /* Shared stereo Reverb return (decays naturally after send -> 0) */
-        if (rev_in != 0 || m->rev.tail_cnt > 0u) {
-            int32_t rwl = 0, rwr = 0;
-            reverb_process_sample(&m->rev, rev_cfg, rev_in, &rwl, &rwr);
-            sum_l += rwl;
-            sum_r += rwr;
+        {
+            uint32_t rev_nz = 0u;
+            for (uint32_t i = 0u; i < n; i++) rev_nz |= (uint32_t)rev_blk[i];
+            if (rev_nz != 0u || m->rev.tail_cnt > 0u) {
+                reverb_process_block(&m->rev, &rev_cfg_snap, rev_blk, blk_l, blk_r, n);
+            }
         }
 
         /* Master output stage + optional mono fold + Q23 soft limiter */
-        if (m->master_mono) {
-            int32_t mm = (sum_l + sum_r) >> 1;
-            sum_l = mm;
-            sum_r = mm;
-        }
-        sum_l = clamp32(sum_l, -65535, 65535);
-        sum_r = clamp32(sum_r, -65535, 65535);
-        int32_t out_l = (sum_l * (m_gl >> 1)) >> 6;
-        int32_t out_r = (sum_r * (m_gr >> 1)) >> 6;
-        if (m->master_lim > 0u) {
-            int32_t drv = 256 + (int32_t)m->master_lim; /* 1.0x .. 2.0x soft-limiter glue */
-            out_l = (int32_t)(((int64_t)out_l * drv) >> 8);
-            out_r = (int32_t)(((int64_t)out_r * drv) >> 8);
-        }
-        out_l = soft_clip_q23(out_l, &mclip);
-        out_r = soft_clip_q23(out_r, &mclip);
+        {
+            int32_t  m_gl_h = m_gl >> 1;
+            int32_t  m_gr_h = m_gr >> 1;
+            int32_t  drv    = 256 + (int32_t)m_lim;
+            int32_t *outp   = out_q23_lr + off * 2u;
+            for (uint32_t i = 0u; i < n; i++) {
+                int32_t sl = blk_l[i], sr = blk_r[i];
+                if (m_mono) {
+                    int32_t mm = (sl + sr) >> 1;
+                    sl = mm;
+                    sr = mm;
+                }
+                sl = clamp32(sl, -65535, 65535);
+                sr = clamp32(sr, -65535, 65535);
+                int32_t out_l = (sl * m_gl_h) >> 6;
+                int32_t out_r = (sr * m_gr_h) >> 6;
+                if (m_lim > 0u) {
+                    out_l = ((out_l >> 4) * drv) >> 4;
+                    out_r = ((out_r >> 4) * drv) >> 4;
+                }
+                out_l = soft_clip_q23(out_l, &mclip);
+                out_r = soft_clip_q23(out_r, &mclip);
+                outp[i * 2u]      = out_l;
+                outp[i * 2u + 1u] = out_r;
 
-        out_q23_lr[i * 2u]      = out_l;
-        out_q23_lr[i * 2u + 1u] = out_r;
-
-        uint16_t aml = abs16(out_l >> 8), amr = abs16(out_r >> 8);
-        if (aml > mpl) mpl = aml;
-        if (amr > mpr) mpr = amr;
+                uint16_t aml = abs16(out_l >> 8), amr = abs16(out_r >> 8);
+                if (aml > mpl) mpl = aml;
+                if (amr > mpr) mpr = amr;
+            }
+        }
     }
 
-    for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+    if (use_c1) {
+        for (uint8_t k = 0u; k < c1_cnt; k++) {
+            uint8_t ch = s_c1_job.ch_id[k];
+            if (s_c1_job.pl[k] > ch_pl[ch]) ch_pl[ch] = s_c1_job.pl[k];
+            if (s_c1_job.pr[k] > ch_pr[ch]) ch_pr[ch] = s_c1_job.pr[k];
+        }
+    }
+    for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
         if (ch_pl[ch] > m->ch[ch].peak_l) m->ch[ch].peak_l = ch_pl[ch];
         if (ch_pr[ch] > m->ch[ch].peak_r) m->ch[ch].peak_r = ch_pr[ch];
     }

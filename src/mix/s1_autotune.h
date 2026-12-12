@@ -61,14 +61,37 @@ void s1_at_process_sample(s1_at_state_t *st, s1_at_scratch_t *scr,
                           const s1_voc_cfg_t *voc,
                           int32_t *sl, int32_t *sr);
 
-/* Shared ring-buffer & YIN helpers used by Choir when Auto-Tune is off */
+/* Block-wise RAM-resident Auto-Tune & YIN feed APIs on non-volatile snapshots */
+S1_RAMFN void s1_at_process_block(s1_at_state_t *st, s1_at_scratch_t *scr,
+                                  const uint8_t params[4],
+                                  const s1_voc_snap_t *voc,
+                                  int32_t *bl, int32_t *br, uint32_t n);
+S1_RAMFN void s1_at_feed_block(s1_at_state_t *st, s1_at_scratch_t *scr,
+                               const s1_voc_snap_t *voc,
+                               const int32_t *bl, const int32_t *br,
+                               uint32_t n, bool run_yin);
+
+/* Shared ring-buffer & YIN helpers used by Choir (and lockstep TUN+CHO block) */
 void s1_at_feed_sample(s1_at_state_t *st, s1_at_scratch_t *scr,
                        const s1_voc_cfg_t *voc,
                        int32_t sl, int32_t sr, bool run_yin);
-uint32_t s1_at_shift_to_step_q16(int32_t shift_q8);
-int32_t s1_at_read_granular_22k(const s1_at_state_t *st, uint32_t *ph_q16,
-                                 uint32_t grain_len, uint32_t step_q16,
-                                 uint32_t base_delay_q16);
+S1_RAMFN int32_t s1_at_push_ring_22k_snap(s1_at_state_t *st, s1_at_scratch_t *scr,
+                                          const uint8_t params[4],
+                                          const s1_voc_snap_t *voc,
+                                          int32_t mono_in, bool run_yin);
+S1_RAMFN int32_t s1_at_step_22k_fast(s1_at_state_t *st, s1_at_scratch_t *scr,
+                                     const uint8_t params[4],
+                                     const s1_voc_snap_t *voc,
+                                     int32_t mono_in,
+                                     uint32_t *cached_g_len,
+                                     uint32_t *cached_inv_g_q14);
+S1_RAMFN uint32_t s1_at_shift_to_step_q16(int32_t shift_q8);
+S1_RAMFN int32_t s1_at_read_granular_22k_fast(const s1_at_state_t *st, uint32_t *ph_q16,
+                                              uint32_t grain_len, uint32_t inv_g_q14,
+                                              uint32_t step_q16, uint32_t base_delay_q16);
+S1_RAMFN int32_t s1_at_read_granular_22k(const s1_at_state_t *st, uint32_t *ph_q16,
+                                         uint32_t grain_len, uint32_t step_q16,
+                                         uint32_t base_delay_q16);
 
 const char *s1_at_range_name(int8_t octave);
 void s1_at_format_note(uint8_t midi, char *out, size_t cap);

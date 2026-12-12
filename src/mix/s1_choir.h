@@ -48,4 +48,13 @@ void s1_cho_process_sample(s1_cho_state_t *st, const s1_at_state_t *at,
                            uint8_t tune_mix, const s1_voc_cfg_t *voc,
                            int32_t *sl, int32_t *sr);
 
+/* Lockstep block-wise Auto-Tune (or YIN feed) + 4-voice Choir in .ram_text,
+ * preserving exact at->half_tick / at->wr_pos alignment across TUN + CHO. */
+S1_RAMFN void s1_cho_process_with_at_block(s1_cho_state_t *st, s1_at_state_t *at,
+                                           s1_at_scratch_t *scr,
+                                           const uint8_t cho_p[4],
+                                           const uint8_t tun_p[4], bool tun_on,
+                                           const s1_voc_snap_t *voc,
+                                           int32_t *bl, int32_t *br, uint32_t n);
+
 #endif /* S1_CHOIR_H */

@@ -2335,6 +2335,205 @@ static void test_splash_animation(void) {
     assert(fb_fade[120 * S1_FB_W + 225] < fb[120 * S1_FB_W + 225]);
 }
 
+static uint32_t g_mock_c1_calls;
+
+static int mock_c1_run_sync(s1_c1_job_fn fn, uint32_t arg) {
+    g_mock_c1_calls++;
+    fn(arg);
+    return 1;
+}
+
+static int mock_c1_wait_ok(void) {
+    return 0;
+}
+
+static int mock_c1_run_drop(s1_c1_job_fn fn, uint32_t arg) {
+    (void)fn;
+    (void)arg;
+    g_mock_c1_calls++;
+    return 1;
+}
+
+static int mock_c1_wait_fail(void) {
+    return -1;
+}
+
+static void setup_heavy_fx_mix(s1_mixer_t *m) {
+    s1_mixer_init(m);
+    m->bpm = 128u;
+    m->master_vol  = 210u;
+    m->master_trim = 200u;
+    m->master_lim  = 160u;
+    m->voc_ch      = 3;
+    m->voc_notes[0] = 48u;
+    m->voc_notes[1] = 55u;
+    m->voc_notes[2] = 60u;
+
+    for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+        s1_mixer_set_channel_source(m, ch, true, (ch == 0u) ? 48000u : 44100u);
+        m->ch[ch].level            = (uint8_t)(190u + ch * 10u);
+        m->ch[ch].pan              = (int8_t)((ch & 1u) ? 20 : -20);
+        m->ch[ch].in_cfg.in_mode   = (uint8_t)(ch % S1_IN_MODE_COUNT);
+        m->ch[ch].in_cfg.phase_inv = (uint8_t)(ch & 1u);
+        m->ch[ch].in_cfg.pre_db    = (int8_t)(ch * 2);
+        m->ch[ch].in_cfg.low_cut   = (uint8_t)(ch & 3u);
+
+        m->ch[ch].fx[S1_FX_LPF].p[0]    = 140u;
+        m->ch[ch].fx[S1_FX_HPF].p[0]    = 90u;
+        m->ch[ch].fx[S1_FX_CRUSH].p[0]  = 80u;
+        m->ch[ch].fx[S1_FX_DRIVE].p[0]  = 110u;
+        m->ch[ch].fx[S1_FX_GATE].p[0]   = 100u;
+        m->ch[ch].fx[S1_FX_TREM].p[0]   = 120u;
+        m->ch[ch].fx[S1_FX_MONO].p[0]   = 60u;
+        m->ch[ch].fx[S1_FX_KILL].p[0]   = 50u;
+        m->ch[ch].fx[S1_FX_ECHO].p[0]   = 130u;
+        m->ch[ch].fx[S1_FX_REVERB].p[0] = 140u;
+        m->ch[ch].fx[S1_FX_COMP].p[0]   = 200u;
+        m->ch[ch].fx[S1_FX_COMP].p[2]   = 128u;
+        m->ch[ch].fx[S1_FX_PHASER].p[0] = 180u;
+        m->ch[ch].fx[S1_FX_AFB].p[0]    = 160u;
+    }
+    /* Channel-only vocal FX on CH0 (TUNE+CHOIR), CH1 (CHOIR), CH2 (TUNE), CH3 (VOC) */
+    m->ch[0].fx[S1_FX_TUNE].p[0]  = 220u;
+    m->ch[0].fx[S1_FX_CHOIR].p[0] = 180u;
+    m->ch[1].fx[S1_FX_CHOIR].p[0] = 200u;
+    m->ch[2].fx[S1_FX_TUNE].p[0]  = 255u;
+
+    /* Master FX + Beat Stutter on Master */
+    m->master_fx[S1_FX_LPF].p[0]    = 80u;
+    m->master_fx[S1_FX_COMP].p[0]   = 170u;
+    m->master_fx[S1_FX_PHASER].p[0] = 120u;
+    m->master_fx[S1_FX_ECHO].p[0]   = 100u;
+    m->master_fx[S1_FX_REVERB].p[0] = 150u;
+    m->master_fx[S1_FX_STUT].p[0]   = 200u;
+}
+
+static void push_wave_pcm16(s1_mixer_t *m, uint8_t ch, uint32_t blk, uint32_t frames) {
+    for (uint32_t i = 0u; i < frames; i++) {
+        uint32_t ph = blk * 256u + i;
+        int16_t l = (int16_t)(((ph * (70u + ch * 17u)) & 16383u) - 8192);
+        int16_t r = (int16_t)(((ph * (95u + ch * 13u)) & 16383u) - 8192);
+        uint8_t pkt[4] = {
+            (uint8_t)((uint16_t)l & 0xFFu), (uint8_t)((uint16_t)l >> 8),
+            (uint8_t)((uint16_t)r & 0xFFu), (uint8_t)((uint16_t)r >> 8)
+        };
+        s1_mixer_push_pcm(m, ch, pkt, 4u, 2u, 2u);
+    }
+}
+
+static void test_mixer_optimizations(void) {
+    /* 1. Muted & zero-level channels drain ring buffers cleanly without invoking channel DSP */
+    {
+        static s1_mixer_t mix;
+        static int32_t out[256 * 2];
+        s1_mixer_init(&mix);
+        for (uint8_t ch = 0u; ch < 3u; ch++) {
+            s1_mixer_set_channel_source(&mix, ch, true, 44100u);
+        }
+        mix.ch[0].mute  = 1u;
+        mix.ch[1].level = 0u;
+        for (uint8_t ch = 0u; ch < 2u; ch++) {
+            mix.ch[ch].fx[S1_FX_AFB].p[0]    = 255u;
+            mix.ch[ch].fx[S1_FX_TUNE].p[0]   = 255u;
+            mix.ch[ch].fx[S1_FX_CHOIR].p[0]  = 255u;
+            mix.ch[ch].fx[S1_FX_COMP].p[0]   = 255u;
+            mix.ch[ch].fx[S1_FX_PHASER].p[0] = 255u;
+        }
+        for (uint32_t b = 0u; b < 20u; b++) {
+            push_const_pcm16(&mix, 0u, 15000, 15000, 256u, 2u);
+            push_const_pcm16(&mix, 1u, -15000, -15000, 256u, 2u);
+            push_const_pcm16(&mix, 2u, 3000, 3000, 256u, 2u);
+            s1_mixer_render(&mix, out, 256u);
+        }
+        for (uint8_t ch = 0u; ch < 2u; ch++) {
+            assert(mix.ch[ch].primed == 1u);
+            assert(mix.ch[ch].underruns == 0u);
+            assert(mix.ch[ch].overruns == 0u);
+            assert(mix.ch[ch].r_idx > 4000u);
+            assert(mix.ch[ch].peak_l == 0u && mix.ch[ch].peak_r == 0u);
+            assert(mix.ch[ch].at_st.filled == 0u);
+            assert(mix.ch[ch].cho_st.active_seen == 0u);
+            assert(mix.ch[ch].afb_st.osc_phase == 0u);
+        }
+        assert((out[255 * 2] >> 8) > 2500 && (out[255 * 2] >> 8) < 3500);
+    }
+
+    /* 2. CPU1 parallel channel DSP bit-exact parity and fallback recovery */
+    {
+        static s1_mixer_t mix_single, mix_c1, mix_fb;
+        static int32_t out_single[256 * 2], out_c1[256 * 2], out_fb[256 * 2];
+
+        setup_heavy_fx_mix(&mix_single);
+        setup_heavy_fx_mix(&mix_c1);
+        setup_heavy_fx_mix(&mix_fb);
+
+        for (uint32_t b = 0u; b < 8u; b++) {
+            for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+                uint32_t n = (b == 0u) ? 512u : 280u;
+                push_wave_pcm16(&mix_single, ch, b, n);
+                push_wave_pcm16(&mix_c1, ch, b, n);
+                push_wave_pcm16(&mix_fb, ch, b, n);
+            }
+
+            s1_mixer_set_cpu1_hooks(NULL, NULL);
+            s1_mixer_render(&mix_single, out_single, 256u);
+
+            g_mock_c1_calls = 0u;
+            s1_mixer_set_cpu1_hooks(mock_c1_run_sync, mock_c1_wait_ok);
+            s1_mixer_render(&mix_c1, out_c1, 256u);
+            assert(g_mock_c1_calls == 4u); /* 256 frames = 4 x 64-frame blocks */
+
+            g_mock_c1_calls = 0u;
+            s1_mixer_set_cpu1_hooks(mock_c1_run_drop, mock_c1_wait_fail);
+            s1_mixer_render(&mix_fb, out_fb, 256u);
+            assert(g_mock_c1_calls == 4u);
+
+            for (uint32_t i = 0u; i < 512u; i++) {
+                assert(out_c1[i] == out_single[i]);
+                assert(out_fb[i] == out_single[i]);
+            }
+        }
+        s1_mixer_set_cpu1_hooks(NULL, NULL);
+        for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+            assert(mix_c1.ch[ch].peak_l == mix_single.ch[ch].peak_l);
+            assert(mix_c1.ch[ch].peak_r == mix_single.ch[ch].peak_r);
+            assert(mix_fb.ch[ch].peak_l == mix_single.ch[ch].peak_l);
+            assert(mix_fb.ch[ch].peak_r == mix_single.ch[ch].peak_r);
+        }
+        assert(mix_c1.master_peak_l == mix_single.master_peak_l);
+        assert(mix_c1.master_peak_r == mix_single.master_peak_r);
+        assert(mix_fb.master_peak_l == mix_single.master_peak_l);
+        assert(mix_fb.master_peak_r == mix_single.master_peak_r);
+    }
+
+    /* 3. Division-free soft_clip_q23 monotonicity across knee..clipping and COMP gain shaping */
+    {
+        static s1_mixer_t mix;
+        static int32_t out[256 * 2];
+        int32_t prev_pos = 0;
+        int32_t prev_neg = 0;
+        static const int16_t k_amps[10] = { 2000, 5000, 8000, 12000, 16000, 20000, 24000, 28000, 31000, 32700 };
+        for (uint8_t k = 0u; k < 10u; k++) {
+            s1_mixer_init(&mix);
+            mix.master_vol  = 255u;
+            mix.master_trim = 255u;
+            for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+                s1_mixer_set_channel_source(&mix, ch, true, 44100u);
+                mix.ch[ch].level = 255u;
+                push_const_pcm16(&mix, ch, k_amps[k], (int16_t)(-k_amps[k]), 512u, 2u);
+            }
+            s1_mixer_render(&mix, out, 256u);
+            int32_t yl = out[255 * 2];
+            int32_t yr = out[255 * 2 + 1];
+            assert(yl >= prev_pos && yl <= 8388607);
+            assert(yr <= prev_neg && yr >= -8388608);
+            prev_pos = yl;
+            prev_neg = yr;
+        }
+        assert(prev_pos > 6291456 && prev_neg < -6291456);
+    }
+}
+
 int main(void) {
     test_fm1_descriptor();
     test_scheduler_round_robin();
@@ -2346,6 +2545,7 @@ int main(void) {
     test_diag_rpc_and_ota();
     test_mixer_multirate_and_fx();
     test_mixer_fx_stress_and_headroom();
+    test_mixer_optimizations();
     test_ui_controls_leds_and_screens();
     test_store_persistence_and_usb_profiles();
     test_vocoder_dsp_and_ui();
