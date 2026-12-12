@@ -107,6 +107,7 @@ typedef struct {
     volatile uint32_t isr_overruns;
     volatile uint32_t isr_samples;
     volatile uint32_t isr_last_csr_err;
+    volatile uint32_t alnk_last_us;
     volatile uint32_t alnk_max_us;
     volatile uint32_t alnk_overruns;
 

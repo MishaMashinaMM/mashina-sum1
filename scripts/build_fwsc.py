@@ -246,9 +246,10 @@ def main() -> int:
     version = detect_version()
     print(f"[2/3] Compiling SUM-1 FM-1 firmware v{version} (sum1.bin)...")
     asm_objs = []
-    for name in ("crt0.S", "fm1_vec.S", "fm1_isr.S"):
+    asm_defs = ["-DFM1_CPU1=1", "-DFM1_CPU1_FALLBACK=1", "-DFM1_CPU1_USTACK_BYTES=3072"]
+    for name in ("crt0.S", "fm1_vec.S", "fm1_isr.S", "fm1_cpu1.S"):
         obj = app_dir / f"{Path(name).stem}.o"
-        run([str(clang), "-target", "pi32v2", "-c", str(bsp / "chip" / name), "-o", str(obj)])
+        run([str(clang), "-target", "pi32v2", *asm_defs, "-c", str(bsp / "chip" / name), "-o", str(obj)])
         asm_objs.append(str(obj))
 
     # Provide ble_rf_tables.h expected by felucca-bsp's fm1_ble_rf.h
@@ -259,6 +260,9 @@ def main() -> int:
     c_flags = [
         *cc_base, "-std=c11", "-Wall", "-Wno-unused-function",
         "-DFM1_TARGET_FM1_BAREMETAL=1",
+        "-DFM1_CPU1=1",
+        "-DFM1_CPU1_FALLBACK=1",
+        "-DFM1_CPU1_USTACK_BYTES=3072",
         f'-DS1_VERSION="{version}"',
         f'-DFELUCCA_ID="{args.product}"',
         f"-I{app_dir}",
@@ -298,6 +302,10 @@ def main() -> int:
     if bss_end > 0x01C74000:
         raise SystemExit(f"ERROR: .bss ends at {bss_end:#x}, past _guard0 (0x01C74000)")
     print(f"      .bss end: {bss_end:#x} (OK < 0x01c74000)")
+    rt_size = rt_bin.stat().st_size
+    if rt_size > 0x6000:
+        raise SystemExit(f"ERROR: .ram_text size {rt_size} B exceeds 24,576 B RAMTEXT limit")
+    print(f"      .ram_text: {rt_size} / 24576 bytes")
 
     img = bytearray(text_bin.read_bytes())
     for at, part in sorted([(sym_addr("_rt_load"), rt_bin.read_bytes()), (sym_addr("_data_load"), data_bin.read_bytes())]):

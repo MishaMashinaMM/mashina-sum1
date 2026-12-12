@@ -71,6 +71,7 @@ void s1_diag_isr_sample(s1_diag_t *d, uint32_t dt_us) {
 
 void s1_diag_alnk_sample(s1_diag_t *d, uint32_t dur_us) {
     if (!d) return;
+    d->alnk_last_us = dur_us;
     if (dur_us > d->alnk_max_us) d->alnk_max_us = dur_us;
     if (dur_us > 5000u) d->alnk_overruns++;
 }
@@ -82,6 +83,7 @@ void s1_diag_reset_isr(s1_diag_t *d) {
     d->isr_sec_max_us = 0u;
     d->isr_overruns = 0u;
     d->isr_samples = 0u;
+    d->alnk_last_us = 0u;
     d->alnk_max_us = 0u;
     d->alnk_overruns = 0u;
 }

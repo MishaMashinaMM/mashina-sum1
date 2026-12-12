@@ -32,6 +32,15 @@
 #define FELUCCA_UAC              0
 #define FELUCCA_UAC_OUT          0
 #define FELUCCA_USB_HOST         0
+#ifndef FM1_CPU1
+#define FM1_CPU1                 1
+#endif
+#ifndef FM1_CPU1_FALLBACK
+#define FM1_CPU1_FALLBACK        1
+#endif
+#ifndef FM1_CPU1_USTACK_BYTES
+#define FM1_CPU1_USTACK_BYTES    3072
+#endif
 #define RING_PUBLISH()           __asm__ volatile("" ::: "memory")
 
 /* Allow RAM-staged Wi-Fi OTA to write [0x4000, FL_APP_END) while keeping [0, 0x4000)
@@ -59,6 +68,7 @@ static uint32_t g_flash_jedec;
 #include "fm1_audio.h"
 #include "fm1_flash.h"
 #include "fm1_clock.h"
+#include "fm1_cpu1.h"
 #include "fm1_ble.h"
 #include "fm1_wifi.h"
 #include "libc.c"
@@ -111,7 +121,7 @@ static volatile struct {
 static uint8_t  g_flash_ok;
 static uint8_t  g_boots_ok;
 static bool     g_display_ready;
-static uint16_t g_fb[S1_FB_W * S1_FB_H];
+static uint16_t g_fb[S1_FB_W * S1_FB_H] __attribute__((aligned(4)));
 
 static s1_deferred_act_t g_defer_act;
 static uint32_t          g_defer_at_ms;
@@ -145,6 +155,14 @@ static RAMFN void s1_ota_commit_ram(const uint8_t *buf, const uint32_t *offs, ui
     fm1_core_reset();
 }
 
+/* ---------------- CPU1 parallel DSP hooks ---------------- */
+static int s1_c1_run_hook(s1_c1_job_fn fn, uint32_t arg) {
+    return fm1_cpu1_run((fm1_cpu1_fn)fn, arg);
+}
+static int s1_c1_wait_hook(void) {
+    return fm1_cpu1_wait();
+}
+
 /* ---------------- ISRs ---------------- */
 /* ALNK0 CS4344 I2S DAC ISR (prio 3, 44.1 kHz / 256 frames = ~5.8 ms) */
 void fm1_alnk0_irq(void) {
@@ -154,7 +172,7 @@ void fm1_alnk0_irq(void) {
         uint32_t half = fm1_audio_free_half();
         int32_t *dst = g_alnk_buf + half * S1_AUDIO_HALF_WORDS;
         uint32_t t0 = fm1_ticks();
-        s1_mixer_render(&g_s1_mixer, dst, HALF_FRAMES);
+        S1_FAR(s1_mixer_render)(&g_s1_mixer, dst, HALF_FRAMES);
         s1_diag_alnk_sample(&g_s1_diag, (fm1_ticks() - t0) / FM1_TICKS_PER_US);
         fm1_audio_ack_half();
     }
@@ -441,11 +459,37 @@ static void rpc_defer_act(void *ctx, s1_deferred_act_t act) {
 }
 
 /* ---------------- Display ---------------- */
-static void s1_flush_bands(bool poll_wifi) {
-    for (uint16_t row = 0; row < S1_FB_H; row = (uint16_t)(row + 60u)) {
-        fm1_lcd_blit(0, row, S1_FB_W, 60u, g_fb + (size_t)row * S1_FB_W, (uint32_t)S1_FB_W * 60u);
-        if (poll_wifi) s1_wifi_poll();
+#define S1_TFT_BAND_H 20u
+#define S1_TFT_BANDS  (S1_FB_H / S1_TFT_BAND_H)
+static uint32_t g_band_h1[S1_TFT_BANDS];
+static uint32_t g_band_h2[S1_TFT_BANDS];
+static uint8_t  g_bands_valid;
+
+static void s1_flush_bands(bool poll_wifi, bool force_all) {
+    for (uint16_t b = 0u; b < S1_TFT_BANDS; b++) {
+        uint16_t row = (uint16_t)(b * S1_TFT_BAND_H);
+        const uint32_t *wp = (const uint32_t *)(const void *)(g_fb + (size_t)row * S1_FB_W);
+        uint32_t words = ((uint32_t)S1_FB_W * S1_TFT_BAND_H) / 2u;
+        uint32_t h1 = 2166136261u;
+        uint32_t h2 = 0x9E3779B9u;
+        for (uint32_t i = 0u; i < words; i++) {
+            uint32_t v = wp[i];
+            h1 = (h1 ^ v) * 16777619u;
+            h2 = ((h2 << 5) | (h2 >> 27)) ^ (v + i);
+        }
+        if (force_all || !g_bands_valid || h1 != g_band_h1[b] || h2 != g_band_h2[b]) {
+            g_band_h1[b] = h1;
+            g_band_h2[b] = h2;
+            if (fm1_lcd_blit(0, row, S1_FB_W, S1_TFT_BAND_H,
+                             g_fb + (size_t)row * S1_FB_W,
+                             (uint32_t)S1_FB_W * S1_TFT_BAND_H) != 0) {
+                g_bands_valid = 0u;
+                return;
+            }
+            if (poll_wifi) s1_wifi_poll();
+        }
     }
+    g_bands_valid = 1u;
 }
 
 static void s1_fault(const fm1_crash_t *c) {
@@ -462,7 +506,7 @@ static void s1_fault(const fm1_crash_t *c) {
         snprintf(line, sizeof(line), "UP  %u MS", (unsigned)c->uptime_ms); s1_text(g_fb, 12, 74, line, 0xFFFFu, 1);
     }
     s1_text(g_fb, 12, 210, "REBOOTING...", 0xFFFFu, 1);
-    s1_flush_bands(false);
+    s1_flush_bands(false, true);
     for (uint32_t i = 0; i < 30u; i++) {
         fm1_wdt_feed();
         fm1_delay_ms(100);
@@ -519,10 +563,11 @@ static void s1_run_deferred_action(void) {
         s1_fill(g_fb, 0, 0, S1_FB_W, S1_FB_H, s1_rgb(8, 24, 32));
         s1_text(g_fb, 12, 80, "WIFI OTA FLASHING", s1_rgb(40, 220, 175), 2);
         s1_text(g_fb, 12, 114, "DO NOT POWER OFF...", 0xFFFFu, 1);
-        s1_flush_bands(false);
+        s1_flush_bands(false, true);
         s1w_radio_gate_off();
         s1h_detach();
         fm1_usb_off();
+        fm1_cpu1_stop();
         g_boot_guard.pending = 0;
         g_boot_guard.failed = 0;
         FL_FAR(s1_ota_commit_ram)(g_ota_ram_buf, g_s1_rpc.ota.slot_off, g_s1_rpc.ota.num_slots);
@@ -572,6 +617,18 @@ static void s1_main(void) {
     s1_store_mark_clean(&g_s1_store, &g_s1_mixer, &s1h_sched);
     snprintf(s1h.last_err, sizeof(s1h.last_err), "-");
 
+    /* Start CPU1 second core before audio & timer ISRs (while interrupts are off). */
+    extern char _etext[];
+    uint32_t build_id = (uint32_t)(uintptr_t)_etext ^ 0x53310000u;
+    for (const char *vp = S1_VERSION; *vp; vp++) {
+        build_id = (build_id * 33u) ^ (uint32_t)(uint8_t)*vp;
+    }
+    fm1_cpu1_bar_build(build_id);
+    int c1_rc = fm1_cpu1_start();
+    if (c1_rc == 0) {
+        s1_mixer_set_cpu1_hooks(s1_c1_run_hook, s1_c1_wait_hook);
+    }
+
     /* Start ALNK0 CS4344 44.1 kHz DAC DMA (prio 3) + TIMER5 10 kHz USB/Input ISR (prio 4)
      * BEFORE locking the top-of-RAM vector table. */
     (void)fm1_audio_init_checked(g_alnk_buf,
@@ -595,7 +652,8 @@ static void s1_main(void) {
     s1_rpc_init(&g_s1_rpc, &s1h_sched, &g_s1_diag,
                 g_ota_ram_buf, S1_OTA_MAX_SLOTS, &k_rpc_ops, NULL);
     s1_wifi_init(&g_s1_rpc);
-    s1_diag_log(&g_s1_diag, fm1_ms, "BOOT %s FL=%06x", S1_VERSION, (unsigned)g_flash_jedec);
+    s1_diag_log(&g_s1_diag, fm1_ms, "BOOT %s FL=%06x C1=%s(%u)", S1_VERSION,
+                (unsigned)g_flash_jedec, fm1_cpu1_on ? "ON" : "OFF", (unsigned)fm1_cpu1_gave_up);
     if (g_s1_store.has_valid) {
         s1_diag_log(&g_s1_diag, fm1_ms, "STORE #%lu S%u.%u BPM=%u",
                     (unsigned long)g_s1_store.blob.seq,
@@ -613,7 +671,7 @@ static void s1_main(void) {
     uint16_t splash_prev_btns = (uint16_t)(fm1_in.buttons & 0x3FFFu);
     uint32_t splash_prev_keys = fm1_in.notes & 0x07FFFFFFu;
     (void)s1_splash_render(g_fb, 0u);
-    s1_flush_bands(true);
+    s1_flush_bands(true, true);
 
     uint32_t t0 = fm1_ms;
     while ((uint32_t)(fm1_ms - t0) < 1500u) {
@@ -637,7 +695,7 @@ static void s1_main(void) {
                 if (!s1_splash_render(g_fb, (uint32_t)(snow - splash_start_ms))) {
                     splash_active = false;
                 } else {
-                    s1_flush_bands(true);
+                    s1_flush_bands(true, false);
                 }
             }
         }
@@ -784,8 +842,8 @@ static void s1_main(void) {
             }
         }
 
-        /* ~30 Hz boot splash / ~15 Hz TFT screen render & banded SPI flush (interleaved with Wi-Fi poll) */
-        uint32_t draw_period = splash_active ? 33u : 66u;
+        /* ~30 Hz boot splash / ~15 Hz (10 Hz under heavy DSP) TFT render & dirty-band flush */
+        uint32_t draw_period = splash_active ? 33u : (g_s1_diag.alnk_last_us > 3500u ? 100u : 66u);
         if ((uint32_t)(now - last_draw_ms) >= draw_period) {
             last_draw_ms = now;
             if (splash_active) {
@@ -798,7 +856,7 @@ static void s1_main(void) {
                 s1_fill_sys_status(&sys);
                 s1_ui_render(&g_s1_ui, g_fb, &g_s1_mixer, &s1h_sched, &sys, now);
             }
-            s1_flush_bands(true);
+            s1_flush_bands(true, false);
         }
     }
 }
