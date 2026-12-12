@@ -264,11 +264,12 @@ Press **LFO** to switch the currently selected input (or first active input) int
 ## Saving settings and device memory
 
 - **What gets saved:** tempo (**BPM**), Master controls (**trim**, **balance**,
-  **mute**, **song key/scale**, **limiter**, **mono**, **Master FX**), and up to
-  **16 remembered USB devices** (each device's **volume**, **pan**, **mute**,
-  **solo**, **input strip** `PRE`/`IN`/`PHS`/`LC`, **per-channel key override**,
-  **16 effects**, and **vocoder** `CAR`/`FMT`/`REL`/`CH`/`MIX`/`OCT` settings).
-  Global setup options (**USB ROLE**, **USB POLL**, **WIFI**, **DAC OUT**,
+  **mute**, **song key/scale**, **limiter**, **mono**, **Master FX**), **BLE MIDI**
+  enable/disable preference, and up to **16 remembered USB devices** (each
+  device's **volume**, **pan**, **mute**, **solo**, **input strip**
+  `PRE`/`IN`/`PHS`/`LC`, **per-channel key override**, **16 effects**, and
+  **vocoder** `CAR`/`FMT`/`REL`/`CH`/`MIX`/`OCT` settings).
+  Other global setup options (**USB ROLE**, **USB POLL**, **WIFI**, **DAC OUT**,
   **MIDI CLK**) intentionally reset to their boot defaults on power-up.
 - **How saving works:** settings save only when you press **SAVE** (from any
   screen), so flash writes never interrupt audio playback. When unsaved changes
@@ -280,17 +281,40 @@ Press **LFO** to switch the currently selected input (or first active input) int
   identical devices without unique USB serial numbers are plugged in at the
   same time, SUM-1 keeps them separate using their hub port as a tie-breaker.
 
+## Browser-Based Sister (BBS) & Connectivity
+
+SUM-1 includes a built-in full-screen web mixer (**BBS**, controls and meters
+only — no audio is streamed over BBS) reachable over four transports:
+
+- **Wi-Fi (WebSocket):** connect to the `SUM-1` SoftAP (`SUM1DEBUG`,
+  `http://192.168.4.1`) or join your Wi-Fi network in STA mode (`http://<ip>` or
+  `http://sum1.local`).
+- **USB-C Network (CDC-NCM):** when in `DEVICE (PC)` mode (or `AUTO` plugged
+  into a computer), open `http://192.168.8.1` directly over USB-C — works even
+  with Wi-Fi turned off.
+- **USB WebMIDI:** in `DEVICE (PC)` mode, click **USB MIDI** in BBS (Chrome/Edge)
+  to connect over standard 7-bit SysEx (`SUM-1 FM-1`).
+- **BLE-MIDI (`SUM-1 XXXX`):** in Chrome/Edge (with Web Bluetooth enabled), click
+  **BLE-MIDI** in BBS and select `SUM-1 XXXX` (shown in **GLO**). Works
+  alongside live USB Host audio and Wi-Fi.
+
+The top-bar Bluetooth icon shows **dim grey** when BLE is off, **blue** when
+advertising, and **cyan** when a BLE-MIDI client is connected.
+
 ## Settings (GLO screen)
 
 Press **GLO** to open it (press again to leave). Navigate with the **PRESETS** or **K1**
 knob; change values with **SELECT** (knob or button), **OCT−/OCT+** or **K2**.
+The top box shows live **USB**, **WIFI** (`sum1.local`), and **BLE** (`SUM-1 XXXX`)
+endpoints.
 
 | Item | Values | Meaning |
 | --- | --- | --- |
 | **USB ROLE** | `AUTO (HOST)` / `HOST ONLY` / `DEVICE (PC)` | AUTO = host on its own, switches to PC mode when plugged into a computer. Use `DEVICE (PC)` to force flash mode. |
 | **USB POLL** | `BULK-EMU` / `ISO` | Advanced capture method — leave on `BULK-EMU` (see [DESIGN](DESIGN.md#42-multi-device-capture-sof-paced-bulk-emu)). |
 | **USB RESCAN** | action | Restart device detection. |
-| **WIFI** | `OFF` / `SOFTAP` / `STA` | Hotspot, join saved network, or off. Shows the IP address and firmware version. |
+| **WIFI** | `OFF` / `SOFTAP` / `STA` | Hotspot, join saved network, or off. Shows the IP address and `sum1.local`. |
+| **BLE MIDI** | `OFF` / `ADV` / `CONNECTED` | Turn Bluetooth LE MIDI radio on/off (`SUM-1 XXXX`). Saved with **SAVE**. |
 | **DAC OUT** | `ON (3.5MM)` / `MUTED` | Master switch for the 3.5 mm output. |
 | **MIDI CLK** | `ON (24PPQN)` / `OFF` | Send tempo clock to MIDI devices. |
 

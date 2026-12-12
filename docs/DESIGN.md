@@ -266,17 +266,27 @@ framebuffer, gradient meters). Fully portable and covered by host tests.
   `src/platform/fm1/wifi/`): cooperative, main-loop only, zero Wi-Fi IRQs so TIMER5's
   USB scheduler always preempts it. Credential priority: compile-time
   `S1_WIFI_SSID/PASS` → read-only parse of the FM-1 stored config at flash `0x097000`
-  (magic `'FM1C'`, versions 1..3; never written by SUM-1) → SoftAP `SUM1-DBG` /
+  (magic `'FM1C'`, versions 1..3; never written by SUM-1) → SoftAP `SUM-1` /
   `SUM1DEBUG` at `192.168.4.1`. mDNS name `sum1.local`.
+- **BBS Web App & Transports:** gzipped web UI (`src/net/bbs_assets.h`, packed from
+  `bbs/` + `docs/USER_GUIDE.md`) served over Wi-Fi HTTP/WS (`src/net/s1_mini_tcp.[ch]`)
+  and USB CDC-NCM (`src/net/s1_usb_ncm.[ch]` on `192.168.8.1/24`), plus 7-bit SysEx
+  (`F0 7D 53 31 ... F7`, `src/core/s1_proto.[ch]`) over USB WebMIDI and clean-room
+  BLE-MIDI (`SUM-1 XXXX`). Purely controls + meters/telemetry (zero audio).
+- **BLE-MIDI & RF Coexistence** ([`s1_ble_fm1.h`](../src/platform/fm1/s1_ble_fm1.h) +
+  `src/platform/fm1/ble/`): MPL-2.0 clean-room stack running IRQ 45 (event) + IRQ 29
+  (RX) at priority 2 (strictly below ALNK0 prio 3 and TIMER5 prio 4), sharing the
+  2.4 GHz radio with Wi-Fi via `rf_share.h` (`rfs_rf_up()`).
 - **Debug RPC:** JSON over UDP port `5891` ([`s1_rpc.[ch]`](../src/debug/s1_rpc.c)): ping
   (identity/version/RSSI), status, diag (SIE registers, hub ports, descriptors), logs,
   mode/rescan/role, reboot/uboot, timed capture runs. Client: `scripts/s1_debug.py`.
-- **Wi-Fi OTA:** the `.fwsc` is staged and CRC-verified in RAM, then committed by
-  `s1_ota_commit_ram`, which lives purely in `.ram_text` (verified with `objdump`: no
-  XIP calls) so it can rewrite the flash it is running from.
+- **Wi-Fi OTA:** the `.fwsc` is staged in SPI NOR (`0x0A0000..`) and CRC-verified,
+  then committed by `s1_ota_commit_ram`, which lives purely in `.ram_text` (verified
+  with `objdump`: no XIP calls) so it can rewrite the flash it is running from.
 - **Safety:** nothing ever writes flash `[0, 0x4000)` (SPL/UBOOT); a 2-failed-boot guard
-  returns to the USB updater; the USB M-UPGRADE path is always reachable in the first
-  1.5 s after boot and whenever a PC is plugged in.
+  returns to the USB updater; `s1_ble_stop()` + `s1w_radio_gate_off()` cleanly quiet RF
+  before reboot/UBOOT/OTA commit; USB M-UPGRADE is reachable in the first 1.5 s and in
+  Device mode.
 
 ## 9. Build, versioning and release
 
@@ -299,7 +309,10 @@ Details and commands are in [DEVELOPMENT.md](DEVELOPMENT.md). In short:
 | --- | --- |
 | `src/platform/fm1/sum1_fm1.c` | Board bring-up, TIMER5 ISR + jitter stats, DAC/ADC/LED drivers, USB & Wi-Fi OTA commit, boot guard, TFT rendering glue, buttons |
 | `src/platform/fm1/s1_usb_host.h` | Multi-device host: hub enumeration, port polling/hot-plug, SOF-paced round-robin IN scheduler, USB-MIDI TX, DRP role switching |
-| `src/platform/fm1/s1_wifi_fm1.h` | Cooperative Wi-Fi STA/SoftAP, mDNS, UDP debug/OTA transport |
+| `src/platform/fm1/s1_ble_fm1.h`, `ble/*` | Clean-room MPL-2.0 BLE-MIDI peripheral (`SUM-1 XXXX`), IRQ 45/29 prio 2, `rf_share.h` RF coexistence |
+| `src/platform/fm1/s1_wifi_fm1.h` | Cooperative Wi-Fi STA/SoftAP, mDNS, UDP debug/OTA, HTTP/WS server |
+| `src/net/s1_mini_tcp.[ch]`, `s1_usb_ncm.[ch]` | Minimal TCP/HTTP/WS server and USB CDC-NCM (`192.168.8.1`) network bridge |
+| `src/core/s1_proto.[ch]` | Portable BBS binary protocol + 7-bit SysEx codec (`F0 7D 53 31 ... F7`) |
 | `src/platform/fm1/wifi/*` | Portable MPL-2.0 Wi-Fi core (`wifi_sta`, `wifi_ap`, `wifi_ap_dhcp`, `wifi_ip`, `wifi_crypto`, `fm1_wifi_wlc.h`) |
 | `src/platform/fm1/s1_libc.c`, `s1_softfp.c`, `freestanding/`, `sum1_fm1.ld` | Minimal freestanding libc/soft-float runtime, headers and linker script |
 | `src/mix/s1_stream.[ch]` | Channel table, round-robin order, hub-port→slot mapping, stats windows, bus-load/delivery maths, PCM peak metering |
@@ -328,8 +341,8 @@ Details and commands are in [DEVELOPMENT.md](DEVELOPMENT.md). In short:
 | 0 | Feasibility: multi-device enumeration, concurrent capture, Wi-Fi debugger/OTA | ✅ passed 2026-12-08 |
 | 1 | Per-channel rings + drift-locked resamplers, 4-ch mix to CS4344, levels/pan/mute/solo, GLO + connectivity icons | ✅ live |
 | 1.5 | Stackable per-channel/master FX, Anti-Feedback, BPM + USB-MIDI clock, auto role switch, hub hot-plug, auto versioning | ✅ live |
-| 2 | Presets saved in flash, optional 3-band EQ, CPU1 offload | planned |
-| 3 | Wi-Fi browser mixer (faders, meters, routing); optional BLE-MIDI remote | planned |
+| 2 | Presets saved in flash, optional 3-band EQ, CPU1 offload | ✅ live (flash store + CPU1 parallel DSP) |
+| 3 | Browser-Based Sister (Wi-Fi WS, USB CDC-NCM, USB WebMIDI, BLE-MIDI `SUM-1 XXXX`) | ✅ live |
 
 Open items:
 
