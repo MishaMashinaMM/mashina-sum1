@@ -617,12 +617,135 @@ static void test_mixer_multirate_and_fx(void) {
     s1_mixer_render(&mix, out, 256u);
     assert(out[255 * 2] == out[255 * 2 + 1]);
 
+    /* REVERB send: stereo tail persists after turning SND back to 0 and spreads L != R */
+    s1_mixer_init(&mix);
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+    mix.ch[0].fx[S1_FX_REVERB].p[0] = 255u;
+    mix.ch[0].fx[S1_FX_REVERB].p[1] = 200u; /* long decay */
+    mix.ch[0].fx[S1_FX_REVERB].p[3] = 16u;  /* short pre-delay */
+    for (int b = 0; b < 4; b++) {
+        push_const_pcm16(&mix, 0u, (b & 1) ? 14000 : -14000, (b & 1) ? 14000 : -14000, 300u, 2u);
+        s1_mixer_render(&mix, out, 256u);
+    }
+    mix.ch[0].fx[S1_FX_REVERB].p[0] = 0u;
+    int32_t rev_tail = 0;
+    int64_t rev_lr_diff = 0;
+    for (int b = 0; b < 12; b++) {
+        push_const_pcm16(&mix, 0u, 0, 0, 256u, 2u);
+        s1_mixer_render(&mix, out, 256u);
+        if (b >= 3) {
+            for (uint32_t i = 0; i < 256u; i++) {
+                int32_t vl = out[i * 2] >> 8;
+                int32_t vr = out[i * 2 + 1] >> 8;
+                int32_t al = (vl < 0) ? -vl : vl;
+                int32_t df = (vl > vr) ? (vl - vr) : (vr - vl);
+                if (al > rev_tail) rev_tail = al;
+                rev_lr_diff += df;
+            }
+        }
+    }
+    assert(rev_tail > 500 && rev_lr_diff > 10000);
+
+    /* COMP / PUMP: tames hot peaks and BPM sidechain pump modulates amplitude */
+    s1_mixer_init(&mix);
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+    mix.ch[0].fx[S1_FX_COMP].p[0] = 255u; /* AMT */
+    mix.ch[0].fx[S1_FX_COMP].p[1] = 220u; /* low THR */
+    mix.ch[0].fx[S1_FX_COMP].p[2] = 0u;   /* PMP off */
+    mix.ch[0].fx[S1_FX_COMP].p[3] = 0u;   /* MUP 0% */
+    for (int b = 0; b < 6; b++) {
+        push_const_pcm16(&mix, 0u, 24000, 24000, 300u, 2u);
+        s1_mixer_render(&mix, out, 256u);
+    }
+    int32_t comp_lvl = out[255 * 2] >> 8;
+    assert(comp_lvl > 2000 && comp_lvl < 15000);
+    mix.ch[0].fx[S1_FX_COMP].p[2] = 255u; /* PMP 100% */
+    int32_t p_min = 32767, p_max = 0;
+    for (int b = 0; b < 90; b++) {
+        push_const_pcm16(&mix, 0u, 16000, 16000, 256u, 2u);
+        s1_mixer_render(&mix, out, 256u);
+        int32_t v = out[255 * 2] >> 8;
+        if (v < p_min) p_min = v;
+        if (v > p_max) p_max = v;
+    }
+    assert(p_max > p_min * 2);
+
+    /* PHASER: stereo modulated allpass output stays bounded even at max FBK */
+    s1_mixer_init(&mix);
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+    mix.ch[0].fx[S1_FX_PHASER].p[0] = 255u;
+    mix.ch[0].fx[S1_FX_PHASER].p[1] = 200u;
+    mix.ch[0].fx[S1_FX_PHASER].p[2] = 255u;
+    int64_t ph_diff = 0;
+    for (int b = 0; b < 10; b++) {
+        for (uint32_t i = 0; i < 300u; i++) {
+            int16_t s = (int16_t)(((i % 32u) < 16u) ? 10000 : -10000);
+            uint8_t pkt[4] = { (uint8_t)(s & 0xFF), (uint8_t)(s >> 8), (uint8_t)(s & 0xFF), (uint8_t)(s >> 8) };
+            s1_mixer_push_pcm(&mix, 0u, pkt, 4u, 2u, 2u);
+        }
+        s1_mixer_render(&mix, out, 256u);
+        for (uint32_t i = 0; i < 256u; i++) {
+            assert(out[i * 2] >= -8388608 && out[i * 2] <= 8388607);
+            int32_t d = (out[i * 2] >> 8) - (out[i * 2 + 1] >> 8);
+            ph_diff += (d < 0) ? -d : d;
+        }
+    }
+    assert(ph_diff > 10000);
+
+    /* Beat STUT: captures slice then freezes & repeats even after input drops to 0; Master overrides CH */
+    s1_mixer_init(&mix);
+    mix.bpm = 120u;
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+    mix.ch[0].fx[S1_FX_STUT].p[0] = 255u; /* AMT 100% */
+    mix.ch[0].fx[S1_FX_STUT].p[1] = 192u; /* 1/32 note (~689 frames @ 22 kHz) */
+    mix.ch[0].fx[S1_FX_STUT].p[3] = 0u;   /* DEC 0% infinite freeze */
+    for (int b = 0; b < 13; b++) {
+        for (uint32_t i = 0; i < 300u; i++) {
+            int16_t s = (int16_t)(((i % 20u) < 10u) ? 12000 : -12000);
+            uint8_t pkt[4] = { (uint8_t)(s & 0xFF), (uint8_t)(s >> 8), (uint8_t)(s & 0xFF), (uint8_t)(s >> 8) };
+            s1_mixer_push_pcm(&mix, 0u, pkt, 4u, 2u, 2u);
+        }
+        s1_mixer_render(&mix, out, 256u);
+    }
+    assert(mix.stut.frozen == 1u && mix.stut.owner_bus == 0);
+    int32_t stut_peak = 0;
+    for (int b = 0; b < 6; b++) {
+        push_const_pcm16(&mix, 0u, 0, 0, 256u, 2u);
+        s1_mixer_render(&mix, out, 256u);
+        for (uint32_t i = 0; i < 256u; i++) {
+            int32_t a = out[i * 2] >> 8;
+            if (a < 0) a = -a;
+            if (a > stut_peak) stut_peak = a;
+        }
+    }
+    assert(stut_peak > 3000);
+    /* Pitch speed change (PIT=255 -> 2.0x) advances rd_q16 faster and produces bounded audio */
+    mix.ch[0].fx[S1_FX_STUT].p[2] = 255u;
+    uint32_t rd_before = mix.stut.rd_q16;
+    push_const_pcm16(&mix, 0u, 0, 0, 256u, 2u);
+    s1_mixer_render(&mix, out, 256u);
+    assert(mix.stut.rd_q16 != rd_before);
+    /* Master overrides CH0; resetting AMT to 0 releases stutter cleanly back to dry 0 */
+    mix.master_fx[S1_FX_STUT].p[0] = 255u;
+    push_const_pcm16(&mix, 0u, 0, 0, 256u, 2u);
+    s1_mixer_render(&mix, out, 256u);
+    assert(mix.stut.owner_bus == -1);
+    s1_mixer_reset_fx(&mix, -1, S1_FX_STUT);
+    s1_mixer_reset_fx(&mix, 0, S1_FX_STUT);
+    push_const_pcm16(&mix, 0u, 0, 0, 256u, 2u);
+    s1_mixer_render(&mix, out, 256u);
+    assert(mix.stut.owner_bus == -2 && out[255 * 2] == 0);
+
     /* Meter decay & naming helpers */
     uint16_t before = mix.master_peak_l;
     s1_mixer_meter_tick(&mix);
     assert(mix.master_peak_l < before);
     assert(strcmp(s1_fx_name(S1_FX_ECHO), "ECHO") == 0);
     assert(strcmp(s1_fx_tag(S1_FX_ECHO), "EC") == 0);
+    assert(strcmp(s1_fx_tag(S1_FX_REVERB), "RV") == 0);
+    assert(strcmp(s1_fx_tag(S1_FX_COMP), "CP") == 0);
+    assert(strcmp(s1_fx_tag(S1_FX_PHASER), "PH") == 0);
+    assert(strcmp(s1_fx_tag(S1_FX_STUT), "ST") == 0);
     assert(strcmp(s1_fx_name(S1_FX_AFB), "ANTI-FB") == 0);
     assert(strcmp(s1_fx_tag(S1_FX_AFB), "FB") == 0);
 }
@@ -686,7 +809,7 @@ static void test_mixer_fx_stress_and_headroom(void) {
     assert(out[255 * 2] > 6291456 && out[255 * 2] <= 8388607);
     assert(out[255 * 2 + 1] < -6291456 && out[255 * 2 + 1] >= -8388608);
 
-    /* 3. Stack all 12 FX simultaneously at max on all channels + Master, then reset cleanly */
+    /* 3. Stack all 16 FX simultaneously at max on all channels + Master, then reset cleanly */
     for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
         for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
             for (uint8_t p = 0; p < S1_FX_PARAMS; p++) {
@@ -844,8 +967,16 @@ static void test_ui_controls_leds_and_screens(void) {
     assert(leds.key[s1_ch_black_keys[0]] == 2u);
     assert(leds.key[s1_fx_white_keys[S1_FX_LPF]] == 0u); /* Master LPF does NOT light CH1's LPF! */
 
-    /* Anti-FB as White-Key FX (W12 C5): focus on CH1, K1 turns AMT up, LED lights, long-press resets */
-    assert(s1_fx_white_keys[S1_FX_AFB] == 19u);
+    /* Anti-FB as White-Key FX (W16 G5): focus on CH1, K1 turns AMT up, LED lights, long-press resets */
+    assert(S1_FX_COUNT == 16u && S1_FX_MASTER_COUNT == 13u);
+    for (uint8_t fx = 0u; fx < S1_FX_COUNT; fx++) {
+        assert(s1_fx_white_keys[fx] < S1_KEY_COUNT);
+        if (fx > 0u) assert(s1_fx_white_keys[fx] > s1_fx_white_keys[fx - 1u]);
+        for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+            assert(s1_fx_white_keys[fx] != s1_ch_black_keys[ch]);
+        }
+    }
+    assert(s1_fx_white_keys[S1_FX_AFB] == 26u);
     memset(&in, 0, sizeof(in));
     in.keys = (1u << s1_fx_white_keys[S1_FX_AFB]);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1320u, &act);
@@ -858,7 +989,7 @@ static void test_ui_controls_leds_and_screens(void) {
     assert(leds.key[s1_fx_white_keys[S1_FX_AFB]] == 2u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1340u); /* MIXER with CH1 AFB active */
 
-    /* Long-press W12 resets CH1 Anti-FB, and Master guard blocks AFB on Master */
+    /* Long-press W16 resets CH1 Anti-FB, and Master guard blocks AFB on Master */
     memset(&in, 0, sizeof(in));
     in.keys = (1u << s1_fx_white_keys[S1_FX_AFB]);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1345u, &act);
@@ -1305,23 +1436,56 @@ static void test_store_persistence_and_usb_profiles(void) {
     assert(s1_store_apply_channel(&st3, &mix2, 3u, id_c));
     assert(mix2.ch[3].level == 110u && mix2.ch[3].fx[S1_FX_GATE].p[0] == 180u);
 
-    /* 10. Per-USB-device vocoder persistence + backwards compat with zeroed voc_profiles */
+    /* 10. Per-USB-device vocoder, input strip, song key, Master lim/mono, & new FX v3 persistence */
+    mix2.song_root   = 7u; /* G */
+    mix2.song_scale  = S1_VOC_SCL_DOR;
+    mix2.master_lim  = 110u;
+    mix2.master_mono = 1u;
+    mix2.master_fx[S1_FX_REVERB].p[0] = 140u;
+    mix2.master_fx[S1_FX_COMP].p[0]   = 96u;
+    mix2.master_fx[S1_FX_PHASER].p[0] = 88u;
+    mix2.master_fx[S1_FX_STUT].p[0]   = 64u;
+    mix2.ch[3].in_cfg.pre_db    = 9;
+    mix2.ch[3].in_cfg.in_mode   = S1_IN_RIGHT;
+    mix2.ch[3].in_cfg.phase_inv = 1u;
+    mix2.ch[3].in_cfg.low_cut   = 3u;
     mix2.ch[3].voc.mix     = 176u;
     mix2.ch[3].voc.carrier = S1_VOC_CAR_SUP;
     mix2.ch[3].voc.root    = 5u;
     mix2.ch[3].voc.scale   = S1_VOC_SCL_BLU;
     mix2.ch[3].voc.chord   = S1_VOC_CHD_7TH;
     mix2.ch[3].voc.octave  = -1;
+    mix2.ch[3].voc.formant = -2;
+    mix2.ch[3].voc.release = 192u;
+    mix2.ch[3].voc.key_ovr = 1u;
     assert(s1_store_capture_if_changed(&st3, &mix2, 3u, id_c));
+    s1_store_capture_all(&st3, &mix2, NULL);
     assert(s1_store_save(&st3) == 0);
 
     s1_store_t st4;
     s1_store_init(&st4, &io);
     assert(s1_store_load(&st4));
+    s1_store_apply_master(&st4, &mix2);
+    assert(mix2.song_root == 7u && mix2.song_scale == S1_VOC_SCL_DOR &&
+           mix2.master_lim == 110u && mix2.master_mono == 1u);
+    assert(mix2.master_fx[S1_FX_REVERB].p[0] == 140u && mix2.master_fx[S1_FX_COMP].p[0] == 96u &&
+           mix2.master_fx[S1_FX_PHASER].p[0] == 88u && mix2.master_fx[S1_FX_STUT].p[0] == 64u);
     assert(s1_store_apply_channel(&st4, &mix2, 1u, id_c));
+    assert(mix2.ch[1].in_cfg.pre_db == 9 && mix2.ch[1].in_cfg.in_mode == S1_IN_RIGHT &&
+           mix2.ch[1].in_cfg.phase_inv == 1u && mix2.ch[1].in_cfg.low_cut == 3u);
     assert(mix2.ch[1].voc.mix == 176u && mix2.ch[1].voc.carrier == S1_VOC_CAR_SUP &&
            mix2.ch[1].voc.root == 5u && mix2.ch[1].voc.scale == S1_VOC_SCL_BLU &&
-           mix2.ch[1].voc.chord == S1_VOC_CHD_7TH && mix2.ch[1].voc.octave == -1);
+           mix2.ch[1].voc.chord == S1_VOC_CHD_7TH && mix2.ch[1].voc.octave == -1 &&
+           mix2.ch[1].voc.formant == -2 && mix2.ch[1].voc.release == 192u &&
+           mix2.ch[1].voc.key_ovr == 1u);
+
+    /* Dirty-flag tracking detects edits to new v3 Song Key & Input Strip fields */
+    s1_store_mark_clean(&st4, &mix2, &sched);
+    assert(!s1_store_poll_dirty(&st4, &mix2, &sched));
+    mix2.song_root = 11u;
+    assert(s1_store_poll_dirty(&st4, &mix2, &sched));
+    s1_store_mark_clean(&st4, &mix2, &sched);
+    assert(!s1_store_poll_dirty(&st4, &mix2, &sched));
 
     /* Simulate pre-vocoder flash record with chord_flags == 0 -> defaults restored cleanly */
     memset(st4.blob.voc_profiles, 0, sizeof(st4.blob.voc_profiles));
@@ -1396,6 +1560,7 @@ static void test_store_persistence_and_usb_profiles(void) {
         b_new.profiles[0].seq    = 4u;
         b_new.profiles[0].level  = 164u;
         b_new.profiles[0].pan    = -16;
+        b_new.profiles[0].afb[0] = 66u;
         b_new.profiles[0].fx[S1_FX_LPF][0] = 132u;
         b_new.voc_profiles[0].mix         = 200u;
         b_new.voc_profiles[0].carrier_oct = (uint8_t)(S1_VOC_CAR_PLS | (2u << 4));
@@ -1425,12 +1590,12 @@ static void test_store_persistence_and_usb_profiles(void) {
         assert(mix_mig.bpm == 136u && mix_mig.master_vol == 210u && mix_mig.master_fx[S1_FX_ECHO].p[0] == 88u);
         assert(s1_store_apply_channel(&st_mig, &mix_mig, 0u, id_a));
         assert(mix_mig.ch[0].level == 164u && mix_mig.ch[0].pan == -16);
-        assert(mix_mig.ch[0].fx[S1_FX_LPF].p[0] == 132u);
+        assert(mix_mig.ch[0].fx[S1_FX_LPF].p[0] == 132u && mix_mig.ch[0].fx[S1_FX_AFB].p[0] == 66u);
         assert(mix_mig.ch[0].fx[S1_FX_TUNE].p[0] == 0u && mix_mig.ch[0].fx[S1_FX_TUNE].p[1] == 38u);
         assert(mix_mig.ch[0].voc.root == 4u && mix_mig.ch[0].voc.scale == S1_VOC_SCL_DOR &&
-               mix_mig.ch[0].voc.octave == 1);
+               mix_mig.ch[0].voc.octave == 1 && mix_mig.ch[0].voc.key_ovr == 1u);
 
-        /* Next save writes v2 cleanly to SEC1 slot 0 without erasing SEC0 */
+        /* Next save writes v3 cleanly to SEC1 slot 0 without erasing SEC0 */
         mix_mig.ch[0].fx[S1_FX_TUNE].p[0] = 200u;
         s1_store_capture_channel(&st_mig, &mix_mig, 0u, id_a);
         assert(s1_store_save(&st_mig) == 0);
@@ -1440,6 +1605,90 @@ static void test_store_persistence_and_usb_profiles(void) {
         s1_store_init(&st_mig2, &io_v1);
         assert(s1_store_load(&st_mig2));
         assert(st_mig2.blob.seq == 8u && st_mig2.blob.profiles[0].fx[S1_FX_TUNE][0] == 200u);
+    }
+
+    /* 12. Automatic v2 (2048 B, 11-FX + afb) -> v3 (2048 B, 16-FX) migration on load */
+    {
+        typedef struct {
+            uint64_t dev_id;
+            uint32_t seq;
+            uint8_t  level;
+            int8_t   pan;
+            uint8_t  mute;
+            uint8_t  solo;
+            uint8_t  afb[S1_FX_PARAMS];
+            uint8_t  fx[11][S1_FX_PARAMS];
+        } test_v2_prof_t;
+        typedef struct {
+            uint32_t       magic;
+            uint16_t       version;
+            uint16_t       size;
+            uint32_t       seq;
+            uint16_t       bpm;
+            uint8_t        master_vol;
+            uint8_t        master_trim;
+            uint8_t        master_mute;
+            int8_t         master_pan;
+            uint8_t        reserved0[2];
+            uint8_t        master_fx[11][S1_FX_PARAMS];
+            test_v2_prof_t profiles[S1_STORE_MAX_PROFILES];
+            s1_store_voc_t voc_profiles[S1_STORE_MAX_PROFILES];
+            uint8_t        reserved1[892];
+            uint32_t       crc32;
+        } test_v2_blob_t;
+
+        mock_flash_t mf_v2;
+        memset(mf_v2.mem, 0xFF, sizeof(mf_v2.mem));
+        mf_v2.erase_calls = mf_v2.write_calls = mf_v2.before_erase_calls = mf_v2.lock_depth = 0u;
+        s1_store_io_t io_v2 = io;
+        io_v2.ctx = &mf_v2;
+
+        test_v2_blob_t b2;
+        memset(&b2, 0, sizeof(b2));
+        b2.magic   = S1_STORE_MAGIC;
+        b2.version = S1_STORE_VERSION_V2;
+        b2.size    = S1_STORE_SLOT_SIZE;
+        b2.seq     = 11u;
+        b2.bpm     = 125u;
+        b2.master_fx[S1_FX_ECHO][0] = 72u;
+        b2.profiles[0].dev_id = id_b;
+        b2.profiles[0].seq    = 9u;
+        b2.profiles[0].level  = 180u;
+        b2.profiles[0].afb[0] = 99u;
+        b2.profiles[0].fx[9][0]  = 144u; /* old TUNE slot 9 -> new 13 */
+        b2.profiles[0].fx[10][0] = 120u; /* old CHOIR slot 10 -> new 14 */
+        b2.profiles[0].fx[10][1] = 160u;
+        b2.voc_profiles[0].mix         = 180u;
+        b2.voc_profiles[0].carrier_oct = S1_VOC_CAR_SQR;
+        b2.voc_profiles[0].root_scale  = (uint8_t)(9u | (S1_VOC_SCL_MIN << 4)); /* A MIN */
+        b2.voc_profiles[0].chord_flags = (uint8_t)(S1_VOC_CHD_TRI | 0x80u);
+        {
+            const uint8_t *p = (const uint8_t *)&b2;
+            uint32_t crc = 0xFFFFFFFFu;
+            for (size_t i = 0; i < offsetof(test_v2_blob_t, crc32); i++) {
+                crc ^= p[i];
+                for (uint8_t b = 0; b < 8u; b++) crc = (crc >> 1) ^ (0xEDB88320u & -(crc & 1u));
+            }
+            b2.crc32 = ~crc;
+        }
+        memcpy(&mf_v2.mem[0], &b2, sizeof(b2));
+
+        s1_store_t st_v2;
+        static s1_mixer_t mix_v2;
+        s1_store_init(&st_v2, &io_v2);
+        s1_mixer_init(&mix_v2);
+        assert(s1_store_load(&st_v2));
+        assert(st_v2.blob.version == S1_STORE_VERSION && st_v2.blob.seq == 11u);
+        s1_store_apply_master(&st_v2, &mix_v2);
+        assert(mix_v2.bpm == 125u && mix_v2.master_fx[S1_FX_ECHO].p[0] == 72u);
+        assert(s1_store_apply_channel(&st_v2, &mix_v2, 0u, id_b));
+        assert(mix_v2.ch[0].level == 180u);
+        assert(mix_v2.ch[0].fx[S1_FX_TUNE].p[0] == 144u);
+        assert(mix_v2.ch[0].fx[S1_FX_CHOIR].p[0] == 120u && mix_v2.ch[0].fx[S1_FX_CHOIR].p[1] == 160u);
+        assert(mix_v2.ch[0].fx[S1_FX_AFB].p[0] == 99u);
+        assert(mix_v2.ch[0].fx[S1_FX_REVERB].p[0] == 0u && mix_v2.ch[0].fx[S1_FX_REVERB].p[1] == 150u);
+        assert(mix_v2.ch[0].voc.root == 9u && mix_v2.ch[0].voc.scale == S1_VOC_SCL_MIN &&
+               mix_v2.ch[0].voc.key_ovr == 1u);
     }
 }
 
@@ -1807,8 +2056,8 @@ static void test_autotune_dsp_and_ui(void) {
     assert(s1_sched_set_slot(&sched, 0u, &c1));
     s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
 
-    /* Validate White Key 10 index is 16 (A4), disjoint from black keys */
-    assert(s1_fx_white_keys[S1_FX_TUNE] == 16u);
+    /* Validate White Key 14 index is 23 (E5), disjoint from black keys */
+    assert(s1_fx_white_keys[S1_FX_TUNE] == 23u);
     for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
         assert(s1_fx_white_keys[S1_FX_TUNE] != s1_ch_black_keys[ch]);
     }
@@ -1970,7 +2219,7 @@ static void test_choir_dsp_and_ui(void) {
     assert(s1_sched_set_slot(&sched, 0u, &c1));
     s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
 
-    assert(s1_fx_white_keys[S1_FX_CHOIR] == 18u);
+    assert(s1_fx_white_keys[S1_FX_CHOIR] == 24u);
     for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
         assert(s1_fx_white_keys[S1_FX_CHOIR] != s1_ch_black_keys[ch]);
     }

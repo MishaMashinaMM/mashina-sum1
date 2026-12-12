@@ -17,7 +17,8 @@
 
 #define S1_STORE_MAGIC          0x46433153u  /* "S1CF" LE */
 #define S1_STORE_VERSION_V1     1u
-#define S1_STORE_VERSION        2u
+#define S1_STORE_VERSION_V2     2u
+#define S1_STORE_VERSION        3u
 #define S1_STORE_SLOT_SIZE_V1   1024u
 #define S1_STORE_SLOT_SIZE      2048u
 #define S1_STORE_SECTOR_SIZE    4096u
@@ -27,16 +28,19 @@
 #define S1_STORE_MAX_PROFILES   16u
 #define S1_STORE_FX_V2          11u
 
-/* 64-byte per-USB-device channel settings record (zero padding, 8-byte aligned) */
+/* 88-byte per-USB-device channel settings record (zero padding, 8-byte aligned) */
 typedef struct {
-    uint64_t dev_id;                        /* 64-bit device fingerprint (0 = empty) */
-    uint32_t seq;                           /* LRU recency counter (higher = newer) */
-    uint8_t  level;                         /* 0..255 */
-    int8_t   pan;                           /* -64..+64 */
-    uint8_t  mute;                          /* 0/1 */
-    uint8_t  solo;                          /* 0/1 */
-    uint8_t  afb[S1_FX_PARAMS];             /* Anti-Feedback K1..K4 */
-    uint8_t  fx[S1_STORE_FX_V2][S1_FX_PARAMS];/* 11 stackable FX slots K1..K4 */
+    uint64_t dev_id;                         /* 64-bit device fingerprint (0 = empty) */
+    uint32_t seq;                            /* LRU recency counter (higher = newer) */
+    uint8_t  level;                          /* 0..255 */
+    int8_t   pan;                            /* -64..+64 */
+    uint8_t  mute;                           /* 0/1 */
+    uint8_t  solo;                           /* 0/1 */
+    int8_t   pre_db;                         /* -12..+18 dB */
+    uint8_t  in_cfg;                         /* bits 0..1: in_mode, bit 2: phase, bits 3..4: low_cut, bit 7: valid */
+    uint8_t  voc_ext[2];                     /* [0]: formant+3 (0..3) | key_ovr (bit 7) | valid (bit 6); [1]: release */
+    uint8_t  fx[S1_FX_COUNT][S1_FX_PARAMS];  /* 16 FX slots K1..K4 */
+    uint8_t  pad[4];
 } s1_store_profile_t;
 
 /* 4-byte packed per-device vocoder config (backwards-compatible in reserved1) */
@@ -49,21 +53,24 @@ typedef struct {
 
 /* 2048-byte flash commit slot (fits 2 per 4 KiB sector) */
 typedef struct {
-    uint32_t           magic;       /* S1_STORE_MAGIC */
-    uint16_t           version;     /* S1_STORE_VERSION */
-    uint16_t           size;        /* sizeof(s1_store_blob_t) == 2048 */
-    uint32_t           seq;         /* monotonic save sequence number */
-    uint16_t           bpm;         /* 40..240 */
-    uint8_t            master_vol;  /* 0..255 */
-    uint8_t            master_trim; /* 0..255 */
-    uint8_t            master_mute; /* 0/1 */
-    int8_t             master_pan;  /* -64..+64 */
-    uint8_t            reserved0[2];
-    uint8_t            master_fx[S1_STORE_FX_V2][S1_FX_PARAMS];
-    s1_store_profile_t profiles[S1_STORE_MAX_PROFILES];     /* offset 64, 1024 bytes */
-    s1_store_voc_t     voc_profiles[S1_STORE_MAX_PROFILES]; /* offset 1088, 64 bytes */
-    uint8_t            reserved1[892];
-    uint32_t           crc32;       /* IEEE CRC-32 of bytes [0..2043] */
+    uint32_t           magic;           /* S1_STORE_MAGIC */
+    uint16_t           version;         /* S1_STORE_VERSION */
+    uint16_t           size;            /* sizeof(s1_store_blob_t) == 2048 */
+    uint32_t           seq;             /* monotonic save sequence number */
+    uint16_t           bpm;             /* 40..240 */
+    uint8_t            master_vol;      /* 0..255 */
+    uint8_t            master_trim;     /* 0..255 */
+    uint8_t            master_mute;     /* 0/1 */
+    int8_t             master_pan;      /* -64..+64 */
+    uint8_t            song_root_scale; /* bits 0..3: song_root, bits 4..7: song_scale */
+    uint8_t            master_flags;    /* bit 0: master_mono, bit 7: valid */
+    uint8_t            master_lim;      /* 0..255 */
+    uint8_t            reserved0[3];
+    uint8_t            master_fx[S1_FX_COUNT][S1_FX_PARAMS];
+    s1_store_profile_t profiles[S1_STORE_MAX_PROFILES];     /* offset 88, 1408 bytes */
+    s1_store_voc_t     voc_profiles[S1_STORE_MAX_PROFILES]; /* offset 1496, 64 bytes */
+    uint8_t            reserved1[484];
+    uint32_t           crc32;           /* IEEE CRC-32 of bytes [0..2043] */
 } s1_store_blob_t;
 
 typedef struct {

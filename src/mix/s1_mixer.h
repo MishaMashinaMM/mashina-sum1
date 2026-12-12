@@ -25,26 +25,36 @@
 #define S1_RING_MASK     (S1_RING_FRAMES - 1u)
 #define S1_ECHO_FRAMES   16384u  /* power of 2: ~371 ms max dub echo (32 KiB) */
 #define S1_ECHO_MASK     (S1_ECHO_FRAMES - 1u)
+#define S1_REV_PRE_LEN   1024u   /* power of 2: ~46 ms pre-delay @ 22.05 kHz */
+#define S1_REV_PRE_MASK  (S1_REV_PRE_LEN - 1u)
+#define S1_STUT_FRAMES   8192u   /* ~371 ms stutter capture @ 22.05 kHz (16 KiB) */
 #define S1_FX_PARAMS     4u
 #define S1_BPM_MIN       40u
 #define S1_BPM_MAX       240u
 #define S1_BPM_DEFAULT   120u
 
-/* 12 white-key audio effects (W1..W9 stackable on CH+Master; W10..W12 channel-only) */
+/* 16 white-key audio effects:
+ *   0..12 (F3..D5): contiguous Master + Channel stackable FX
+ *   13..15 (E5..G5): channel-only vocal/mic FX (contiguous at right end) */
 typedef enum {
-    S1_FX_LPF   = 0,  /* W1  (F3): Low-Pass Filter     (AMT / RES / DRV / MIX) */
-    S1_FX_HPF   = 1,  /* W2  (G3): High-Pass Filter    (AMT / SLP / AIR / MIX) */
-    S1_FX_CRUSH = 2,  /* W3  (A3): Bitcrush & Decimate (AMT / BIT / DEC / TON) */
-    S1_FX_DRIVE = 3,  /* W4  (B3): Warm Overdrive      (AMT / TON / ASY / MIX) */
-    S1_FX_GATE  = 4,  /* W5  (C4): BPM Rhythmic Gate   (AMT / DIV / DTY / SMH) */
-    S1_FX_TREM  = 5,  /* W6  (D4): BPM Auto-Pan/Trem   (AMT / DIV / PAN / SHP) */
-    S1_FX_MONO  = 6,  /* W7  (E4): Mono / Width        (AMT / BAS / BAL / SID) */
-    S1_FX_KILL  = 7,  /* W8  (F4): Band Kill / DJ Cut  (AMT / MOD / FRQ / MIX) */
-    S1_FX_ECHO  = 8,  /* W9  (G4): BPM Dub Echo Send   (SND / DIV / FBK / TON) */
-    S1_FX_TUNE  = 9,  /* W10 (A4): Auto-Tune (ch only) (MIX / SPD / HUM / FLX) */
-    S1_FX_CHOIR = 10, /* W11 (B4): Choir (ch only)     (MIX / VOI / SPR / MOD) */
-    S1_FX_AFB   = 11, /* W12 (C5): Anti-FB (ch only)   (AMT / GAT / SHF / HPF) */
-    S1_FX_COUNT = 12
+    S1_FX_LPF    = 0,  /* W1  (F3): Low-Pass Filter     (AMT / RES / DRV / MIX) */
+    S1_FX_HPF    = 1,  /* W2  (G3): High-Pass Filter    (AMT / SLP / AIR / MIX) */
+    S1_FX_CRUSH  = 2,  /* W3  (A3): Bitcrush & Decimate (AMT / BIT / DEC / TON) */
+    S1_FX_DRIVE  = 3,  /* W4  (B3): Warm Overdrive      (AMT / TON / ASY / MIX) */
+    S1_FX_GATE   = 4,  /* W5  (C4): BPM Rhythmic Gate   (AMT / DIV / DTY / SMH) */
+    S1_FX_TREM   = 5,  /* W6  (D4): BPM Auto-Pan/Trem   (AMT / DIV / PAN / SHP) */
+    S1_FX_MONO   = 6,  /* W7  (E4): Mono / Width        (AMT / BAS / BAL / SID) */
+    S1_FX_KILL   = 7,  /* W8  (F4): Band Kill / DJ Cut  (AMT / MOD / FRQ / MIX) */
+    S1_FX_ECHO   = 8,  /* W9  (G4): BPM Dub Echo Send   (SND / DIV / FBK / TON) */
+    S1_FX_REVERB = 9,  /* W10 (A4): Reverb Send         (SND / DEC / DMP / PRE) */
+    S1_FX_COMP   = 10, /* W11 (B4): Compressor / Pump   (AMT / THR / PMP / MUP) */
+    S1_FX_PHASER = 11, /* W12 (C5): 4-Stage Phaser      (AMT / RAT / FBK / CLR) */
+    S1_FX_STUT   = 12, /* W13 (D5): BPM Beat Stutter    (AMT / DIV / PIT / DEC) */
+    S1_FX_MASTER_COUNT = 13,
+    S1_FX_TUNE   = 13, /* W14 (E5): Auto-Tune (ch only) (MIX / SPD / HUM / FLX) */
+    S1_FX_CHOIR  = 14, /* W15 (F5): Choir (ch only)     (MIX / VOI / SPR / MOD) */
+    S1_FX_AFB    = 15, /* W16 (G5): Anti-FB (ch only)   (AMT / GAT / SHF / HPF) */
+    S1_FX_COUNT  = 16
 } s1_fx_id_t;
 
 #define S1_FX_BIT(id) (1u << (uint32_t)(id))
@@ -85,16 +95,56 @@ typedef struct {
 } s1_afb_state_t;
 
 typedef struct {
-    int32_t lp1_l, lp1_r, lp2_l, lp2_r;
-    int32_t hp1_l, hp1_r, hp2_l, hp2_r;
-    int32_t drv_lp_l, drv_lp_r;
-    int32_t crs_lp_l, crs_lp_r;
-    int32_t mono_lp_l, mono_lp_r;
-    int32_t kill_lp_l, kill_lp_r, kill_hp_l, kill_hp_r;
-    int32_t gate_env;         /* Q15 smooth gate gain */
-    int16_t hold_l, hold_r;
-    uint8_t hold_cnt;
+    int32_t  lp1_l, lp1_r, lp2_l, lp2_r;
+    int32_t  hp1_l, hp1_r, hp2_l, hp2_r;
+    int32_t  drv_lp_l, drv_lp_r;
+    int32_t  crs_lp_l, crs_lp_r;
+    int32_t  mono_lp_l, mono_lp_r;
+    int32_t  kill_lp_l, kill_lp_r, kill_hp_l, kill_hp_r;
+    int32_t  gate_env;         /* Q15 smooth gate gain */
+    int32_t  comp_env;         /* compressor peak envelope */
+    int32_t  comp_gain;        /* Q15 smooth compressor gain */
+    int32_t  ph_ap_l[4];       /* 4-stage phaser allpass state (L) */
+    int32_t  ph_ap_r[4];       /* 4-stage phaser allpass state (R) */
+    int32_t  ph_fb_l, ph_fb_r;
+    uint32_t ph_lfo;
+    int16_t  hold_l, hold_r;
+    uint8_t  hold_cnt;
 } s1_dsp_state_t;
+
+/* Shared half-rate (22.05 kHz) 4-comb + 2-allpass stereo Reverb send bus (~7.8 KiB) */
+typedef struct {
+    int16_t  pre[S1_REV_PRE_LEN];
+    int16_t  c0[557];
+    int16_t  c1[593];
+    int16_t  c2[631];
+    int16_t  c3[677];
+    int16_t  ap0[113];
+    int16_t  ap1[277];
+    uint16_t pre_pos;
+    uint16_t cp[4];
+    uint16_t app[2];
+    int32_t  clp[4];
+    int32_t  prev_l, prev_r;
+    int32_t  cur_l, cur_r;
+    uint32_t tail_cnt;
+    uint8_t  half_tick;
+} s1_reverb_t;
+
+/* Shared half-rate (22.05 kHz) BPM-synced Beat Stutter engine (~16.4 KiB) */
+typedef struct {
+    int16_t  buf[S1_STUT_FRAMES];
+    uint16_t wr_pos;
+    uint16_t cap_len;
+    uint32_t rd_q16;
+    uint32_t slice_len;
+    int32_t  prev_out;
+    int32_t  cur_out;
+    int32_t  rep_gain;
+    int8_t   owner_bus; /* -2=none, -1=Master, 0..3=CH */
+    uint8_t  frozen;
+    uint8_t  half_tick;
+} s1_stut_t;
 
 typedef struct {
     /* Lock-free SPSC stereo PCM ring (written by USB ISR, read by DAC ISR) */
@@ -129,7 +179,7 @@ typedef struct {
     s1_at_state_t     at_st;
     s1_cho_state_t    cho_st;
 
-    /* 12 per-channel FX slots (p[0] == 0 -> off) */
+    /* 16 per-channel FX slots (p[0] == 0 -> off) */
     s1_fx_slot_t      fx[S1_FX_COUNT];
     s1_dsp_state_t    dsp;
 
@@ -157,7 +207,7 @@ typedef struct {
     volatile uint8_t  bpm_running;  /* 0 = stopped (default), 1 = MIDI transport playing */
     uint32_t          beat_phase;   /* Q24 phase within one quarter note (wraps at 2^24) */
 
-    /* 9 stackable Master FX slots (p[0] == 0 -> off) */
+    /* 13 stackable Master FX slots (0..12 active; 13..15 unused on Master) */
     s1_fx_slot_t      master_fx[S1_FX_COUNT];
     s1_dsp_state_t    master_dsp;
 
@@ -170,6 +220,10 @@ typedef struct {
     int16_t           echo_buf[S1_ECHO_FRAMES];
     uint32_t          echo_pos;
     int32_t           echo_lp;
+
+    /* Shared stereo Reverb send bus & BPM Beat Stutter engine */
+    s1_reverb_t       rev;
+    s1_stut_t         stut;
 
     /* Shared polyphonic vocoder engine (assigned to one channel when voc_ch >= 0) */
     volatile int8_t   voc_ch;

@@ -5,13 +5,15 @@
 #include <string.h>
 
 const uint8_t s1_ch_black_keys[S1_MAX_CH] = { 1u, 3u, 5u, 8u };
-const uint8_t s1_fx_white_keys[S1_FX_COUNT] = { 0u, 2u, 4u, 6u, 7u, 9u, 11u, 12u, 14u, 16u, 18u, 19u };
+const uint8_t s1_fx_white_keys[S1_FX_COUNT] = {
+    0u, 2u, 4u, 6u, 7u, 9u, 11u, 12u, 14u, 16u, 18u, 19u, 21u, 23u, 24u, 26u
+};
 const uint8_t s1_voc_white_keys[S1_VOC_WHITE_KEYS] = {
     0u, 2u, 4u, 6u, 7u, 9u, 11u, 12u, 14u, 16u, 18u, 19u, 21u, 23u, 24u, 26u
 };
 
 static inline bool fx_is_ch_only(uint8_t fx) {
-    return fx == S1_FX_TUNE || fx == S1_FX_CHOIR || fx == S1_FX_AFB;
+    return fx >= S1_FX_MASTER_COUNT;
 }
 
 static int wrap_i(int v, int mod) {
@@ -734,7 +736,7 @@ void s1_ui_process_input(s1_ui_t *ui,
             if (!arr) continue;
             int step = (p == 1u && (ui->focused_fx == S1_FX_GATE || ui->focused_fx == S1_FX_TREM ||
                                     ui->focused_fx == S1_FX_KILL || ui->focused_fx == S1_FX_ECHO ||
-                                    ui->focused_fx == S1_FX_CHOIR))
+                                    ui->focused_fx == S1_FX_STUT || ui->focused_fx == S1_FX_CHOIR))
                            ? 32 : 8;
             int v = clamp_i((int)arr[ui->focused_fx].p[p] + (int)d * step, 0, 255);
             arr[ui->focused_fx].p[p] = (uint8_t)v;

@@ -20,7 +20,7 @@
 #define S1_OTA_CHUNKS_PER_S  4u
 #define S1_OTA_CHUNK_HDR     16u
 #define S1_OTA_CHUNK_PKT     (S1_OTA_CHUNK_HDR + S1_OTA_CHUNK_SIZE) /* 1040 B */
-#define S1_OTA_MAX_SLOTS     52u
+#define S1_OTA_MAX_SLOTS     46u
 #define S1_OTA_APP_LO        0x00004000u
 #define S1_OTA_APP_END       0x00093000u
 #define S1_OTA_TOTAL_SECTORS ((S1_OTA_APP_END - S1_OTA_APP_LO) / S1_OTA_SECTOR_SIZE) /* 143 */
