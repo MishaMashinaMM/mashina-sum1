@@ -71,6 +71,7 @@ _Static_assert(sizeof(s1_store_blob_v2_t) == S1_STORE_SLOT_SIZE, "v2 store blob 
 _Static_assert(sizeof(s1_store_profile_t) == 88u, "profile size must be 88B");
 _Static_assert(sizeof(s1_store_voc_t) == 4u, "voc profile must be 4B");
 _Static_assert(sizeof(s1_store_blob_t) == S1_STORE_SLOT_SIZE, "store blob must be 2048B");
+_Static_assert(sizeof(s1_scene_blob_t) == S1_SCENE_SLOT_SIZE, "scene blob must be 1024B");
 
 static uint32_t s1_store_crc32(const void *data, size_t len) {
     const uint8_t *p = (const uint8_t *)data;
@@ -101,16 +102,21 @@ static uint32_t s1_store_sec_addr(uint8_t sec) {
     return (sec == 0u) ? S1_STORE_SEC0 : S1_STORE_SEC1;
 }
 
-static bool s1_store_slot_is_erased(const s1_store_io_t *io, uint32_t off) {
+static bool s1_store_range_is_erased(const s1_store_io_t *io, uint32_t off, uint32_t len) {
     if (!io || !io->read) return false;
     uint8_t buf[64];
-    for (uint32_t pos = 0; pos < S1_STORE_SLOT_SIZE; pos += sizeof(buf)) {
-        if (io->read(off + pos, buf, sizeof(buf), io->ctx) != 0) return false;
-        for (uint32_t i = 0; i < sizeof(buf); i++) {
+    for (uint32_t pos = 0; pos < len; pos += sizeof(buf)) {
+        uint32_t chunk = (len - pos < sizeof(buf)) ? (len - pos) : (uint32_t)sizeof(buf);
+        if (io->read(off + pos, buf, chunk, io->ctx) != 0) return false;
+        for (uint32_t i = 0; i < chunk; i++) {
             if (buf[i] != 0xFFu) return false;
         }
     }
     return true;
+}
+
+static bool s1_store_slot_is_erased(const s1_store_io_t *io, uint32_t off) {
+    return s1_store_range_is_erased(io, off, S1_STORE_SLOT_SIZE);
 }
 
 static bool s1_store_blob_valid(const s1_store_blob_t *b) {
@@ -872,7 +878,7 @@ void s1_store_sync_clean(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *
 bool s1_store_poll_dirty(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched) {
     if (!st || !m) return false;
     uint32_t sig = s1_store_live_sig(st, m, sched);
-    st->dirty = (st->profile_dirty || sig != st->clean_sig) ? 1u : 0u;
+    st->dirty = (st->profile_dirty || st->scene_dirty || sig != st->clean_sig) ? 1u : 0u;
     return st->dirty != 0u;
 }
 
@@ -947,5 +953,140 @@ int s1_store_save(s1_store_t *st) {
     st->active_sec  = target_sec;
     st->active_slot = target_slot;
     st->save_count++;
+    return 0;
+}
+
+static int8_t clamp_i8(int8_t v, int8_t lo, int8_t hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static void s1_scene_sanitize(s1_scene_t *sc) {
+    sc->valid       = sc->valid ? 1u : 0u;
+    sc->master_pan  = clamp_pan(sc->master_pan);
+    sc->master_mute = sc->master_mute ? 1u : 0u;
+    sc->master_mono = sc->master_mono ? 1u : 0u;
+    if (sc->song_root >= 12u) sc->song_root = 0u;
+    if (sc->song_scale >= S1_VOC_SCL_COUNT) sc->song_scale = (uint8_t)S1_VOC_SCL_MAJ;
+    sc->low_db = clamp_i8(sc->low_db, -12, 12);
+    sc->mid_db = clamp_i8(sc->mid_db, -12, 12);
+    sc->hi_db  = clamp_i8(sc->hi_db,  -12, 12);
+    for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+        sc->ch[ch].pan    = clamp_pan(sc->ch[ch].pan);
+        sc->ch[ch].mute   = sc->ch[ch].mute ? 1u : 0u;
+        sc->ch[ch].solo   = sc->ch[ch].solo ? 1u : 0u;
+        sc->ch[ch].low_db = clamp_i8(sc->ch[ch].low_db, -12, 12);
+        sc->ch[ch].mid_db = clamp_i8(sc->ch[ch].mid_db, -12, 12);
+        sc->ch[ch].hi_db  = clamp_i8(sc->ch[ch].hi_db,  -12, 12);
+    }
+}
+
+static bool s1_scene_blob_valid(const s1_scene_blob_t *b) {
+    if (b->magic != S1_SCENE_MAGIC) return false;
+    if (b->version != S1_SCENE_VERSION) return false;
+    if (b->size != S1_SCENE_SLOT_SIZE) return false;
+    return b->crc32 == s1_store_crc32(b, offsetof(s1_scene_blob_t, crc32));
+}
+
+bool s1_store_load_scenes(s1_store_t *st, s1_scene_t out[S1_SCENE_COUNT]) {
+    if (!out) return false;
+    memset(out, 0, S1_SCENE_COUNT * sizeof(out[0]));
+    if (!st || !st->io.read) return false;
+
+    s1_scene_blob_t best;
+    s1_scene_blob_t tmp;
+    bool     found     = false;
+    uint32_t best_seq  = 0u;
+    uint8_t  best_slot = 0u;
+
+    for (uint8_t slot = 0u; slot < S1_SCENE_SLOTS_PER_SEC; slot++) {
+        uint32_t off = S1_SCENE_SEC + (uint32_t)slot * S1_SCENE_SLOT_SIZE;
+        if (st->io.read(off, (uint8_t *)&tmp, sizeof(tmp), st->io.ctx) != 0) continue;
+        if (s1_scene_blob_valid(&tmp) && (!found || tmp.seq >= best_seq)) {
+            best      = tmp;
+            best_seq  = tmp.seq;
+            best_slot = slot;
+            found     = true;
+        }
+    }
+
+    if (!found) {
+        st->scene_valid = 0u;
+        st->scene_seq   = 0u;
+        st->scene_slot  = 0u;
+        st->scene_dirty = 0u;
+        return false;
+    }
+
+    for (uint8_t s = 0u; s < S1_SCENE_COUNT; s++) {
+        out[s] = best.scenes[s];
+        s1_scene_sanitize(&out[s]);
+    }
+    st->scene_valid = 1u;
+    st->scene_seq   = best.seq;
+    st->scene_slot  = best_slot;
+    st->scene_dirty = 0u;
+    return true;
+}
+
+int s1_store_save_scenes(s1_store_t *st, const s1_scene_t scenes[S1_SCENE_COUNT]) {
+    if (!st || !scenes || !st->io.read || !st->io.write || !st->io.erase4k) return -1;
+
+    uint8_t target_slot = 0u;
+    bool    need_erase  = false;
+    if (!st->scene_valid) {
+        target_slot = 0u;
+        need_erase  = !s1_store_range_is_erased(&st->io, S1_SCENE_SEC, S1_STORE_SECTOR_SIZE);
+    } else if ((uint8_t)(st->scene_slot + 1u) < S1_SCENE_SLOTS_PER_SEC) {
+        uint8_t next_slot = (uint8_t)(st->scene_slot + 1u);
+        uint32_t off = S1_SCENE_SEC + (uint32_t)next_slot * S1_SCENE_SLOT_SIZE;
+        if (s1_store_range_is_erased(&st->io, off, S1_SCENE_SLOT_SIZE)) {
+            target_slot = next_slot;
+        } else {
+            target_slot = 0u;
+            need_erase  = !s1_store_range_is_erased(&st->io, S1_SCENE_SEC, S1_STORE_SECTOR_SIZE);
+        }
+    } else {
+        target_slot = 0u;
+        need_erase  = !s1_store_range_is_erased(&st->io, S1_SCENE_SEC, S1_STORE_SECTOR_SIZE);
+    }
+
+    s1_scene_blob_t blob;
+    memset(&blob, 0, sizeof(blob));
+    blob.magic   = S1_SCENE_MAGIC;
+    blob.version = S1_SCENE_VERSION;
+    blob.size    = S1_SCENE_SLOT_SIZE;
+    blob.seq     = st->scene_valid ? (st->scene_seq + 1u) : 1u;
+    for (uint8_t s = 0u; s < S1_SCENE_COUNT; s++) {
+        blob.scenes[s] = scenes[s];
+        s1_scene_sanitize(&blob.scenes[s]);
+    }
+    blob.crc32 = s1_store_crc32(&blob, offsetof(s1_scene_blob_t, crc32));
+
+    uint32_t slot_off = S1_SCENE_SEC + (uint32_t)target_slot * S1_SCENE_SLOT_SIZE;
+    if (st->io.before_write) st->io.before_write(st->io.ctx);
+    int rc = 0;
+    if (need_erase) {
+        if (st->io.before_erase) st->io.before_erase(st->io.ctx);
+        rc = st->io.erase4k(S1_SCENE_SEC, st->io.ctx);
+    }
+    if (rc == 0) {
+        rc = st->io.write(slot_off, (const uint8_t *)&blob, sizeof(blob), st->io.ctx);
+    }
+    if (st->io.after_write) st->io.after_write(st->io.ctx);
+    if (rc != 0) return -2;
+
+    const uint8_t *raw = (const uint8_t *)&blob;
+    uint8_t vbuf[64];
+    for (uint32_t pos = 0; pos < S1_SCENE_SLOT_SIZE; pos += sizeof(vbuf)) {
+        if (st->io.read(slot_off + pos, vbuf, sizeof(vbuf), st->io.ctx) != 0) return -3;
+        if (memcmp(vbuf, raw + pos, sizeof(vbuf)) != 0) return -4;
+    }
+
+    st->scene_valid = 1u;
+    st->scene_seq   = blob.seq;
+    st->scene_slot  = target_slot;
+    st->scene_dirty = 0u;
     return 0;
 }

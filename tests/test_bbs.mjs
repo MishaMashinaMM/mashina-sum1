@@ -209,6 +209,31 @@ assert.equal(formatFxParam(14, 1, 128), 'TRI');  // CHOIR VOI
 assert.equal(formatFxParam(15, 2, 255), '+12.0');// AFB SHF
 assert.equal(formatFxParam(0, 0, 255), '100%');
 
+// 6b. METERS packet dry chromatic tuner decoding (vocCh < 0 vs vocCh >= 0)
+{
+  const mkMeters = (bfl, b26, b27, b28, b29) => {
+    const p = new Uint8Array(32);
+    p[0] = PKT_MAGIC_0;
+    p[1] = PKT_MAGIC_1;
+    p[2] = PKT_VERSION;
+    p[3] = PKT_TYPE.METERS;
+    p[18] = bfl;
+    p[26] = b26;
+    p[27] = b27;
+    p[28] = b28;
+    p[29] = b29 & 0xff;
+    const c = crc16(p.subarray(0, 30), 30);
+    p[30] = c & 0xff;
+    p[31] = (c >> 8) & 0xff;
+    return p;
+  };
+  const m1 = parseMetersPacket(mkMeters(0x00, 1, 1, 69, -2));
+  assert.ok(m1 && m1.tuner);
+  assert.deepEqual(m1.tuner, { ch: 0, voiced: true, midi: 69, cents: -2 });
+  const m2 = parseMetersPacket(mkMeters(0x04, 1, 1, 69, -2)); // vocCh = 0 suppresses tuner
+  assert.ok(m2 && m2.tuner === null);
+}
+
 // 7. Packed BBS bundle validation
 const bbsHtmlPath = path.join(ROOT, 'build', 'bbs.html');
 const bbsGzPath = path.join(ROOT, 'build', 'bbs.html.gz');

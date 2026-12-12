@@ -266,6 +266,7 @@ export function createDefaultState() {
     vocCh: -1,
     vocHold: false,
     vocNotes: [0, 0, 0, 0],
+    tuner: null,
     saveDirty: false,
     sys: {
       usbRole: 0,
@@ -417,6 +418,9 @@ export function parseMetersPacket(buf) {
     midiClkOn: Boolean(sfl & 128),
     wifiRssi: dv.getInt8(25),
     vocNotes: [sub[26], sub[27], sub[28], sub[29]],
+    tuner: (vcode === 0 && sub[26] >= 1 && sub[26] <= 4)
+      ? { ch: sub[26] - 1, voiced: Boolean(sub[27]), midi: sub[28], cents: dv.getInt8(29) }
+      : null,
   };
 }
 

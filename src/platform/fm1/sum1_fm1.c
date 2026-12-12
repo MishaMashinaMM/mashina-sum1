@@ -612,6 +612,7 @@ static void s1_exec_ui_actions(const s1_ui_actions_t *act, uint32_t now) {
             s1_ui_hud(&g_s1_ui, "SAVE ERR!", now);
         }
     } else {
+        g_s1_store.scene_dirty = g_s1_ui.scenes_dirty;
         (void)s1_store_poll_dirty(&g_s1_store, &g_s1_mixer, &s1h_sched);
     }
     g_s1_ui.save_dirty = g_s1_store.dirty;
@@ -1112,6 +1113,10 @@ static int s1_commit_store(uint32_t now_ms) {
     if (!g_flash_ok) return -1;
     s1_store_capture_all(&g_s1_store, &g_s1_mixer, &s1h_sched);
     int rc = s1_store_save(&g_s1_store);
+    if (rc == 0 && (g_s1_ui.scenes_dirty || !g_s1_store.scene_valid)) {
+        rc = s1_store_save_scenes(&g_s1_store, g_s1_ui.scenes);
+        if (rc == 0) g_s1_ui.scenes_dirty = 0u;
+    }
     if (rc == 0) {
         g_s1_store.last_save_ms = now_ms;
         s1_store_mark_clean(&g_s1_store, &g_s1_mixer, &s1h_sched);
@@ -1324,6 +1329,9 @@ static void s1_main(void) {
     s1_store_init(&g_s1_store, &k_store_io);
     if (g_flash_ok && s1_store_load(&g_s1_store)) {
         s1_store_apply_master(&g_s1_store, &g_s1_mixer);
+    }
+    if (g_flash_ok) {
+        (void)s1_store_load_scenes(&g_s1_store, g_s1_ui.scenes);
     }
     s1_store_mark_clean(&g_s1_store, &g_s1_mixer, &s1h_sched);
     snprintf(s1h.last_err, sizeof(s1h.last_err), "-");

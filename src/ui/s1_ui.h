@@ -219,12 +219,13 @@ typedef struct {
     uint8_t     octm_prev_byp;
     int8_t      octm_scope;
 
-    /* Quick Mix/FX Scenes (RAM session snapshots on black keys 9..10) */
+    /* Quick Mix/FX Scenes (flash-persisted snapshots on black keys 9..10) */
     s1_scene_t  scenes[S1_SCENE_COUNT];
     int8_t      active_scene;
     int8_t      sc_held;
     uint32_t    sc_down_ms;
     uint8_t     sc_store_fired;
+    uint8_t     scenes_dirty;
 
     uint16_t    prev_buttons;
     uint32_t    prev_keys;

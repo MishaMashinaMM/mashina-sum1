@@ -174,8 +174,16 @@ size_t s1_proto_pack_meters(uint8_t out[S1_PKT_METERS_LEN],
         out[25] = (uint8_t)sys->wifi_rssi;
     }
 
-    for (uint8_t v = 0u; v < S1_VOC_VOICES; v++) {
-        out[26 + v] = mix->voc_notes[v];
+    if (mix->voc_ch < 0 && mix->tuner_ch >= 0 && mix->tuner_ch < (int8_t)S1_MAX_CH) {
+        const s1_at_state_t *at = &mix->ch[mix->tuner_ch].at_st;
+        out[26] = (uint8_t)(mix->tuner_ch + 1);
+        out[27] = at->voiced ? 1u : 0u;
+        out[28] = at->last_target_midi;
+        out[29] = (uint8_t)at->last_cents;
+    } else {
+        for (uint8_t v = 0u; v < S1_VOC_VOICES; v++) {
+            out[26 + v] = mix->voc_notes[v];
+        }
     }
 
     put_u16_le(out + 30, s1_crc16(out, 30u));
@@ -623,6 +631,11 @@ bool s1_proto_apply_param(s1_mixer_t *mix,
             if (v >= 0 && v <= (int)S1_KMODE_VOC) {
                 ui->k_mode = (s1_kmode_t)v;
             }
+            mix->tuner_ch = (ui->k_mode == S1_KMODE_FX &&
+                             ui->focused_fx == S1_FX_TUNE &&
+                             ui->selected_ch >= 0)
+                                ? ui->selected_ch
+                                : -1;
             return true;
         default:
             return false;

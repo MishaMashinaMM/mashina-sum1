@@ -929,6 +929,7 @@ void s1_mixer_init(s1_mixer_t *m) {
     }
     s1_mixer_reset_master(m);
     m->voc_ch         = -1;
+    m->tuner_ch       = -1;
     m->stut.owner_bus = -2;
     m->stut.rep_gain  = 32768;
     s1_voc_reset_state(&m->voc_st);
@@ -1036,6 +1037,7 @@ typedef struct {
     uint16_t        bpm;
     int8_t          stut_owner;
     int8_t          voc_ch;
+    int8_t          tuner_ch;
     uint8_t         voc_notes[S1_VOC_VOICES];
     uint8_t         count;
     uint8_t         ch_id[3];
@@ -1127,6 +1129,7 @@ static S1_RAMFN void process_channel_dsp(s1_mixer_t *m, uint8_t ch,
                                          uint16_t fx_mask,
                                          const s1_voc_snap_t *eff_voc,
                                          int8_t voc_ch,
+                                         int8_t tuner_ch,
                                          const uint8_t voc_notes[S1_VOC_VOICES],
                                          int8_t stut_owner, uint16_t bpm,
                                          uint32_t bp_start, uint32_t beat_step,
@@ -1195,6 +1198,8 @@ static S1_RAMFN void process_channel_dsp(s1_mixer_t *m, uint8_t ch,
             }
             if (tun_on) {
                 s1_at_process_block(&c->at_st, at_scr, fx[S1_FX_TUNE].p, eff_voc, bl, br, n);
+            } else if (tuner_ch == (int8_t)ch) {
+                s1_at_feed_block(&c->at_st, at_scr, eff_voc, bl, br, n, true);
             } else if (c->at_st.filled > 0u) {
                 S1_FAR(s1_at_reset_state)(&c->at_st);
             }
@@ -1284,7 +1289,7 @@ static S1_RAMFN void s1_c1_channel_worker(uint32_t arg) {
         }
         process_channel_dsp(j->m, j->ch_id[k], &s_at_scratch_c1,
                             &j->in_snap[k], &j->eq_snap[k], j->fx_snap[k], j->fx_mask[k],
-                            &j->eff_voc[k], j->voc_ch, j->voc_notes,
+                            &j->eff_voc[k], j->voc_ch, j->tuner_ch, j->voc_notes,
                             j->stut_owner, j->bpm, j->bp_start, j->beat_step,
                             j->gain_l[k], j->gain_r[k],
                             &j->cur_gl[k], &j->cur_gr[k],
@@ -1374,6 +1379,7 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
     int32_t  echo_ton  = 24 + (((int32_t)echo_cfg_snap.p[3] * 232) >> 8);
 
     int8_t  voc_ch    = m->voc_ch;
+    int8_t  tuner_ch  = m->tuner_ch;
     uint8_t s_root    = (m->song_root < 12u) ? m->song_root : 0u;
     uint8_t s_scale   = (m->song_scale < S1_VOC_SCL_COUNT) ? m->song_scale : (uint8_t)S1_VOC_SCL_MAJ;
     uint8_t voc_notes[S1_VOC_VOICES];
@@ -1428,10 +1434,16 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
 
         uint8_t muted = c->mute || (any_solo && !c->solo);
         bool ramp_down = (muted || c->level == 0u) && (c->cur_gl > 0 || c->cur_gr > 0);
-        if ((!muted && c->level > 0u) || ramp_down) {
-            if (ramp_down) {
+        bool silent_tuner = (muted || c->level == 0u) && !ramp_down && (tuner_ch == (int8_t)ch);
+        if ((!muted && c->level > 0u) || ramp_down || silent_tuner) {
+            if (ramp_down || silent_tuner) {
                 gain_l[ch] = 0;
                 gain_r[ch] = 0;
+                if (silent_tuner && !c->gain_init) {
+                    c->cur_gl    = 0;
+                    c->cur_gr    = 0;
+                    c->gain_init = 1u;
+                }
             } else {
                 int32_t g   = level_to_gain_q15(c->level);
                 int32_t pan = c->pan;
@@ -1477,10 +1489,15 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
             }
             ch_fx_mask[ch] = mask;
 
-            /* Snapshot effective Vocoder/Tune/Choir config only when active */
-            if (voc_ch == (int8_t)ch || (mask & (S1_FX_BIT(S1_FX_TUNE) | S1_FX_BIT(S1_FX_CHOIR)))) {
+            /* Snapshot effective Vocoder/Tune/Choir/Tuner config when active */
+            if (voc_ch == (int8_t)ch || tuner_ch == (int8_t)ch ||
+                (mask & (S1_FX_BIT(S1_FX_TUNE) | S1_FX_BIT(S1_FX_CHOIR)))) {
                 s1_voc_snap_from_cfg(&ch_voc_snap[ch], &c->voc);
-                if (!ch_voc_snap[ch].key_ovr) {
+                if (tuner_ch == (int8_t)ch && voc_ch != (int8_t)ch &&
+                    !(mask & (S1_FX_BIT(S1_FX_TUNE) | S1_FX_BIT(S1_FX_CHOIR)))) {
+                    ch_voc_snap[ch].root  = 0u;
+                    ch_voc_snap[ch].scale = S1_VOC_SCL_CHR;
+                } else if (!ch_voc_snap[ch].key_ovr) {
                     ch_voc_snap[ch].root  = s_root;
                     ch_voc_snap[ch].scale = s_scale;
                 }
@@ -1551,7 +1568,7 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
             uint16_t fm = ch_fx_mask[ch];
             uint32_t wt = 1u;
             if (voc_ch == (int8_t)ch)          wt += 6u;
-            if (fm & S1_FX_BIT(S1_FX_TUNE))    wt += 6u;
+            if ((fm & S1_FX_BIT(S1_FX_TUNE)) || tuner_ch == (int8_t)ch) wt += 6u;
             if (fm & S1_FX_BIT(S1_FX_CHOIR))   wt += 6u;
             if (fm & S1_FX_BIT(S1_FX_AFB))     wt += 3u;
             if (fm & S1_FX_BIT(S1_FX_PHASER))  wt += 2u;
@@ -1605,6 +1622,7 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
             s_c1_job.bpm        = bpm;
             s_c1_job.stut_owner = stut_owner;
             s_c1_job.voc_ch     = voc_ch;
+            s_c1_job.tuner_ch   = tuner_ch;
             for (uint8_t v = 0u; v < S1_VOC_VOICES; v++) s_c1_job.voc_notes[v] = voc_notes[v];
             s_c1_job.count      = c1_cnt;
         }
@@ -1666,7 +1684,7 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
             if (got == 0u) continue;
             process_channel_dsp(m, ch, &m->at_scratch,
                                 &ch_in_snap[ch], &ch_eq_snap[ch], ch_fx_snap[ch], ch_fx_mask[ch],
-                                &ch_voc_snap[ch], voc_ch, voc_notes,
+                                &ch_voc_snap[ch], voc_ch, tuner_ch, voc_notes,
                                 stut_owner, bpm, bp_start, beat_step,
                                 gain_l[ch], gain_r[ch],
                                 &m->ch[ch].cur_gl, &m->ch[ch].cur_gr,

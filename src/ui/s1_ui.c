@@ -575,6 +575,7 @@ void s1_ui_process_input(s1_ui_t *ui,
                     rec_used_for_scene    = true;
                     ui->rec_reset_fired   = 1u;
                     ui->scenes[s].valid   = 0u;
+                    ui->scenes_dirty      = 1u;
                     if (ui->active_scene == (int8_t)s) ui->active_scene = -1;
                     char msg[40];
                     snprintf(msg, sizeof(msg), "SCENE %u CLEARED", (unsigned)(s + 1u));
@@ -597,6 +598,7 @@ void s1_ui_process_input(s1_ui_t *ui,
                 if (!ui->sc_store_fired && (uint32_t)(now_ms - ui->sc_down_ms) >= S1_LONG_PRESS_MS) {
                     ui->sc_store_fired = 1u;
                     s1_scene_capture(&ui->scenes[s], mix);
+                    ui->scenes_dirty = 1u;
                     ui->active_scene = (int8_t)s;
                     char msg[40];
                     snprintf(msg, sizeof(msg), "SCENE %u SAVED", (unsigned)(s + 1u));
@@ -1115,6 +1117,15 @@ void s1_ui_process_input(s1_ui_t *ui,
             s1_ui_hud(ui, msg, now_ms);
         }
     }
+
+    int8_t  final_scope = s1_ui_active_scope(ui);
+    s1_kmode_t final_km = s1_ui_active_kmode(ui);
+    mix->tuner_ch = (ui->screen == S1_SCR_MIXER &&
+                     final_km == S1_KMODE_FX &&
+                     ui->focused_fx == S1_FX_TUNE &&
+                     final_scope >= 0)
+                        ? final_scope
+                        : -1;
 }
 
 void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, uint32_t now_ms, s1_leds_t *leds) {
@@ -1663,15 +1674,25 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
             const char *sname = s1_voc_scale_name(eff.scale);
             char tinfo[28];
             uint16_t tcol = dim;
-            if (mc->fx[S1_FX_TUNE].p[0] > 0u && mc->at_st.voiced && mc->at_st.last_target_midi > 0u) {
+            if (mc->fx[S1_FX_TUNE].p[0] > 0u) {
+                if (mc->at_st.voiced && mc->at_st.last_target_midi > 0u) {
+                    char nbuf[8];
+                    s1_at_format_note(mc->at_st.last_target_midi, nbuf, sizeof(nbuf));
+                    int cents = (int)mc->at_st.last_cents;
+                    snprintf(tinfo, sizeof(tinfo), "%s %s %s%+dc", rname, sname, nbuf, cents);
+                    tcol = (cents >= -10 && cents <= 10) ? acc : amber;
+                } else {
+                    snprintf(tinfo, sizeof(tinfo), "%s %s %s (EDT)",
+                             rname, sname, s1_at_range_name(eff.octave));
+                }
+            } else if (mc->at_st.voiced && mc->at_st.last_target_midi > 0u) {
                 char nbuf[8];
                 s1_at_format_note(mc->at_st.last_target_midi, nbuf, sizeof(nbuf));
                 int cents = (int)mc->at_st.last_cents;
-                snprintf(tinfo, sizeof(tinfo), "%s %s %s%+dc", rname, sname, nbuf, cents);
-                tcol = (cents >= -10 && cents <= 10) ? acc : amber;
+                snprintf(tinfo, sizeof(tinfo), "TUNER %s %+dc", nbuf, cents);
+                tcol = (cents >= -5 && cents <= 5) ? acc : amber;
             } else {
-                snprintf(tinfo, sizeof(tinfo), "%s %s %s (EDT)",
-                         rname, sname, s1_at_range_name(eff.octave));
+                snprintf(tinfo, sizeof(tinfo), "TUNER READY (%s)", s1_at_range_name(eff.octave));
             }
             s1_text(fb, 118, py + 3, tinfo, tcol, 1);
         } else if (km == S1_KMODE_FX && scope >= 0 && disp_fx == S1_FX_CHOIR) {

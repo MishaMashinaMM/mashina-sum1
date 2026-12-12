@@ -261,6 +261,7 @@ function handleIncomingPacket(pkt) {
     state.vocCh = m.vocCh;
     state.vocHold = m.vocHold;
     state.vocNotes = m.vocNotes;
+    state.tuner = m.tuner || null;
     state.saveDirty = m.saveDirty;
     state.sys.batteryPct = m.batteryPct;
     state.sys.usbRole = m.usbRole;
@@ -280,6 +281,7 @@ function handleIncomingPacket(pkt) {
     } else if (state.vocCh >= 0) {
       updateVocNotesDisplay(state.vocCh);
     }
+    updateTunerDisplay();
     return;
   }
 
@@ -393,6 +395,10 @@ function toggleFxCardOpen(scope, fxId) {
     else busOpenFx[bi].add(fxId);
   } else {
     busOpenFx[bi].add(fxId);
+  }
+  if (scope >= 0 && fxId === 13) {
+    const tnOpen = busShowAllFx[bi] || arr[fxId][0] > 0 || busOpenFx[bi].has(fxId);
+    state.kMode = tnOpen ? 1 : 0;
   }
   syncFxPillsDom(scope);
   renderBusFxCards(scope);
@@ -1142,11 +1148,13 @@ function renderBusFxCards(scope) {
     const canClose = !isOn && !busShowAllFx[bi];
     const card = document.createElement('div');
     card.className = 'fx-card' + (isOn ? ' on' : '');
+    const tunerBadge = (scope >= 0 && f === 13) ? `<span id="tuner-pill-${scope}" class="pill">TUNER</span>` : '';
     card.innerHTML = `
       <div class="fx-card-hdr">
         <div class="fx-card-title">
           <span class="fx-code">[${meta.tag}]</span>
           <strong>${meta.fullName}</strong>
+          ${tunerBadge}
         </div>
         <div class="row">
           <button class="mini-btn fx-toggle ${isOn ? 'active' : ''}">${isOn ? 'ON' : 'OFF'}</button>
@@ -1162,6 +1170,10 @@ function renderBusFxCards(scope) {
     if (closeBtn) {
       closeBtn.onclick = () => {
         busOpenFx[bi].delete(f);
+        if (scope >= 0 && f === 13) {
+          state.kMode = 0;
+          transport.sendParam(scope, PARAM_GROUP.ACTION, f, P_ACT.FOCUS, 0);
+        }
         syncFxPillsDom(scope);
         renderBusFxCards(scope);
       };
@@ -1202,6 +1214,7 @@ function renderBusFxCards(scope) {
     }
     grid.appendChild(card);
   }
+  if (scope >= 0) updateTunerDisplay();
 }
 
 function renderChannelVocoder(ch) {
@@ -1301,6 +1314,28 @@ function updateVocNotesDisplay(ch) {
   if (!el) return;
   const active = state.vocNotes.filter((n) => n > 0).map((n) => `${VOC_ROOTS[n % 12]}${Math.floor(n / 12) - 1}`);
   el.textContent = active.length ? active.join(' ') : 'NO NOTES';
+}
+
+function updateTunerDisplay() {
+  for (let ch = 0; ch < 4; ch++) {
+    const el = $(`tuner-pill-${ch}`);
+    if (!el) continue;
+    const t = state.tuner;
+    if (t && t.ch === ch) {
+      if (t.voiced && t.midi > 0) {
+        const note = `${VOC_ROOTS[t.midi % 12]}${Math.floor(t.midi / 12) - 1}`;
+        const sign = t.cents >= 0 ? '+' : '';
+        el.textContent = `${note} ${sign}${t.cents}c`;
+        el.className = Math.abs(t.cents) <= 5 ? 'pill ok' : 'pill warn';
+      } else {
+        el.textContent = 'TUNER READY';
+        el.className = 'pill';
+      }
+    } else {
+      el.textContent = 'TUNER';
+      el.className = 'pill';
+    }
+  }
 }
 
 function renderHeaderState() {

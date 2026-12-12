@@ -309,6 +309,7 @@ typedef struct {
 
     /* Shared polyphonic vocoder engine (assigned to one channel when voc_ch >= 0) */
     volatile int8_t   voc_ch;
+    volatile int8_t   tuner_ch;
     volatile uint8_t  voc_notes[S1_VOC_VOICES];
     s1_voc_state_t    voc_st;
 

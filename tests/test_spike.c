@@ -3686,6 +3686,202 @@ static void test_fx_bypass_and_master_fade(void) {
     assert((snap[5] & 0x80u) != 0u);
 }
 
+typedef struct {
+    uint8_t  sec[S1_STORE_SECTOR_SIZE];
+    uint32_t erases;
+    uint32_t writes;
+    uint32_t lock_depth;
+} sc_mock_flash_t;
+
+static int sc_fl_read(uint32_t off, uint8_t *dst, uint32_t len, void *ctx) {
+    const sc_mock_flash_t *mf = (const sc_mock_flash_t *)ctx;
+    if (off < S1_SCENE_SEC || off + len > S1_SCENE_SEC + S1_STORE_SECTOR_SIZE) return -1;
+    memcpy(dst, mf->sec + (off - S1_SCENE_SEC), len);
+    return 0;
+}
+
+static int sc_fl_erase4k(uint32_t off, void *ctx) {
+    sc_mock_flash_t *mf = (sc_mock_flash_t *)ctx;
+    if (off != S1_SCENE_SEC || mf->lock_depth != 1u) return -1;
+    memset(mf->sec, 0xFF, S1_STORE_SECTOR_SIZE);
+    mf->erases++;
+    return 0;
+}
+
+static int sc_fl_write(uint32_t off, const uint8_t *src, uint32_t len, void *ctx) {
+    sc_mock_flash_t *mf = (sc_mock_flash_t *)ctx;
+    if (off < S1_SCENE_SEC || off + len > S1_SCENE_SEC + S1_STORE_SECTOR_SIZE) return -1;
+    if (mf->lock_depth != 1u) return -1;
+    for (uint32_t i = 0; i < len; i++) {
+        mf->sec[(off - S1_SCENE_SEC) + i] &= src[i];
+    }
+    mf->writes++;
+    return 0;
+}
+
+static void sc_fl_before(void *ctx) { ((sc_mock_flash_t *)ctx)->lock_depth++; }
+static void sc_fl_after(void *ctx)  { ((sc_mock_flash_t *)ctx)->lock_depth--; }
+
+static void test_store_scene_persistence_and_tuner(void) {
+    /* 1. Flash-persisted Quick Mix scenes at S1_SCENE_SEC (0x0FC000) */
+    sc_mock_flash_t cf;
+    memset(&cf, 0xFF, sizeof(cf));
+    cf.erases = 0u; cf.writes = 0u; cf.lock_depth = 0u;
+
+    const s1_store_io_t io = {
+        .read         = sc_fl_read,
+        .erase4k      = sc_fl_erase4k,
+        .write        = sc_fl_write,
+        .before_write = sc_fl_before,
+        .after_write  = sc_fl_after,
+        .before_erase = NULL,
+        .ctx          = &cf
+    };
+    s1_store_t st;
+    s1_store_init(&st, &io);
+    s1_scene_t loaded[S1_SCENE_COUNT];
+    assert(!s1_store_load_scenes(&st, loaded));
+
+    s1_scene_t sc[S1_SCENE_COUNT];
+    memset(sc, 0, sizeof(sc));
+    sc[0].valid        = 1u;
+    sc[0].master_trim  = 180u;
+    sc[0].master_pan   = -12;
+    sc[0].song_root    = 4u;
+    sc[0].song_scale   = S1_VOC_SCL_MIN;
+    sc[0].low_db       = 3;
+    sc[0].mid_db       = -4;
+    sc[0].hi_db        = 6;
+    sc[0].mid_frq      = 96u;
+    sc[0].master_fx[S1_FX_ECHO][0] = 75u;
+    sc[0].ch[0].level  = 210u;
+    sc[0].ch[0].low_db = -6;
+    sc[0].ch[1].mute   = 1u;
+    sc[1].valid        = 1u;
+    sc[1].master_trim  = 220u;
+    sc[1].ch[2].solo   = 1u;
+
+    /* First 4 saves append across already-erased slots 0..3 with 0 erases */
+    for (uint8_t k = 0u; k < S1_SCENE_SLOTS_PER_SEC; k++) {
+        sc[0].master_trim = (uint8_t)(180u + k);
+        assert(s1_store_save_scenes(&st, sc) == 0);
+        assert(st.scene_valid == 1u);
+        assert(st.scene_slot == k);
+        assert(st.scene_seq == (uint32_t)(k + 1u));
+        assert(cf.erases == 0u);
+        assert(cf.lock_depth == 0u);
+    }
+
+    /* 5th save wraps to slot 0 and erases once */
+    sc[0].master_trim = 199u;
+    assert(s1_store_save_scenes(&st, sc) == 0);
+    assert(cf.erases == 1u);
+    assert(st.scene_slot == 0u);
+    assert(st.scene_seq == 5u);
+    assert(st.scene_dirty == 0u);
+
+    /* Reload on a fresh s1_store_t recovers exact scene state */
+    s1_store_t st2;
+    s1_store_init(&st2, &io);
+    assert(s1_store_load_scenes(&st2, loaded));
+    assert(st2.scene_seq == 5u && st2.scene_slot == 0u);
+    assert(loaded[0].valid == 1u && loaded[0].master_trim == 199u && loaded[0].master_pan == -12);
+    assert(loaded[0].low_db == 3 && loaded[0].mid_db == -4 && loaded[0].hi_db == 6);
+    assert(loaded[0].ch[0].level == 210u && loaded[0].ch[0].low_db == -6 && loaded[0].ch[1].mute == 1u);
+    assert(loaded[1].valid == 1u && loaded[1].master_trim == 220u && loaded[1].ch[2].solo == 1u);
+
+    /* Poll dirty flag includes scene_dirty */
+    s1_mixer_t mix;
+    s1_sched_t sched;
+    s1_mixer_init(&mix);
+    s1_sched_init(&sched, S1_POLL_BULK_EMU);
+    s1_store_mark_clean(&st2, &mix, &sched);
+    assert(!s1_store_poll_dirty(&st2, &mix, &sched));
+    st2.scene_dirty = 1u;
+    assert(s1_store_poll_dirty(&st2, &mix, &sched));
+    assert(st2.dirty == 1u);
+
+    /* Corrupted CRC rejects slot 0 */
+    cf.sec[20] ^= 0x55u;
+    assert(!s1_store_load_scenes(&st2, loaded));
+
+    /* 2. Dry chromatic tuner (TN focused, MIX=0%, live and muted silent tuning) */
+    s1_mixer_init(&mix);
+    s1_mixer_set_channel_source(&mix, 0u, true, S1_DAC_RATE);
+    mix.ch[0].level = 200u;
+    mix.master_vol  = 200u;
+    mix.ch[0].fx[S1_FX_TUNE].p[0] = 0u; /* Dry tuner */
+
+    s1_ui_t ui;
+    s1_ui_init(&ui);
+    ui.selected_ch = 0;
+    ui.k_mode      = S1_KMODE_FX;
+    ui.focused_fx  = S1_FX_TUNE;
+    s1_input_t in;
+    memset(&in, 0, sizeof(in));
+    s1_sys_status_t sys;
+    memset(&sys, 0, sizeof(sys));
+    s1_ui_actions_t act;
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 100u, &act);
+    assert(mix.tuner_ch == 0);
+
+    /* Push 440.0 Hz tone (A4 = MIDI 69) across multiple render blocks */
+    uint32_t ph = 0u;
+    int16_t pcm[256 * 2];
+    int32_t out[256 * 2];
+    for (int b = 0; b < 16; b++) {
+        for (uint32_t i = 0u; i < 256u; i++) {
+            int16_t s = (int16_t)gen_tri_sample(&ph, 4400u, 12000);
+            pcm[i * 2u]      = s;
+            pcm[i * 2u + 1u] = s;
+        }
+        s1_mixer_push_pcm(&mix, 0u, (const uint8_t *)pcm, (uint32_t)sizeof(pcm), 2u, 2u);
+        s1_mixer_render(&mix, out, 256u);
+    }
+    assert(mix.ch[0].at_st.voiced == 1u);
+    assert(mix.ch[0].at_st.last_target_midi == 69u);
+    assert(mix.ch[0].at_st.last_cents >= -5 && mix.ch[0].at_st.last_cents <= 5);
+    /* Audio still passes through when unmuted */
+    int32_t max_live = 0;
+    for (int i = 0; i < 256 * 2; i++) {
+        int32_t a = (out[i] < 0) ? -out[i] : out[i];
+        if (a > max_live) max_live = a;
+    }
+    assert(max_live > (3000 << 8));
+
+    /* Protocol METERS packet encodes live tuner telemetry on bytes 26..29 */
+    uint8_t mpkt[S1_PKT_METERS_LEN];
+    assert(s1_proto_pack_meters(mpkt, 7u, &mix, &ui, &sys) == S1_PKT_METERS_LEN);
+    assert(mpkt[26] == 1u && mpkt[27] == 1u && mpkt[28] == 69u);
+    assert((int8_t)mpkt[29] >= -5 && (int8_t)mpkt[29] <= 5);
+
+    /* UI strip renders dry TUNER A4 readout without error */
+    static uint16_t fb[320 * 240];
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 120u);
+
+    /* Silent tuning: mute CH1, let gain slew settle to 0, reset voiced, feed A4 again */
+    mix.ch[0].mute = 1u;
+    mix.ch[0].cur_gl = 0;
+    mix.ch[0].cur_gr = 0;
+    mix.ch[0].at_st.voiced = 0u;
+    mix.ch[0].at_st.last_target_midi = 0u;
+    for (int b = 0; b < 16; b++) {
+        for (uint32_t i = 0u; i < 256u; i++) {
+            int16_t s = (int16_t)gen_tri_sample(&ph, 4400u, 12000);
+            pcm[i * 2u]      = s;
+            pcm[i * 2u + 1u] = s;
+        }
+        s1_mixer_push_pcm(&mix, 0u, (const uint8_t *)pcm, (uint32_t)sizeof(pcm), 2u, 2u);
+        s1_mixer_render(&mix, out, 256u);
+    }
+    for (int i = 0; i < 256 * 2; i++) {
+        assert(out[i] == 0);
+    }
+    assert(mix.ch[0].at_st.voiced == 1u);
+    assert(mix.ch[0].at_st.last_target_midi == 69u);
+    assert(mix.ch[0].at_st.last_cents >= -5 && mix.ch[0].at_st.last_cents <= 5);
+}
+
 int main(void) {
     test_fm1_descriptor();
     test_scheduler_round_robin();
@@ -3704,6 +3900,7 @@ int main(void) {
     test_ui_controls_leds_and_screens();
     test_ui_mutes_scenes_rec_sel();
     test_store_persistence_and_usb_profiles();
+    test_store_scene_persistence_and_tuner();
     test_vocoder_dsp_and_ui();
     test_autotune_dsp_and_ui();
     test_choir_dsp_and_ui();

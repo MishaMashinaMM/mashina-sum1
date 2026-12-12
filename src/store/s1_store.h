@@ -28,6 +28,23 @@
 #define S1_STORE_MAX_PROFILES   16u
 #define S1_STORE_FX_V2          11u
 
+#define S1_SCENE_MAGIC          0x43533153u  /* "S1SC" LE */
+#define S1_SCENE_VERSION        1u
+#define S1_SCENE_SEC            0x0FC000u
+#define S1_SCENE_SLOT_SIZE      1024u
+#define S1_SCENE_SLOTS_PER_SEC  (S1_STORE_SECTOR_SIZE / S1_SCENE_SLOT_SIZE)
+
+/* 1024-byte append-only flash slot for S1_SCENE_COUNT Quick Mix/FX scenes */
+typedef struct {
+    uint32_t   magic;
+    uint16_t   version;
+    uint16_t   size;
+    uint32_t   seq;
+    s1_scene_t scenes[S1_SCENE_COUNT];
+    uint8_t    pad[S1_SCENE_SLOT_SIZE - 16u - S1_SCENE_COUNT * sizeof(s1_scene_t)];
+    uint32_t   crc32;
+} s1_scene_blob_t;
+
 /* 88-byte per-USB-device channel settings record (zero padding, 8-byte aligned) */
 typedef struct {
     uint64_t dev_id;                         /* 64-bit device fingerprint (0 = empty) */
@@ -96,6 +113,10 @@ typedef struct {
     uint32_t        clean_sig;         /* CRC-32 signature of last saved live state */
     uint32_t        save_count;        /* commits performed in this boot */
     uint32_t        last_save_ms;      /* timestamp of last save */
+    uint32_t        scene_seq;         /* monotonic scene flash sequence number */
+    uint8_t         scene_valid;       /* 1 if S1_SCENE_SEC holds valid saved scenes */
+    uint8_t         scene_slot;        /* 0..3 slot index in S1_SCENE_SEC */
+    uint8_t         scene_dirty;       /* 1 if live UI scenes differ from flash */
 } s1_store_t;
 
 /* Compute a stable 64-bit FNV-1a fingerprint (never returns 0) from USB descriptors
@@ -127,5 +148,9 @@ bool     s1_store_poll_dirty(s1_store_t *st, const s1_mixer_t *m, const s1_sched
 /* Commit st->blob to the next ping-pong flash slot (erasing the alternate sector
  * when needed). Returns 0 on success, < 0 on I/O or verify error. */
 int      s1_store_save(s1_store_t *st);
+
+/* Load / append-save Quick Mix/FX scenes in dedicated FL_GLOB sector 0x0FC000 */
+bool     s1_store_load_scenes(s1_store_t *st, s1_scene_t out[S1_SCENE_COUNT]);
+int      s1_store_save_scenes(s1_store_t *st, const s1_scene_t scenes[S1_SCENE_COUNT]);
 
 #endif /* S1_STORE_H */
