@@ -1333,12 +1333,55 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1770u); /* MIXER: BT connected */
     assert(fb[6 * S1_FB_W + 157] == s1_rgb(64, 225, 255));
 
+    /* OCT+/- are no longer screen toggles on Mixer (LEDs off) */
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_OCT_P);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1780u, &act);
+    assert(ui.screen == S1_SCR_MIXER);
+    s1_ui_compute_leds(&ui, &mix, 1780u, &leds);
+    assert(leds.btn[S1_BTN_OCT_M] == 0u && leds.btn[S1_BTN_OCT_P] == 0u);
+
+    /* GLO cycles: MIXER -> GLO -> USB_TECH -> MIXER; HOME exits from USB_TECH directly */
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1785u, &act);
+    in.buttons = (1u << S1_BTN_GLO);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1790u, &act);
+    assert(ui.screen == S1_SCR_GLO);
+    s1_ui_compute_leds(&ui, &mix, 1790u, &leds);
+    assert(leds.btn[S1_BTN_GLO] == 2u && leds.btn[S1_BTN_OCT_M] == 1u && leds.btn[S1_BTN_OCT_P] == 1u);
+
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1795u, &act);
+    in.buttons = (1u << S1_BTN_GLO);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1800u, &act);
     assert(ui.screen == S1_SCR_USB_TECH);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
+    assert(leds.btn[S1_BTN_GLO] == 2u);
+    s1_ui_compute_leds(&ui, &mix, 400u, &leds);
+    assert(leds.btn[S1_BTN_GLO] == 1u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1800u); /* USB TECH */
     assert(fb[10 * S1_FB_W + 10] != 0u);
+
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1805u, &act);
+    in.buttons = (1u << S1_BTN_GLO);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1810u, &act);
+    assert(ui.screen == S1_SCR_MIXER);
+
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1815u, &act);
+    in.buttons = (1u << S1_BTN_GLO);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1820u, &act);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1825u, &act);
+    in.buttons = (1u << S1_BTN_GLO);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1830u, &act);
+    assert(ui.screen == S1_SCR_USB_TECH);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1835u, &act);
+    in.buttons = (1u << S1_BTN_HOME);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1840u, &act);
+    assert(ui.screen == S1_SCR_MIXER);
 }
 
 typedef struct {
@@ -2018,21 +2061,55 @@ static void test_vocoder_dsp_and_ui(void) {
     assert(mix.ch[1].fx[S1_FX_LPF].p[0] == 150u);
     s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.btn[S1_BTN_LFO] == 2u);
+    assert(leds.btn[S1_BTN_OCT_M] == 1u && leds.btn[S1_BTN_OCT_P] == 1u);
     assert(leds.key[S1_VOC_HOLD_KEY] == 1u);             /* HOLD key faint when idle */
     assert(leds.key[s1_voc_white_keys[0]] == 1u);        /* MIN root key faint */
     assert(leds.key[s1_voc_white_keys[7]] == 1u);        /* MIN +1oct root key faint */
     assert(leds.key[s1_voc_white_keys[1]] == 0u);        /* non-root idle white key off */
 
-    /* Knobs: SELECT = VOC MIX, ALGO = OCTAVE, K1..K4 = CAR/FMT/REL/CHD */
+    /* OCT-/OCT+ step Vocoder octave (-1..+1) and light corresponding LED */
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 110u, &act);
+    in.buttons = (1u << S1_BTN_OCT_P);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 115u, &act);
+    assert(mix.ch[1].voc.octave == 1);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
+    assert(leds.btn[S1_BTN_OCT_P] == 2u && leds.btn[S1_BTN_OCT_M] == 1u);
+
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 120u, &act);
+    in.buttons = (1u << S1_BTN_OCT_M);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 125u, &act);
+    assert(mix.ch[1].voc.octave == 0);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 130u, &act);
+    in.buttons = (1u << S1_BTN_OCT_M);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 135u, &act);
+    assert(mix.ch[1].voc.octave == -1);
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
+    assert(leds.btn[S1_BTN_OCT_M] == 2u && leds.btn[S1_BTN_OCT_P] == 1u);
+
+    /* Step back to +1 octave for note check below */
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 138u, &act);
+    in.buttons = (1u << S1_BTN_OCT_P);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 140u, &act);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 142u, &act);
+    in.buttons = (1u << S1_BTN_OCT_P);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 145u, &act);
+    assert(mix.ch[1].voc.octave == 1);
+
+    /* Knobs: SELECT = VOC MIX, ALGO = INPUT PAN, K1..K4 = CAR/FMT/REL/CHD */
     memset(&in, 0, sizeof(in));
     in.enc[S1_ENC_SELECT] = -4; /* 255 - 64 = 191 */
-    in.enc[S1_ENC_ALGO]   = +1; /* octave +1 */
+    in.enc[S1_ENC_ALGO]   = +2; /* pan +8 */
     in.enc[S1_ENC_K1]     = +2; /* SUP */
     in.enc[S1_ENC_K2]     = +2; /* FMT +2 */
     in.enc[S1_ENC_K3]     = +4; /* REL 64 + 64 = 128 */
     in.enc[S1_ENC_K4]     = +3; /* TRI */
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 150u, &act);
-    assert(mix.ch[1].voc.mix == 191u && mix.ch[1].voc.octave == 1 &&
+    assert(mix.ch[1].voc.mix == 191u && mix.ch[1].voc.octave == 1 && mix.ch[1].pan == 8 &&
            mix.ch[1].voc.carrier == S1_VOC_CAR_SUP && mix.ch[1].voc.formant == 2 &&
            mix.ch[1].voc.release == 128u && mix.ch[1].voc.chord == S1_VOC_CHD_TRI);
 
@@ -3081,6 +3158,210 @@ static void test_usb_ncm_net(void) {
     assert(ncm.mdns_replies == 1u);
 }
 
+static void test_ui_mutes_scenes_rec_sel(void) {
+    s1_mixer_t mix;
+    s1_sched_t sched;
+    s1_ui_t ui;
+    s1_sys_status_t sys;
+    s1_input_t in;
+    s1_ui_actions_t act;
+    s1_leds_t leds;
+
+    s1_mixer_init(&mix);
+    s1_sched_init(&sched, S1_POLL_BULK_EMU);
+    s1_ui_init(&ui);
+    memset(&sys, 0, sizeof(sys));
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+    s1_mixer_set_channel_source(&mix, 1u, true, 44100u);
+
+    /* 1. Direct CH1..CH4 Mute black keys (D#4..A#4) without changing scope */
+    memset(&in, 0, sizeof(in));
+    in.keys = (1u << s1_mute_black_keys[1]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 100u, &act);
+    assert(mix.ch[1].mute == 1u && ui.selected_ch == -1);
+    s1_ui_compute_leds(&ui, &mix, 100u, &leds);
+    assert(leds.key[s1_mute_black_keys[0]] == 1u);
+    assert(leds.key[s1_mute_black_keys[1]] == 2u);
+    assert(leds.key[s1_mute_black_keys[2]] == 0u);
+
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 120u, &act);
+    in.keys = (1u << s1_mute_black_keys[1]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 140u, &act);
+    assert(mix.ch[1].mute == 0u);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 160u, &act);
+
+    /* 2. Quick Mix/FX Scenes (C#5, D#5) */
+    /* Tap empty scene slot -> stays invalid */
+    in.keys = (1u << s1_scene_black_keys[0]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 180u, &act);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 220u, &act);
+    assert(ui.scenes[0].valid == 0u);
+    s1_ui_compute_leds(&ui, &mix, 220u, &leds);
+    assert(leds.key[s1_scene_black_keys[0]] == 0u);
+
+    /* Configure mix & hold C#5 >= 550ms to save Scene 1 */
+    mix.ch[0].level = 160u;
+    mix.ch[0].pan   = -24;
+    mix.ch[0].mute  = 1u;
+    mix.ch[0].fx[S1_FX_LPF].p[0]  = 120u;
+    mix.ch[0].fx[S1_FX_TUNE].p[0] = 200u;
+    mix.ch[0].fx[S1_FX_AFB].p[0]  = 90u;
+    mix.ch[0].in_cfg.pre_db       = 6;
+    mix.master_trim = 180u;
+    mix.master_lim  = 80u;
+    mix.master_mono = 1u;
+    mix.master_fx[S1_FX_ECHO].p[0] = 110u;
+    mix.song_root   = 5u;
+    mix.bpm         = 132u;
+
+    in.keys = (1u << s1_scene_black_keys[0]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 300u, &act);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 300u + S1_LONG_PRESS_MS, &act);
+    assert(ui.scenes[0].valid == 1u && ui.active_scene == 0);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 900u, &act);
+    s1_ui_compute_leds(&ui, &mix, 900u, &leds);
+    assert(leds.key[s1_scene_black_keys[0]] == 2u);
+
+    /* Mutate mix (including protected AFB, Input Strip, BPM) -> Scene 1 LED dims to 1 */
+    mix.ch[0].level = 80u;
+    mix.ch[0].pan   = 16;
+    mix.ch[0].mute  = 0u;
+    mix.ch[0].fx[S1_FX_LPF].p[0]  = 0u;
+    mix.ch[0].fx[S1_FX_TUNE].p[0] = 0u;
+    mix.ch[0].fx[S1_FX_AFB].p[0]  = 150u;
+    mix.ch[0].in_cfg.pre_db       = 12;
+    mix.master_trim = 100u;
+    mix.master_lim  = 0u;
+    mix.master_mono = 0u;
+    mix.master_fx[S1_FX_ECHO].p[0] = 0u;
+    mix.song_root   = 0u;
+    mix.bpm         = 95u;
+    s1_ui_compute_leds(&ui, &mix, 920u, &leds);
+    assert(leds.key[s1_scene_black_keys[0]] == 1u);
+
+    /* Save Scene 2 on D#5 */
+    in.keys = (1u << s1_scene_black_keys[1]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1000u, &act);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1000u + S1_LONG_PRESS_MS, &act);
+    assert(ui.scenes[1].valid == 1u && ui.active_scene == 1);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1600u, &act);
+    s1_ui_compute_leds(&ui, &mix, 1600u, &leds);
+    assert(leds.key[s1_scene_black_keys[1]] == 2u && leds.key[s1_scene_black_keys[0]] == 1u);
+
+    /* Short tap C#5 -> recalls Scene 1, preserves AFB, Input Strip, and BPM */
+    in.keys = (1u << s1_scene_black_keys[0]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1650u, &act);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1700u, &act);
+    assert(ui.active_scene == 0);
+    assert(mix.ch[0].level == 160u && mix.ch[0].pan == -24 && mix.ch[0].mute == 1u);
+    assert(mix.ch[0].fx[S1_FX_LPF].p[0] == 120u && mix.ch[0].fx[S1_FX_TUNE].p[0] == 200u);
+    assert(mix.master_trim == 180u && mix.master_lim == 80u && mix.master_mono == 1u);
+    assert(mix.master_fx[S1_FX_ECHO].p[0] == 110u && mix.song_root == 5u);
+    assert(mix.ch[0].fx[S1_FX_AFB].p[0] == 150u && mix.ch[0].in_cfg.pre_db == 12 && mix.bpm == 95u);
+    s1_ui_compute_leds(&ui, &mix, 1700u, &leds);
+    assert(leds.key[s1_scene_black_keys[0]] == 2u && leds.key[s1_scene_black_keys[1]] == 1u);
+
+    /* Hold REC + tap C#5 clears Scene 1 and suppresses REC reset even past 550ms */
+    in.buttons = (1u << S1_BTN_REC);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1800u, &act);
+    in.keys = (1u << s1_scene_black_keys[0]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1850u, &act);
+    in.keys = 0u;
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1850u + S1_LONG_PRESS_MS + 50u, &act);
+    assert(ui.scenes[0].valid == 0u && mix.master_trim == 180u);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 2500u, &act);
+    s1_ui_compute_leds(&ui, &mix, 2500u, &leds);
+    assert(leds.key[s1_scene_black_keys[0]] == 0u);
+
+    /* Vocoder mode ignores mute & scene black keys and turns their LEDs off */
+    in.buttons = (1u << S1_BTN_LFO);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 2550u, &act);
+    assert(ui.k_mode == S1_KMODE_VOC);
+    memset(&in, 0, sizeof(in));
+    in.keys = (1u << s1_mute_black_keys[0]) | (1u << s1_scene_black_keys[1]);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 2570u, &act);
+    assert(mix.ch[0].mute == 1u && mix.ch[0].level == 160u);
+    s1_ui_compute_leds(&ui, &mix, 2570u, &leds);
+    assert(leds.key[s1_mute_black_keys[0]] == 0u && leds.key[s1_scene_black_keys[1]] == 0u);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 2580u, &act);
+    in.buttons = (1u << S1_BTN_LFO);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 2590u, &act);
+    assert(ui.k_mode != S1_KMODE_VOC);
+
+    /* 3. REC long-press guard: short taps do not reset Master or Channel; >= 550ms resets */
+    ui.selected_ch = -1;
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_REC);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 2700u, &act);
+    s1_ui_compute_leds(&ui, &mix, 2700u, &leds);
+    assert(leds.btn[S1_BTN_REC] == 2u);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 2800u, &act);
+    assert(mix.master_trim == 180u && mix.master_fx[S1_FX_ECHO].p[0] == 110u);
+
+    ui.selected_ch = 0;
+    in.buttons = (1u << S1_BTN_REC);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 2900u, &act);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 3000u, &act);
+    assert(mix.ch[0].level == 160u && mix.ch[0].fx[S1_FX_LPF].p[0] == 120u);
+
+    in.buttons = (1u << S1_BTN_REC);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 3100u, &act);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 3100u + S1_LONG_PRESS_MS, &act);
+    assert(mix.ch[0].level == 200u && mix.ch[0].fx[S1_FX_LPF].p[0] == 0u);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 3700u, &act);
+
+    ui.selected_ch = -1;
+    in.buttons = (1u << S1_BTN_REC);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 3800u, &act);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 3800u + S1_LONG_PRESS_MS, &act);
+    assert(mix.master_trim == 200u && mix.master_fx[S1_FX_ECHO].p[0] == 0u &&
+           mix.master_lim == 0u && mix.master_mono == 0u);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 4400u, &act);
+
+    /* 4. SEL short-tap solo in channel scope & long-press clear-all-solos from any scope */
+    ui.selected_ch = 0;
+    in.buttons = (1u << S1_BTN_SEL);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 4500u, &act);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 4560u, &act);
+    assert(mix.ch[0].solo == 1u);
+
+    ui.selected_ch = 1;
+    in.buttons = (1u << S1_BTN_SEL);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 4600u, &act);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 4660u, &act);
+    assert(mix.ch[0].solo == 1u && mix.ch[1].solo == 1u);
+
+    /* Long-press SEL while in CH2 scope clears all solos and does not re-toggle on release */
+    in.buttons = (1u << S1_BTN_SEL);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 4700u, &act);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 4700u + S1_LONG_PRESS_MS, &act);
+    assert(mix.ch[0].solo == 0u && mix.ch[1].solo == 0u);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 5300u, &act);
+    assert(mix.ch[0].solo == 0u && mix.ch[1].solo == 0u);
+
+    /* Master scope SEL clears solos immediately on press */
+    mix.ch[0].solo = 1u;
+    ui.selected_ch = -1;
+    in.buttons = (1u << S1_BTN_SEL);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 5400u, &act);
+    assert(mix.ch[0].solo == 0u);
+}
+
 int main(void) {
     test_fm1_descriptor();
     test_scheduler_round_robin();
@@ -3094,6 +3375,7 @@ int main(void) {
     test_mixer_fx_stress_and_headroom();
     test_mixer_optimizations();
     test_ui_controls_leds_and_screens();
+    test_ui_mutes_scenes_rec_sel();
     test_store_persistence_and_usb_profiles();
     test_vocoder_dsp_and_ui();
     test_autotune_dsp_and_ui();

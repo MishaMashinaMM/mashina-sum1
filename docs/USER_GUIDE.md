@@ -73,9 +73,10 @@ Selected scope is always shown as a pill in the **top bar** (`MST` or `CH2`…).
 
 ### USB Tech screen
 
-Press **OCT−** or **OCT+** to flip between Home and a technical monitor (hub
-state, packets per second, error counts, delivery percentage per channel). Handy
-for diagnosing a problematic device. Press either button again to go back.
+Press **GLO** twice (first press opens Settings, second press opens USB Tech) to
+view the technical monitor (hub state, packets per second, error counts, delivery
+percentage per channel). Handy for diagnosing a problematic device. Press **GLO**
+again (or **HOME**) to go back to Home.
 
 ### GLO (settings)
 
@@ -85,31 +86,45 @@ See [Settings (GLO screen)](#settings-glo-screen).
 
 | Control | In Master scope | In an input scope (`CH1`–`CH4`) |
 | --- | --- | --- |
-| **Black keys 1–4** | Select an input (hold = peek, tap = lock) | — |
+| **Black keys 1–4** (`F♯3`–`C♯4`) | Select an input (hold = peek, tap = lock) | — |
+| **Black keys 5–8** (`D♯4, F♯4, G♯4, A♯4`) | Direct mute toggle for **CH1–CH4** without changing scope | Same |
+| **Black keys 9–10** (`C♯5, D♯5`) | **Quick Mix Scenes 1–2**: hold (~½ s) to save, tap to recall, **REC + tap** to clear | Same |
 | **White keys 1–16** (`F3`…`G5`) | Pick one of the 13 effects on **Master** (`F3`–`D5`; `E5` Auto-Tune / `F5` Choir / `G5` Anti-Feedback jump to first input) and switch K1–K4 to FX mode | Pick any of the 16 effects (`F3`–`G5`) on **that input only** |
 | **K1–K4** | Default (`ENV`): adjust **CH1–CH4 levels simultaneously** (faster turns accelerate); in `FX`: edit the focused effect; in `EDIT`: Song Key, Limiter & Mono | Same (`ENV` = CH1–CH4 levels, `FX` = that input's effect, `EDIT` = Key/Scale or Input Strip) |
 | **ENV** | Tap to toggle/latch K1–K4 between 4-channel levels and FX; **hold** while turning K1–K4 to peek levels and snap back on release | Same |
 | **FX** | Return K1–K4 directly to the last focused effect | Same |
 | **LFO** | Toggle Vocoder mode on the first active input | Toggle **Vocoder** mode on this input |
 | **SELECT** knob | Master trim (or Vocoder mix in Vocoder mode) | **Input volume** (or **Vocoder mix** in Vocoder mode) |
-| **ALGORITHM** knob | Master balance (left ↔ right) | **Input pan** (or **Vocoder octave** in Vocoder mode) |
+| **ALGORITHM** knob | Master balance (left ↔ right) | **Input pan** |
 | **MASTER** knob | Overall output volume (always the main output) | Same |
 | **PLAY** | Mute / unmute Master | Mute / unmute the input |
-| **SEL** | Clear all solos | Solo the input |
-| **REC** | Reset Master effects, trim, balance, limiter and mono | Reset that input completely |
+| **SEL** | Clear all solos | Tap: solo the input; hold (~½ s): clear all solos |
+| **REC** | Hold (~½ s): reset Master effects, trim, balance, limiter and mono | Hold (~½ s): reset that input completely |
 | **EDIT** | Toggle Master Edit (`RT`/`SC`/`LIM`/`OUT`; long-press resets) | Cycle Channel Edit pages (`1/2 KEY` → `2/2 IN` → exit; long-press resets current page) |
 | **PRESETS** knob | Tempo (BPM) | Tempo (BPM) |
 | **SEQ** | Start / stop the tempo clock | Same |
 | **ARP** | Tap tempo (tap twice or more) | Same |
 | **SAVE** | Save BPM, Master, and connected USB device profiles to flash immediately | Same |
-| **OCT− / OCT+** | Home ↔ USB Tech | Same |
-| **GLO** | Settings screen | Same |
+| **OCT− / OCT+** | — (adjusts values on GLO) | **Vocoder octave** (`−1`, `0`, `+1`) in Vocoder mode |
+| **GLO** | Cycle Settings → USB Tech → Home (press twice for USB Tech) | Same |
 | **HOME** | Leaves USB Tech / GLO; pressed on Home it returns to Master scope and Mix Levels | Same |
 
 > [!TIP]
 > The **SELECT** knob is an *endless* encoder, so volume changes never "jump"
 > when you switch input. The **MASTER** knob is a normal potentiometer and always
 > controls the final 3.5 mm output level.
+
+### Direct Mutes and Quick Mix Scenes
+
+Outside Vocoder (`LFO`) mode, the middle and upper black keys provide instant live controls without leaving your current scope:
+
+- **Direct CH1–CH4 Mutes (`D♯4, F♯4, G♯4, A♯4`):** Tap any key to mute or unmute `CH1`–`CH4` directly. The key stays **off** when unplugged, glows **faintly** when active and unmuted, and glows **bright** when muted.
+- **Quick Mix Scenes 1 & 2 (`C♯5, D♯5`):**
+  - **Save:** Hold a scene key (~½ s) until the banner says `SCENE N SAVED`.
+  - **Recall:** Tap a lit scene key to jump back to that snapshot cleanly with no audio gap.
+  - **Clear:** Hold **REC** and tap the scene key (`SCENE N CLEARED`).
+  - **Key lights:** **Off** = empty, **faint** = saved (or modified since recall), **bright** = currently matching that scene.
+  - **What a scene captures:** Channel `level`, `pan`, `mute`, `solo`, the 15 creative channel FX (`LP`–`CH`), Master `trim`, `balance`, `mute`, `limiter`, `mono`, Master FX (`LP`–`ST`), and Song Key/Scale. It intentionally leaves **Anti-Feedback (`G5`)**, **Input Strip (`PRE`/`IN`/`PHS`/`LC`)**, **Tempo (`BPM`)**, and the physical **MASTER** pot untouched so mic safety and clock sync stay intact. Scenes live in RAM for the current session.
 
 ## Effects
 
@@ -225,9 +240,10 @@ Press **LFO** to switch the currently selected input (or first active input) int
 - **White keys (all 16):** play scale-quantized melodies (up to 4-voice polyphony with `CHORD = OFF`, or single-finger chords). Root-note keys glow faintly so you can see octaves; active keys glow bright. At `100%` mix, releasing all keys silences the vocoded channel cleanly.
 - **Black keys 1–4:** switch which input feeds the vocoder.
 - **Rightmost black key (`HOLD`):** glows faintly when available; press to latch active chords hands-free (bright glow while latched), press again to release.
-- **Knobs in Vocoder mode:**
+- **Buttons & knobs in Vocoder mode:**
+  - **OCT− / OCT+:** Octave shift (`-1`, `0`, `+1`).
   - **SELECT:** Vocoder dry/wet mix (`0–100%`, defaults to `100%`) — hold **ENV** briefly any time to tweak channel levels without stopping the vocoder.
-  - **ALGORITHM:** Octave shift (`-1`, `0`, `+1`).
+  - **ALGORITHM:** Input pan (unchanged from normal channel mode).
   - **K1 (`CAR`):** Carrier waveform (`SAW`, `SUB`, `SUP` detuned dual-saw, `PLS` 25% pulse, `SQR` square+sub, `SYN` sync buzz, `WHS` whisper noise).
   - **K2 (`FMT`):** Formant shift (`-3` to `+3` filter bands — shifts vocal character up/down without changing pitch).
   - **K3 (`REL`):** Envelope release / smear (`0–100%` — from crisp articulate speech to lush pad tails).
@@ -303,7 +319,9 @@ advertising, and **cyan** when a BLE-MIDI client is connected.
 
 ## Settings (GLO screen)
 
-Press **GLO** to open it (press again to leave). Navigate with the **PRESETS** or **K1**
+Press **GLO** to open Settings, press **GLO** a second time for the **USB Tech**
+monitor, and press **GLO** again (or **HOME** from either screen) to return to
+Home. Navigate Settings with the **PRESETS** or **K1**
 knob; change values with **SELECT** (knob or button), **OCT−/OCT+** or **K2**.
 The top box shows live **USB**, **WIFI** (`sum1.local`), and **BLE** (`SUM-1 XXXX`)
 endpoints.
@@ -346,7 +364,7 @@ channel stays greyed out).
 | Channel count stays `0/4` and the USB icon is amber | The hub isn't powered — check the power bank is connected to the splitter's power input and switched on ([Setup](SETUP.md#1-hardware-setup)). |
 | Hub powers up but a port shows nothing | Device may not be UAC1/full-speed; try another device or open the **USB Tech** screen. |
 | No sound out | Check **MASTER** knob, **DAC OUT** (GLO), Master mute (**PLAY** in Master scope) and the channel's mute/solo. |
-| Everything is quiet except one channel | A channel may be **soloed** — press **SEL** in Master scope to clear solos. |
+| Everything is quiet except one channel | A channel may be **soloed** — press **SEL** in Master scope, or hold **SEL** (~½ s) from any channel, to clear solos. |
 | Howling / feedback | Use [Anti-Feedback](#anti-feedback-for-microphones-g5--fb) (`G5`) and move the mic away from the speakers. |
 | A device briefly disrupts the others when plugged in | Expected: ~0.1 s pause, once, then smooth. |
 | Another FM-1 doesn't follow the tempo | Set its sync to USB and check **MIDI CLK** is ON. |

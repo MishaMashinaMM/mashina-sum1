@@ -5,12 +5,105 @@
 #include <string.h>
 
 const uint8_t s1_ch_black_keys[S1_MAX_CH] = { 1u, 3u, 5u, 8u };
+const uint8_t s1_mute_black_keys[S1_MAX_CH] = { 10u, 13u, 15u, 17u };
+const uint8_t s1_scene_black_keys[S1_SCENE_COUNT] = { 20u, 22u };
 const uint8_t s1_fx_white_keys[S1_FX_COUNT] = {
     0u, 2u, 4u, 6u, 7u, 9u, 11u, 12u, 14u, 16u, 18u, 19u, 21u, 23u, 24u, 26u
 };
 const uint8_t s1_voc_white_keys[S1_VOC_WHITE_KEYS] = {
     0u, 2u, 4u, 6u, 7u, 9u, 11u, 12u, 14u, 16u, 18u, 19u, 21u, 23u, 24u, 26u
 };
+
+static void s1_scene_capture(s1_scene_t *sc, const s1_mixer_t *mix) {
+    if (!sc || !mix) return;
+    sc->master_trim = mix->master_trim;
+    sc->master_pan  = mix->master_pan;
+    sc->master_mute = mix->master_mute;
+    sc->master_lim  = mix->master_lim;
+    sc->master_mono = mix->master_mono;
+    sc->song_root   = mix->song_root;
+    sc->song_scale  = mix->song_scale;
+    for (uint8_t fx = 0u; fx < S1_FX_MASTER_COUNT; fx++) {
+        for (uint8_t p = 0u; p < S1_FX_PARAMS; p++) {
+            sc->master_fx[fx][p] = mix->master_fx[fx].p[p];
+        }
+    }
+    for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+        const s1_mix_ch_t *mc = &mix->ch[ch];
+        s1_scene_ch_t *dst    = &sc->ch[ch];
+        dst->level = mc->level;
+        dst->pan   = mc->pan;
+        dst->mute  = mc->mute;
+        dst->solo  = mc->solo;
+        for (uint8_t fx = 0u; fx < S1_SCENE_CH_FX_CNT; fx++) {
+            for (uint8_t p = 0u; p < S1_FX_PARAMS; p++) {
+                dst->fx[fx][p] = mc->fx[fx].p[p];
+            }
+        }
+    }
+    sc->valid = 1u;
+}
+
+static void s1_scene_recall(const s1_scene_t *sc, s1_mixer_t *mix) {
+    if (!sc || !sc->valid || !mix) return;
+    mix->master_trim = sc->master_trim;
+    mix->master_pan  = sc->master_pan;
+    mix->master_mute = sc->master_mute;
+    mix->master_lim  = sc->master_lim;
+    mix->master_mono = sc->master_mono;
+    mix->song_root   = sc->song_root;
+    mix->song_scale  = sc->song_scale;
+    for (uint8_t fx = 0u; fx < S1_FX_MASTER_COUNT; fx++) {
+        for (uint8_t p = 0u; p < S1_FX_PARAMS; p++) {
+            mix->master_fx[fx].p[p] = sc->master_fx[fx][p];
+        }
+    }
+    for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+        s1_mix_ch_t *mc        = &mix->ch[ch];
+        const s1_scene_ch_t *s = &sc->ch[ch];
+        mc->level = s->level;
+        mc->pan   = s->pan;
+        mc->mute  = s->mute;
+        mc->solo  = s->solo;
+        for (uint8_t fx = 0u; fx < S1_SCENE_CH_FX_CNT; fx++) {
+            for (uint8_t p = 0u; p < S1_FX_PARAMS; p++) {
+                mc->fx[fx].p[p] = s->fx[fx][p];
+            }
+        }
+    }
+}
+
+static bool s1_scene_matches(const s1_scene_t *sc, const s1_mixer_t *mix) {
+    if (!sc || !sc->valid || !mix) return false;
+    if (mix->master_trim != sc->master_trim ||
+        mix->master_pan  != sc->master_pan  ||
+        mix->master_mute != sc->master_mute ||
+        mix->master_lim  != sc->master_lim  ||
+        mix->master_mono != sc->master_mono ||
+        mix->song_root   != sc->song_root   ||
+        mix->song_scale  != sc->song_scale) {
+        return false;
+    }
+    for (uint8_t fx = 0u; fx < S1_FX_MASTER_COUNT; fx++) {
+        for (uint8_t p = 0u; p < S1_FX_PARAMS; p++) {
+            if (mix->master_fx[fx].p[p] != sc->master_fx[fx][p]) return false;
+        }
+    }
+    for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+        const s1_mix_ch_t *mc  = &mix->ch[ch];
+        const s1_scene_ch_t *s = &sc->ch[ch];
+        if (mc->level != s->level || mc->pan != s->pan ||
+            mc->mute != s->mute || mc->solo != s->solo) {
+            return false;
+        }
+        for (uint8_t fx = 0u; fx < S1_SCENE_CH_FX_CNT; fx++) {
+            for (uint8_t p = 0u; p < S1_FX_PARAMS; p++) {
+                if (mc->fx[fx].p[p] != s->fx[fx][p]) return false;
+            }
+        }
+    }
+    return true;
+}
 
 static inline bool fx_is_ch_only(uint8_t fx) {
     return fx >= S1_FX_MASTER_COUNT;
@@ -76,6 +169,9 @@ void s1_ui_init(s1_ui_t *ui) {
     ui->selected_ch   = -1;
     ui->held_ch       = -1;
     ui->wk_held       = -1;
+    ui->sel_scope     = -1;
+    ui->active_scene  = -1;
+    ui->sc_held       = -1;
     ui->focused_fx    = S1_FX_LPF;
     ui->k_mode         = S1_KMODE_LEVELS;
     ui->env_prev_mode  = S1_KMODE_LEVELS;
@@ -217,8 +313,18 @@ void s1_ui_process_input(s1_ui_t *ui,
             s1_ui_hud(ui, "SCOPE: MASTER", now_ms);
         }
     } else if (pressed & (1u << S1_BTN_GLO)) {
-        ui->screen   = (ui->screen == S1_SCR_GLO) ? S1_SCR_MIXER : S1_SCR_GLO;
-        ui->env_held = 0u;
+        if (ui->screen == S1_SCR_MIXER) {
+            ui->screen = S1_SCR_GLO;
+        } else if (ui->screen == S1_SCR_GLO) {
+            ui->screen = S1_SCR_USB_TECH;
+        } else {
+            ui->screen = S1_SCR_MIXER;
+        }
+        ui->env_held       = 0u;
+        ui->rec_held       = 0u;
+        ui->sel_held       = 0u;
+        ui->sc_held        = -1;
+        ui->sc_store_fired = 0u;
     }
 
     if (pressed & (1u << S1_BTN_SAVE)) {
@@ -282,6 +388,8 @@ void s1_ui_process_input(s1_ui_t *ui,
         voc_sync_notes(ui, mix, k_down);
         ui->wk_held        = -1;
         ui->wk_reset_fired = 0u;
+        ui->sc_held        = -1;
+        ui->sc_store_fired = 0u;
     } else {
         /* ---- Hybrid Black Keys (Tap-to-Lock CH1..4 + Hold-to-Peek) ---- */
         int8_t cur_bk = -1;
@@ -319,6 +427,7 @@ void s1_ui_process_input(s1_ui_t *ui,
     }
 
     int8_t scope = s1_ui_active_scope(ui);
+    bool rec_used_for_scene = false;
 
     if (ui->k_mode != S1_KMODE_VOC) {
         /* Track whether user interacted while holding a Black Key (turns it into momentary peek) */
@@ -379,6 +488,71 @@ void s1_ui_process_input(s1_ui_t *ui,
             } else {
                 ui->wk_held        = -1;
                 ui->wk_reset_fired = 0u;
+            }
+        }
+
+        /* ---- Black Keys 5..8: Direct CH1..CH4 Mute Toggles (without changing scope) ---- */
+        for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+            if (k_press & (1u << s1_mute_black_keys[ch])) {
+                mix->ch[ch].mute = mix->ch[ch].mute ? 0u : 1u;
+                char msg[40];
+                snprintf(msg, sizeof(msg), "CH%u %s",
+                         (unsigned)(ch + 1u), mix->ch[ch].mute ? "MUTED" : "UNMUTED");
+                s1_ui_hud(ui, msg, now_ms);
+            }
+        }
+
+        /* ---- Black Keys 9..10: Quick Mix/FX Scenes (hold >= 550ms save, tap recall, REC+tap clear) ---- */
+        int8_t cur_sc = -1;
+        for (uint8_t s = 0u; s < S1_SCENE_COUNT; s++) {
+            if (k_press & (1u << s1_scene_black_keys[s])) {
+                if (in->buttons & (1u << S1_BTN_REC)) {
+                    rec_used_for_scene    = true;
+                    ui->rec_reset_fired   = 1u;
+                    ui->scenes[s].valid   = 0u;
+                    if (ui->active_scene == (int8_t)s) ui->active_scene = -1;
+                    char msg[40];
+                    snprintf(msg, sizeof(msg), "SCENE %u CLEARED", (unsigned)(s + 1u));
+                    s1_ui_hud(ui, msg, now_ms);
+                    ui->sc_held        = -1;
+                    ui->sc_store_fired = 0u;
+                } else {
+                    ui->sc_held        = (int8_t)s;
+                    ui->sc_down_ms     = now_ms;
+                    ui->sc_store_fired = 0u;
+                }
+                cur_sc = (int8_t)s;
+                break;
+            }
+        }
+        if (cur_sc < 0 && ui->sc_held >= 0) {
+            uint8_t s = (uint8_t)ui->sc_held;
+            uint32_t bit = 1u << s1_scene_black_keys[s];
+            if (k_down & bit) {
+                if (!ui->sc_store_fired && (uint32_t)(now_ms - ui->sc_down_ms) >= S1_LONG_PRESS_MS) {
+                    ui->sc_store_fired = 1u;
+                    s1_scene_capture(&ui->scenes[s], mix);
+                    ui->active_scene = (int8_t)s;
+                    char msg[40];
+                    snprintf(msg, sizeof(msg), "SCENE %u SAVED", (unsigned)(s + 1u));
+                    s1_ui_hud(ui, msg, now_ms);
+                }
+            } else {
+                if (!ui->sc_store_fired) {
+                    if (ui->scenes[s].valid) {
+                        s1_scene_recall(&ui->scenes[s], mix);
+                        ui->active_scene = (int8_t)s;
+                        char msg[40];
+                        snprintf(msg, sizeof(msg), "SCENE %u RECALLED", (unsigned)(s + 1u));
+                        s1_ui_hud(ui, msg, now_ms);
+                    } else {
+                        char msg[40];
+                        snprintf(msg, sizeof(msg), "HOLD TO SAVE S%u", (unsigned)(s + 1u));
+                        s1_ui_hud(ui, msg, now_ms);
+                    }
+                }
+                ui->sc_held        = -1;
+                ui->sc_store_fired = 0u;
             }
         }
     }
@@ -503,9 +677,19 @@ void s1_ui_process_input(s1_ui_t *ui,
         }
     }
 
-    /* ---- Screen Toggle (OCT- / OCT+) ---- */
-    if ((pressed & (1u << S1_BTN_OCT_M)) || (pressed & (1u << S1_BTN_OCT_P))) {
-        ui->screen = (ui->screen == S1_SCR_MIXER) ? S1_SCR_USB_TECH : S1_SCR_MIXER;
+    /* ---- Vocoder Octave Shift (OCT- / OCT+) ---- */
+    if (ui->k_mode == S1_KMODE_VOC &&
+        (pressed & ((1u << S1_BTN_OCT_M) | (1u << S1_BTN_OCT_P)))) {
+        int8_t vch = (mix->voc_ch >= 0 && mix->voc_ch < (int8_t)S1_MAX_CH) ? mix->voc_ch : scope;
+        if (vch >= 0) {
+            int delta = (pressed & (1u << S1_BTN_OCT_P)) ? +1 : -1;
+            int8_t oct = (int8_t)clamp_i((int)mix->ch[vch].voc.octave + delta, -1, 1);
+            mix->ch[vch].voc.octave = oct;
+            voc_sync_notes(ui, mix, k_down);
+            char msg[40];
+            snprintf(msg, sizeof(msg), "VOC OCT %+d", (int)oct);
+            s1_ui_hud(ui, msg, now_ms);
+        }
     }
 
     /* ---- BPM Transport (SEQ = MIDI Clock Start/Stop; ARP = Tap Tempo) ---- */
@@ -545,36 +729,70 @@ void s1_ui_process_input(s1_ui_t *ui,
             s1_ui_hud(ui, mix->master_mute ? "MASTER MUTED" : "MASTER ON", now_ms);
         }
     }
+    /* ---- SEL: Master clears all solos; Channel tap toggles solo, hold clears all solos ---- */
     if (pressed & (1u << S1_BTN_SEL)) {
-        if (scope >= 0) {
-            mix->ch[scope].solo = mix->ch[scope].solo ? 0u : 1u;
-            char msg[40];
-            snprintf(msg, sizeof(msg), "CH%d %s", (int)scope + 1, mix->ch[scope].solo ? "SOLO ON" : "SOLO OFF");
-            s1_ui_hud(ui, msg, now_ms);
-        } else {
+        if (scope < 0) {
             bool had = false;
             for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
                 if (mix->ch[ch].solo) { mix->ch[ch].solo = 0u; had = true; }
             }
             if (had) s1_ui_hud(ui, "SOLOS CLEARED", now_ms);
+            ui->sel_held = 0u;
+        } else {
+            ui->sel_held        = 1u;
+            ui->sel_down_ms     = now_ms;
+            ui->sel_clear_fired = 0u;
+            ui->sel_scope       = scope;
+        }
+    } else if (ui->sel_held && (in->buttons & (1u << S1_BTN_SEL))) {
+        if (!ui->sel_clear_fired && (uint32_t)(now_ms - ui->sel_down_ms) >= S1_LONG_PRESS_MS) {
+            ui->sel_clear_fired = 1u;
+            bool had = false;
+            for (uint8_t ch = 0; ch < S1_MAX_CH; ch++) {
+                if (mix->ch[ch].solo) { mix->ch[ch].solo = 0u; had = true; }
+            }
+            s1_ui_hud(ui, had ? "SOLOS CLEARED" : "NO SOLOS", now_ms);
+        }
+    } else if (ui->sel_held && !(in->buttons & (1u << S1_BTN_SEL))) {
+        ui->sel_held = 0u;
+        if (!ui->sel_clear_fired && ui->sel_scope >= 0 && ui->sel_scope < (int8_t)S1_MAX_CH) {
+            mix->ch[ui->sel_scope].solo = mix->ch[ui->sel_scope].solo ? 0u : 1u;
+            char msg[40];
+            snprintf(msg, sizeof(msg), "CH%d %s", (int)ui->sel_scope + 1,
+                     mix->ch[ui->sel_scope].solo ? "SOLO ON" : "SOLO OFF");
+            s1_ui_hud(ui, msg, now_ms);
         }
     }
+
+    /* ---- REC: Hold >= 550 ms resets active scope (guards against accidental live taps) ---- */
     if (pressed & (1u << S1_BTN_REC)) {
-        if (scope >= 0) {
-            s1_mixer_reset_channel(mix, (uint8_t)scope);
-            if (ui->k_mode == S1_KMODE_VOC) voc_sync_notes(ui, mix, k_down);
-            char msg[40];
-            snprintf(msg, sizeof(msg), "CH%d RESET", (int)scope + 1);
-            s1_ui_hud(ui, msg, now_ms);
-        } else {
-            for (uint8_t i = 0; i < S1_FX_COUNT; i++) {
-                s1_mixer_reset_fx(mix, -1, i);
+        ui->rec_held        = 1u;
+        ui->rec_down_ms     = now_ms;
+        ui->rec_reset_fired = rec_used_for_scene ? 1u : 0u;
+    } else if (ui->rec_held && (in->buttons & (1u << S1_BTN_REC))) {
+        if (!ui->rec_reset_fired && (uint32_t)(now_ms - ui->rec_down_ms) >= S1_LONG_PRESS_MS) {
+            ui->rec_reset_fired = 1u;
+            if (scope >= 0) {
+                s1_mixer_reset_channel(mix, (uint8_t)scope);
+                if (ui->k_mode == S1_KMODE_VOC) voc_sync_notes(ui, mix, k_down);
+                char msg[40];
+                snprintf(msg, sizeof(msg), "CH%d RESET", (int)scope + 1);
+                s1_ui_hud(ui, msg, now_ms);
+            } else {
+                for (uint8_t i = 0; i < S1_FX_COUNT; i++) {
+                    s1_mixer_reset_fx(mix, -1, i);
+                }
+                mix->master_pan  = 0;
+                mix->master_trim = 200u;
+                mix->master_lim  = 0u;
+                mix->master_mono = 0u;
+                s1_ui_hud(ui, "MASTER FX RESET", now_ms);
             }
-            mix->master_pan  = 0;
-            mix->master_trim = 200u;
-            mix->master_lim  = 0u;
-            mix->master_mono = 0u;
-            s1_ui_hud(ui, "MASTER FX RESET", now_ms);
+        }
+    } else if (ui->rec_held && !(in->buttons & (1u << S1_BTN_REC))) {
+        ui->rec_held = 0u;
+        if (!ui->rec_reset_fired) {
+            s1_ui_hud(ui, "HOLD REC TO RST", now_ms);
         }
     }
 
@@ -619,14 +837,7 @@ void s1_ui_process_input(s1_ui_t *ui,
     }
 
     if (in->enc[S1_ENC_ALGO] != 0) {
-        if (km == S1_KMODE_VOC && vch >= 0) {
-            int8_t oct = (int8_t)clamp_i((int)mix->ch[vch].voc.octave + (int)in->enc[S1_ENC_ALGO], -1, 1);
-            mix->ch[vch].voc.octave = oct;
-            voc_sync_notes(ui, mix, k_down);
-            char msg[40];
-            snprintf(msg, sizeof(msg), "VOC OCT %+d", (int)oct);
-            s1_ui_hud(ui, msg, now_ms);
-        } else if (scope >= 0) {
+        if (scope >= 0) {
             mix->ch[scope].pan = (int8_t)clamp_i((int)mix->ch[scope].pan + (int)in->enc[S1_ENC_ALGO] * 4, -64, 64);
             char pbuf[12], msg[40];
             fmt_pan(mix->ch[scope].pan, pbuf, sizeof(pbuf));
@@ -769,9 +980,25 @@ void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, uint32_t now_m
 
     /* Screen indicator buttons */
     leds->btn[S1_BTN_HOME]  = (ui->screen == S1_SCR_MIXER)    ? 2u : 1u;
-    leds->btn[S1_BTN_GLO]   = (ui->screen == S1_SCR_GLO)      ? 2u : 1u;
-    leds->btn[S1_BTN_OCT_M] = (ui->screen == S1_SCR_USB_TECH) ? 2u : 1u;
-    leds->btn[S1_BTN_OCT_P] = (ui->screen == S1_SCR_USB_TECH) ? 2u : 1u;
+    if (ui->screen == S1_SCR_GLO) {
+        leds->btn[S1_BTN_GLO] = 2u;
+    } else if (ui->screen == S1_SCR_USB_TECH) {
+        leds->btn[S1_BTN_GLO] = ((now_ms % 600u) < 350u) ? 2u : 1u;
+    } else {
+        leds->btn[S1_BTN_GLO] = 1u;
+    }
+    if (ui->screen == S1_SCR_GLO) {
+        leds->btn[S1_BTN_OCT_M] = 1u;
+        leds->btn[S1_BTN_OCT_P] = 1u;
+    } else if (ui->k_mode == S1_KMODE_VOC) {
+        int8_t vch = (mix->voc_ch >= 0 && mix->voc_ch < (int8_t)S1_MAX_CH) ? mix->voc_ch : scope;
+        int8_t oct = (vch >= 0) ? mix->ch[vch].voc.octave : 0;
+        leds->btn[S1_BTN_OCT_M] = (oct < 0) ? 2u : 1u;
+        leds->btn[S1_BTN_OCT_P] = (oct > 0) ? 2u : 1u;
+    } else {
+        leds->btn[S1_BTN_OCT_M] = 0u;
+        leds->btn[S1_BTN_OCT_P] = 0u;
+    }
 
     /* K1..K4 mode indicator buttons (ENV = Levels, FX = Focused FX, EDIT = Song/Ch setup, LFO = Vocoder) */
     s1_kmode_t km = s1_ui_active_kmode(ui);
@@ -809,7 +1036,7 @@ void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, uint32_t now_m
         }
     }
     leds->btn[S1_BTN_SEL]  = solo_lit ? 2u : 1u;
-    leds->btn[S1_BTN_REC]  = 1u;
+    leds->btn[S1_BTN_REC]  = (ui->rec_held && !ui->rec_reset_fired) ? 2u : 1u;
     leds->btn[S1_BTN_SAVE] = ui->save_dirty ? 2u : 1u;
 
     /* First 4 Black Keys = Inputs CH1..CH4:
@@ -870,6 +1097,30 @@ void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, uint32_t now_m
                 leds->key[k] = 2u;
             } else {
                 leds->key[k] = 0u;
+            }
+        }
+
+        /* Black keys 5..8 = Direct CH1..CH4 Mute toggles (2=muted, 1=active unmuted, 0=unplugged) */
+        for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+            uint8_t k = s1_mute_black_keys[ch];
+            if (mix->ch[ch].mute) {
+                leds->key[k] = 2u;
+            } else if (mix->ch[ch].active) {
+                leds->key[k] = 1u;
+            } else {
+                leds->key[k] = 0u;
+            }
+        }
+
+        /* Black keys 9..10 = Quick Mix/FX Scenes (0=empty, 1=stored/modified, 2=active match) */
+        for (uint8_t s = 0u; s < S1_SCENE_COUNT; s++) {
+            uint8_t k = s1_scene_black_keys[s];
+            if (!ui->scenes[s].valid) {
+                leds->key[k] = 0u;
+            } else if (ui->active_scene == (int8_t)s && s1_scene_matches(&ui->scenes[s], mix)) {
+                leds->key[k] = 2u;
+            } else {
+                leds->key[k] = 1u;
             }
         }
     }
@@ -1206,10 +1457,16 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
             s1_voc_cfg_t eff = s1_mixer_eff_voc(mix, (uint8_t)vch);
             char vinfo[28];
             unsigned mpct = (unsigned)(((int)eff.mix * 100 + 127) / 255);
-            snprintf(vinfo, sizeof(vinfo), "%s %s %s:%u%%",
-                     s1_voc_root_name(eff.root), s1_voc_scale_name(eff.scale),
-                     ui->voc_hold ? "HLD" : "MIX", mpct);
-            s1_text(fb, 118, py + 3, vinfo, ui->voc_hold ? amber : dim, 1);
+            if (eff.octave != 0) {
+                snprintf(vinfo, sizeof(vinfo), "%s %s %+d %s:%u%%",
+                         s1_voc_root_name(eff.root), s1_voc_scale_name(eff.scale),
+                         (int)eff.octave, ui->voc_hold ? "HLD" : "MIX", mpct);
+            } else {
+                snprintf(vinfo, sizeof(vinfo), "%s %s %s:%u%%",
+                         s1_voc_root_name(eff.root), s1_voc_scale_name(eff.scale),
+                         ui->voc_hold ? "HLD" : "MIX", mpct);
+            }
+            s1_text(fb, 114, py + 3, vinfo, ui->voc_hold ? amber : dim, 1);
         } else if (km == S1_KMODE_FX && scope >= 0 && disp_fx == S1_FX_TUNE) {
             const s1_mix_ch_t *mc = &mix->ch[scope];
             s1_voc_cfg_t eff = s1_mixer_eff_voc(mix, (uint8_t)scope);
@@ -1366,7 +1623,7 @@ static void render_usb_tech_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mix
     s1_text(fb, 8, 206, line, dim, 1);
 
     s1_fill(fb, 6, 219, 228, 17, s1_rgb(14, 34, 32));
-    s1_text(fb, 14, 224, "OCT/HOME:MIXER   GLO:SETTINGS", acc, 1);
+    s1_text(fb, 36, 224, "GLO / HOME: RETURN TO MIXER", acc, 1);
 }
 
 /* SUM-1 GLO Settings & Connectivity screen */
@@ -1506,7 +1763,7 @@ static void render_glo_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t 
 
     /* ---- Bottom Control Hint Bar ---- */
     s1_fill(fb, 3, 214, 234, 22, s1_rgb(14, 34, 32));
-    s1_text(fb, 14, 221, "PRE/K1:NAV SEL/OCT:SET GLO:EX", acc, 1);
+    s1_text(fb, 12, 221, "PRE/K1:NAV SEL/OCT:SET GLO:USB", acc, 1);
 }
 
 void s1_ui_render(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t *mix,

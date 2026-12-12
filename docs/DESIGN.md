@@ -229,11 +229,17 @@ framebuffer, gradient meters). Fully portable and covered by host tests.
 - **Scope** = `held_ch >= 0 ? held_ch : selected_ch` (−1 = Master). Black keys 1–4
   implement *hybrid* selection: a tap shorter than `S1_BK_HOLD_MS` (350 ms) with no
   other input **latches** the channel; a longer press or any activity while held makes
-  it a momentary **peek** that snaps back on release.
+  it a momentary **peek** that snaps back on release. Black keys 5–8 (`D♯4`–`A♯4`)
+  toggle `CH1`–`CH4` mute directly without changing scope, and black keys 9–10
+  (`C♯5`, `D♯5`) store/recall two RAM Quick Mix/FX scenes (`S1_SCENE_COUNT`,
+  preserving Anti-Feedback, Input Strip, and BPM).
 - **White keys 1–16** focus FX slots (`W1..W13` `LP..ST` contiguous on any scope; `W14` `TN`, `W15` `CH`, and `W16` `FB` auto-select an input channel from Master); K1–K4 edit that slot's 4 params on the active
   scope. Long-press (`S1_LONG_PRESS_MS` 550 ms) resets the slot. On the LEDs,
   unfocused active slots stay solid bright (`2`), while the focused slot in FX mode
   pulses `2 ↔ 1` if active or blinks `1 ↔ 0` if off.
+- **Safety & solo shortcuts:** `REC` requires a `550 ms` hold to reset the active
+  bus (preventing accidental live wipes); `SEL` toggles channel solo on tap and clears
+  all solos on a `550 ms` hold from any channel scope (or immediately in Master scope).
 - **EDIT** opens multi-page setup: on Master, Song Root/Scale + Master Limiter/Mono;
   on a channel, Page 1/2 (`KEY`: `GLB`/`CH` link, Root, Scale, Range) and Page 2/2
   (`IN`: `PRE` gain, `IN` routing, `PHS` polarity, `LC` low-cut). Long-press resets the active page.
@@ -241,8 +247,9 @@ framebuffer, gradient meters). Fully portable and covered by host tests.
   icons shared bit-for-bit with the author's other FM-1 firmware, active-channel
   count `n/4`), Master + 4 channel strips with gradient L/R meters, a 16-slot 2-letter FX tag row
   per bus, and a persistent K1–K4 parameter strip. A 1.5 s HUD banner confirms edits.
-- **USB Tech screen** (OCT±) and **GLO screen** (settings: role, poll mode, rescan,
-  Wi-Fi mode, DAC out, MIDI clock; header shows `SUM-1 v<version>`).
+- **GLO screen** (1st press of `GLO`: role, poll mode, rescan, Wi-Fi mode, BLE MIDI,
+  DAC out, MIDI clock; header shows `SUM-1 v<version>`) and **USB Tech screen**
+  (2nd press of `GLO`).
 - **LEDs** are 3-level (off / faint / full): black keys show *connected / selected*,
   white keys show *enabled FX on the active scope*.
 - **Master level** is the physical pot (`FM1_ADC_MASTER`), not an encoder; the endless

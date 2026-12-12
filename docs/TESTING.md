@@ -57,7 +57,7 @@ hub, power setup or device: *can one FM-1 pull uninterrupted audio from several 
 devices at once?*
 
 1. Put 2–4 audio devices on the hub, each producing sound so meters move.
-2. Open the **USB Tech** screen (**OCT±**), or run from the computer:
+2. Open the **USB Tech** screen (press **GLO** twice), or run from the computer:
 
    ```sh
    scripts/s1_debug.py run --mode both --duration 120 --quiet --hub "UGREEN 4P"

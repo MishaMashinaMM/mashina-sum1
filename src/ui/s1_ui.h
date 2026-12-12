@@ -50,13 +50,39 @@ enum {
 
 #define S1_KEY_COUNT        27u
 #define S1_BK_HOLD_MS       350u   /* black key held >= 350 ms -> momentary peek */
-#define S1_LONG_PRESS_MS    550u   /* white key / EDIT held >= 550 ms -> reset FX/EDIT */
+#define S1_LONG_PRESS_MS    550u   /* white key / EDIT / REC / SEL / scene held >= 550 ms */
+#define S1_SCENE_COUNT      2u
+#define S1_SCENE_CH_FX_CNT  (S1_FX_AFB) /* 15 creative FX (LP..CH); leaves Anti-FB & Input Strip untouched */
 
-/* First 4 black keys select inputs CH1..CH4; white keys focus/reset FX 0..S1_FX_COUNT-1;
+/* First 4 black keys select inputs CH1..CH4; black keys 5..8 toggle CH1..CH4 mute;
+ * black keys 9..10 hold/recall Quick Mix scenes; white keys focus/reset FX 0..S1_FX_COUNT-1;
  * all 16 white keys play notes/chords when Vocoder mode (LFO) is active */
 extern const uint8_t s1_ch_black_keys[S1_MAX_CH];
+extern const uint8_t s1_mute_black_keys[S1_MAX_CH];
+extern const uint8_t s1_scene_black_keys[S1_SCENE_COUNT];
 extern const uint8_t s1_fx_white_keys[S1_FX_COUNT];
 extern const uint8_t s1_voc_white_keys[S1_VOC_WHITE_KEYS];
+
+typedef struct {
+    uint8_t level;
+    int8_t  pan;
+    uint8_t mute;
+    uint8_t solo;
+    uint8_t fx[S1_SCENE_CH_FX_CNT][S1_FX_PARAMS];
+} s1_scene_ch_t;
+
+typedef struct {
+    uint8_t       valid;
+    uint8_t       master_trim;
+    int8_t        master_pan;
+    uint8_t       master_mute;
+    uint8_t       master_lim;
+    uint8_t       master_mono;
+    uint8_t       song_root;
+    uint8_t       song_scale;
+    uint8_t       master_fx[S1_FX_MASTER_COUNT][S1_FX_PARAMS];
+    s1_scene_ch_t ch[S1_MAX_CH];
+} s1_scene_t;
 
 typedef enum {
     S1_SCR_MIXER    = 0,  /* Home: Master + 4-ch mixer + FX strips + K1-4 HUD */
@@ -200,6 +226,22 @@ typedef struct {
 
     /* Tap-tempo state (ARP button) */
     uint32_t    last_tap_ms;
+
+    /* REC long-press guard & SEL solo-clear long-press state */
+    uint8_t     rec_held;
+    uint32_t    rec_down_ms;
+    uint8_t     rec_reset_fired;
+    uint8_t     sel_held;
+    uint32_t    sel_down_ms;
+    uint8_t     sel_clear_fired;
+    int8_t      sel_scope;
+
+    /* Quick Mix/FX Scenes (RAM session snapshots on black keys 9..10) */
+    s1_scene_t  scenes[S1_SCENE_COUNT];
+    int8_t      active_scene;
+    int8_t      sc_held;
+    uint32_t    sc_down_ms;
+    uint8_t     sc_store_fired;
 
     uint16_t    prev_buttons;
     uint32_t    prev_keys;
