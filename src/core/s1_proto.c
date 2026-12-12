@@ -244,6 +244,7 @@ size_t s1_proto_pack_ch_snapshot(uint8_t out[S1_PKT_CH_SNAP_LEN],
     out[22] = (uint8_t)c->voc.formant;
     out[23] = c->voc.release;
     out[24] = c->voc.key_ovr ? 1u : 0u;
+    out[25] = c->fx_bypass ? 1u : 0u;
 
     for (uint8_t fx = 0u; fx < S1_FX_COUNT; fx++) {
         for (uint8_t p = 0u; p < S1_FX_PARAMS; p++) {
@@ -275,7 +276,9 @@ size_t s1_proto_pack_master_snapshot(uint8_t out[S1_PKT_MST_SNAP_LEN],
                               ((mix->master_mono ? 1u : 0u) << 2) |
                               ((mix->bpm_running ? 1u : 0u) << 3) |
                               (((sys && sys->midi_clk_on) ? 1u : 0u) << 4) |
-                              ((save_dirty ? 1u : 0u) << 5));
+                              ((save_dirty ? 1u : 0u) << 5) |
+                              ((mix->master_fx_bypass ? 1u : 0u) << 6) |
+                              ((mix->master_fade_out ? 1u : 0u) << 7));
     out[5]  = flags;
     out[6]  = mix->master_vol;
     out[7]  = mix->master_trim;
@@ -407,6 +410,7 @@ bool s1_proto_apply_param(s1_mixer_t *mix,
             case S1_P_STRIP_PAN:   c->pan   = (int8_t)clamp_i(v, -64, 64); return true;
             case S1_P_STRIP_MUTE:  c->mute  = v ? 1u : 0u; return true;
             case S1_P_STRIP_SOLO:  c->solo  = v ? 1u : 0u; return true;
+            case S1_P_STRIP_FX_BYP: c->fx_bypass = v ? 1u : 0u; return true;
             default: return false;
             }
         } else if (sc == S1_SCOPE_MASTER) {
@@ -421,6 +425,8 @@ bool s1_proto_apply_param(s1_mixer_t *mix,
             case S1_P_MST_ROOT:    mix->song_root   = (uint8_t)clamp_i(v, 0, 11); return true;
             case S1_P_MST_SCALE:   mix->song_scale  = (uint8_t)clamp_i(v, 0, (int)S1_VOC_SCL_COUNT - 1); return true;
             case S1_P_MST_BPM:     mix->bpm         = (uint16_t)clamp_i(v, S1_BPM_MIN, S1_BPM_MAX); return true;
+            case S1_P_STRIP_FX_BYP: mix->master_fx_bypass = v ? 1u : 0u; return true;
+            case S1_P_MST_FADE:    mix->master_fade_out  = v ? 1u : 0u; return true;
             default: return false;
             }
         }

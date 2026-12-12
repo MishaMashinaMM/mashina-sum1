@@ -130,12 +130,14 @@ assert.equal(sysexDecode(new Uint8Array([0xf0, 0x7d, 0x46, 0x31, 0x00, 0x01, 0xf
   cdv.setInt8(7, -15);
   cdv.setInt8(8, 6);
   cdv.setUint32(12, 48000, true);
+  chSnap[25] = 1; // fxBypass
   chSnap[26 + 8 * 4] = 140; // ECHO SND=140
   cdv.setInt8(90, -3); chSnap[92] = 64; cdv.setInt8(91, 5); cdv.setInt8(93, 2);
   cdv.setUint16(94, crc16(chSnap, 94), true);
   const pcs = parseBusSnapshot(chSnap);
   assert.equal(pcs.busId, 2);
   assert.equal(pcs.active, true);
+  assert.equal(pcs.fxBypass, true);
   assert.equal(pcs.phaseInv, true);
   assert.equal(pcs.lowCut, 1);
   assert.equal(pcs.inMode, 3);

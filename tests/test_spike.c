@@ -1365,13 +1365,20 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1770u); /* MIXER: BT connected */
     assert(fb[6 * S1_FB_W + 157] == s1_rgb(64, 225, 255));
 
-    /* OCT+/- are no longer screen toggles on Mixer (LEDs off) */
+    /* OCT- = FX Bypass (dim when active, bright when bypassed), OCT+ = Master Fade (stays on Mixer) */
+    s1_ui_compute_leds(&ui, &mix, 1775u, &leds);
+    assert(leds.btn[S1_BTN_OCT_M] == 1u && leds.btn[S1_BTN_OCT_P] == 1u);
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_OCT_P);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1780u, &act);
-    assert(ui.screen == S1_SCR_MIXER);
+    assert(ui.screen == S1_SCR_MIXER && mix.master_fade_out == 1u);
     s1_ui_compute_leds(&ui, &mix, 1780u, &leds);
-    assert(leds.btn[S1_BTN_OCT_M] == 0u && leds.btn[S1_BTN_OCT_P] == 0u);
+    assert(leds.btn[S1_BTN_OCT_P] == 2u);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1782u, &act);
+    in.buttons = (1u << S1_BTN_OCT_P);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1784u, &act);
+    assert(mix.master_fade_out == 0u);
 
     /* GLO cycles: MIXER -> GLO -> USB_TECH -> MIXER; HOME exits from USB_TECH directly */
     memset(&in, 0, sizeof(in));
@@ -3574,6 +3581,111 @@ static void test_mixer_eq_and_ducker(void) {
     assert(snap[22] == 2u);
 }
 
+static void test_fx_bypass_and_master_fade(void) {
+    static s1_mixer_t mix;
+    static int32_t out[256 * 2];
+    s1_sched_t sched;
+    s1_ui_t ui;
+    s1_sys_status_t sys;
+    s1_input_t in;
+    s1_ui_actions_t act;
+    s1_leds_t leds;
+
+    s1_mixer_init(&mix);
+    s1_sched_init(&sched, S1_POLL_BULK_EMU);
+    s1_ui_init(&ui);
+    memset(&sys, 0, sizeof(sys));
+    s1_mixer_set_channel_source(&mix, 0u, true, 44100u);
+
+    /* 1. OCT- tap latches FX bypass; hold >= 350ms peeks and snaps back */
+    ui.selected_ch = 0;
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_OCT_M);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 100u, &act);
+    assert(mix.ch[0].fx_bypass == 1u);
+    s1_ui_compute_leds(&ui, &mix, 100u, &leds);
+    assert(leds.btn[S1_BTN_OCT_M] == 2u);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 200u, &act); /* short tap -> stays bypassed */
+    assert(mix.ch[0].fx_bypass == 1u);
+
+    in.buttons = (1u << S1_BTN_OCT_M);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 300u, &act);
+    assert(mix.ch[0].fx_bypass == 0u);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 300u + S1_BK_HOLD_MS, &act); /* long hold -> snaps back to 1 */
+    assert(mix.ch[0].fx_bypass == 1u);
+
+    /* 2. DSP: creative FX (KILL) bypassed while Anti-Feedback (AFB gate) stays active */
+    mix.ch[0].fx[S1_FX_KILL].p[0] = 255u;
+    mix.ch[0].fx[S1_FX_KILL].p[1] = 0u; /* FULL kill */
+    push_const_pcm16(&mix, 0u, 8000, 8000, 768u, 2u);
+    s1_mixer_render(&mix, out, 256u);
+    assert((out[255 * 2] >> 8) > 7000); /* KILL bypassed */
+
+    mix.ch[0].fx[S1_FX_AFB].p[0] = 255u;
+    mix.ch[0].fx[S1_FX_AFB].p[1] = 255u; /* high gate threshold */
+    push_const_pcm16(&mix, 0u, 100, 100, 768u, 2u);
+    for (int b = 0; b < 4; b++) s1_mixer_render(&mix, out, 256u);
+    assert((out[255 * 2] >> 8) < 20); /* AFB still gates quiet signal even during fx_bypass */
+    mix.ch[0].fx[S1_FX_AFB].p[0] = 0u;
+
+    /* Master FX bypass */
+    mix.master_fx[S1_FX_KILL].p[0] = 255u;
+    mix.master_fx[S1_FX_KILL].p[1] = 0u;
+    mix.master_fx_bypass = 1u;
+    push_const_pcm16(&mix, 0u, 8000, 8000, 768u, 2u);
+    s1_mixer_render(&mix, out, 256u);
+    assert((out[255 * 2] >> 8) > 7000);
+    mix.master_fx_bypass = 0u;
+    mix.master_fx[S1_FX_KILL].p[0] = 0u;
+
+    /* 3. OCT+ smooth Master Fade Out & Fade In */
+    ui.selected_ch = -1;
+    in.buttons = (1u << S1_BTN_OCT_P);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 800u, &act);
+    assert(mix.master_fade_out == 1u);
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 820u, &act);
+
+    push_const_pcm16(&mix, 0u, 8000, 8000, 512u, 2u);
+    s1_mixer_render(&mix, out, 256u);
+    assert(mix.master_fade_q20 > 0 && mix.master_fade_q20 < (1 << 20));
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
+    assert(leds.btn[S1_BTN_OCT_P] == 2u);
+    s1_ui_compute_leds(&ui, &mix, 250u, &leds);
+    assert(leds.btn[S1_BTN_OCT_P] == 1u);
+
+    for (int b = 0; b < 520; b++) {
+        push_const_pcm16(&mix, 0u, 8000, 8000, 256u, 2u);
+        s1_mixer_render(&mix, out, 256u);
+    }
+    assert(mix.master_fade_q20 == 0 && out[255 * 2] == 0);
+    s1_ui_compute_leds(&ui, &mix, 250u, &leds);
+    assert(leds.btn[S1_BTN_OCT_P] == 2u);
+
+    /* Fade back in */
+    in.buttons = (1u << S1_BTN_OCT_P);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1000u, &act);
+    assert(mix.master_fade_out == 0u);
+    for (int b = 0; b < 520; b++) {
+        push_const_pcm16(&mix, 0u, 8000, 8000, 256u, 2u);
+        s1_mixer_render(&mix, out, 256u);
+    }
+    assert(mix.master_fade_q20 == (1 << 20) && (out[255 * 2] >> 8) > 7000);
+
+    /* 4. Protocol apply & snapshot flags */
+    s1_param_evt_t ev = { .scope = 0, .group = S1_PG_STRIP, .slot = 0, .param = S1_P_STRIP_FX_BYP, .val = 0 };
+    assert(s1_proto_apply_param(&mix, NULL, &ev, 0u, NULL));
+    assert(mix.ch[0].fx_bypass == 0u);
+    ev.scope = S1_SCOPE_MASTER; ev.param = S1_P_MST_FADE; ev.val = 1;
+    assert(s1_proto_apply_param(&mix, NULL, &ev, 0u, NULL));
+    assert(mix.master_fade_out == 1u);
+    uint8_t snap[S1_PKT_CH_SNAP_LEN];
+    assert(s1_proto_pack_master_snapshot(snap, &mix, &sched, &sys, 0u, 1u) == S1_PKT_MST_SNAP_LEN);
+    assert((snap[5] & 0x80u) != 0u);
+}
+
 int main(void) {
     test_fm1_descriptor();
     test_scheduler_round_robin();
@@ -3588,6 +3700,7 @@ int main(void) {
     test_mixer_optimizations();
     test_mixer_peak_hold_clip_and_slew();
     test_mixer_eq_and_ducker();
+    test_fx_bypass_and_master_fade();
     test_ui_controls_leds_and_screens();
     test_ui_mutes_scenes_rec_sel();
     test_store_persistence_and_usb_profiles();

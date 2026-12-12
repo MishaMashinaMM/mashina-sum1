@@ -72,7 +72,9 @@ enum {
     S1_P_MST_DAC     = 6u,
     S1_P_MST_ROOT    = 7u,
     S1_P_MST_SCALE   = 8u,
-    S1_P_MST_BPM     = 9u
+    S1_P_MST_BPM     = 9u,
+    S1_P_STRIP_FX_BYP = 10u,
+    S1_P_MST_FADE    = 11u
 };
 
 /* Input strip parameter IDs (CH 0..3) */

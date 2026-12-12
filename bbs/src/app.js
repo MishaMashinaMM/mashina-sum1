@@ -150,6 +150,7 @@ function applyRemoteParam(d) {
       else if (p === P_STRIP.PAN && draggingKey !== `pan-${sc}`) ch.pan = Math.max(-64, Math.min(64, v));
       else if (p === P_STRIP.MUTE) ch.mute = Boolean(v);
       else if (p === P_STRIP.SOLO) ch.solo = Boolean(v);
+      else if (p === P_STRIP.FX_BYP) ch.fxBypass = Boolean(v);
       syncChannelStripDom(sc);
       syncBusCollapseDom(sc);
     } else if (sc === SCOPE.MASTER) {
@@ -164,6 +165,8 @@ function applyRemoteParam(d) {
       else if (p === P_STRIP.MST_ROOT) m.songRoot = Math.max(0, Math.min(11, v));
       else if (p === P_STRIP.MST_SCALE) m.songScale = Math.max(0, Math.min(7, v));
       else if (p === P_STRIP.MST_BPM) m.bpm = Math.max(40, Math.min(240, v));
+      else if (p === P_STRIP.FX_BYP) m.fxBypass = Boolean(v);
+      else if (p === P_STRIP.MST_FADE) m.fadeOut = Boolean(v);
       syncMasterStripDom();
       renderHeaderState();
       syncBusCollapseDom(SCOPE.MASTER);
@@ -287,6 +290,8 @@ function handleIncomingPacket(pkt) {
       m.mute = s.masterMute;
       m.dacEnabled = s.dacEnabled;
       m.mono = s.masterMono;
+      m.fxBypass = Boolean(s.fxBypass);
+      m.fadeOut = Boolean(s.fadeOut);
       m.bpmRunning = s.bpmRunning;
       m.vol = s.vol;
       m.trim = s.trim;
@@ -322,6 +327,7 @@ function handleIncomingPacket(pkt) {
       if (!wasActive && s.active) busManualCollapse[s.busId] = null;
       ch.mute = s.mute;
       ch.solo = s.solo;
+      ch.fxBypass = Boolean(s.fxBypass);
       ch.phaseInv = s.phaseInv;
       ch.lowCut = s.lowCut;
       ch.inMode = s.inMode;
@@ -454,6 +460,8 @@ function buildChannelStrips() {
             <button id="mst-mute" class="mini-btn mute-btn" title="Mute Master Output">Mute</button>
             <button id="mst-dac" class="mini-btn active" title="Toggle 3.5 mm CS4344 DAC output">3.5mm Out [DAC]</button>
             <button id="mst-mono" class="mini-btn" title="Sum Master output to Mono">Mono [MONO]</button>
+            <button id="mst-fxbyp" class="mini-btn" title="Bypass all Master FX">FX Byp</button>
+            <button id="mst-fade" class="mini-btn" title="Smooth Master Fade Out / In">Fade</button>
             <button id="mst-rst" class="mini-btn" title="Reset Master bus">Reset &#8634;</button>
           </div>
         </div>
@@ -556,6 +564,7 @@ function buildChannelStrips() {
               <button id="ch-mute-${i}" class="mini-btn mute-btn" title="Mute CH${i + 1}">Mute</button>
               <button id="ch-solo-${i}" class="mini-btn solo-btn" title="Solo CH${i + 1}">Solo</button>
               <button id="ch-voc-${i}" class="mini-btn voc-btn" title="Vocoder [VOC] on CH${i + 1}">Vocoder</button>
+              <button id="ch-fxbyp-${i}" class="mini-btn" title="Bypass creative FX on CH${i + 1}">FX Byp</button>
               <button id="ch-rst-${i}" class="mini-btn" title="Reset CH${i + 1}">Reset &#8634;</button>
             </div>
           </div>
@@ -727,6 +736,11 @@ function wireChannelControls(ch) {
       syncBusCollapseDom(k);
     }
     transport.sendParam(ch, PARAM_GROUP.VOC, 0, P_VOC.ENABLE, next === ch ? 1 : 0);
+  };
+  $(`ch-fxbyp-${ch}`).onclick = () => {
+    c.fxBypass = !c.fxBypass;
+    syncChannelBadgesOnly(ch);
+    transport.sendParam(ch, PARAM_GROUP.STRIP, 0, P_STRIP.FX_BYP, c.fxBypass ? 1 : 0);
   };
   $(`ch-rst-${ch}`).onclick = () => {
     const def = createDefaultState().ch[0];
@@ -923,6 +937,16 @@ function wireMasterControls() {
     syncMasterBadgesOnly();
     transport.sendParam(SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_MONO, m.mono ? 1 : 0);
   };
+  $('mst-fxbyp').onclick = () => {
+    m.fxBypass = !m.fxBypass;
+    syncMasterBadgesOnly();
+    transport.sendParam(SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.FX_BYP, m.fxBypass ? 1 : 0);
+  };
+  $('mst-fade').onclick = () => {
+    m.fadeOut = !m.fadeOut;
+    syncMasterBadgesOnly();
+    transport.sendParam(SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_FADE, m.fadeOut ? 1 : 0);
+  };
   $('mst-rst').onclick = () => {
     state.master = createDefaultState().master;
     busOpenFx[4].clear();
@@ -972,6 +996,7 @@ function syncChannelBadgesOnly(ch) {
   $(`ch-mute-${ch}`)?.classList.toggle('active', c.mute);
   $(`ch-solo-${ch}`)?.classList.toggle('active', c.solo);
   $(`ch-voc-${ch}`)?.classList.toggle('active', state.vocCh === ch);
+  $(`ch-fxbyp-${ch}`)?.classList.toggle('active', c.fxBypass);
 }
 
 function syncChannelStripDom(ch) {
@@ -1021,6 +1046,8 @@ function syncMasterBadgesOnly() {
   $('mst-mute')?.classList.toggle('active', m.mute);
   $('mst-dac')?.classList.toggle('active', m.dacEnabled);
   $('mst-mono')?.classList.toggle('active', m.mono);
+  $('mst-fxbyp')?.classList.toggle('active', m.fxBypass);
+  $('mst-fade')?.classList.toggle('active', m.fadeOut);
   $('mst-clip-pill')?.classList.toggle('hidden', !m.clip);
 }
 

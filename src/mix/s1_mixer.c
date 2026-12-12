@@ -885,6 +885,7 @@ void s1_mixer_reset_channel(s1_mixer_t *m, uint8_t idx) {
     for (uint8_t i = 0; i < S1_FX_COUNT; i++) {
         s1_mixer_reset_fx_slot(&c->fx[i], i);
     }
+    c->fx_bypass = 0u;
     memset(&c->dsp, 0, sizeof(c->dsp));
     c->dsp.gate_env  = 32768;
     c->dsp.comp_gain = 32768;
@@ -899,8 +900,11 @@ void s1_mixer_reset_master(s1_mixer_t *m) {
     m->master_pan  = 0;
     m->song_root   = 0u;
     m->song_scale  = S1_VOC_SCL_MAJ;
-    m->master_lim  = 0u;
-    m->master_mono = 0u;
+    m->master_lim       = 0u;
+    m->master_mono      = 0u;
+    m->master_fx_bypass = 0u;
+    m->master_fade_out  = 0u;
+    m->master_fade_q20  = (1 << 20);
     s1_mixer_reset_eq(&m->master_eq);
     memset(&m->master_eq_st, 0, sizeof(m->master_eq_st));
     s1_mixer_reset_duck(&m->duck);
@@ -1340,11 +1344,11 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
     }
 
     int8_t stut_owner = -2;
-    if (m->master_fx[S1_FX_STUT].p[0] > 0u) {
+    if (!m->master_fx_bypass && m->master_fx[S1_FX_STUT].p[0] > 0u) {
         stut_owner = -1;
     } else {
         for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
-            if (m->ch[ch].active && m->ch[ch].fx[S1_FX_STUT].p[0] > 0u) {
+            if (m->ch[ch].active && !m->ch[ch].fx_bypass && m->ch[ch].fx[S1_FX_STUT].p[0] > 0u) {
                 stut_owner = (int8_t)ch;
                 break;
             }
@@ -1467,6 +1471,10 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
                     ch_fx_snap[ch][fx].p[3] = 0u;
                 }
             }
+            if (c->fx_bypass) {
+                /* Preserve Anti-Feedback (FB) for mic safety while bypassing creative FX */
+                mask &= (uint16_t)S1_FX_BIT(S1_FX_AFB);
+            }
             ch_fx_mask[ch] = mask;
 
             /* Snapshot effective Vocoder/Tune/Choir config only when active */
@@ -1496,6 +1504,7 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
             m_fx_snap[fx].p[3] = 0u;
         }
     }
+    if (m->master_fx_bypass) m_fx_mask = 0u;
 
     s1_eq_snap_t m_eq_snap;
     eq_snap_from_cfg(&m->master_eq, &m_eq_snap);
@@ -1727,15 +1736,17 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
         /* Master 3-band EQ (flat = bypass) */
         apply_eq_block(&m_eq_snap, &m->master_eq_st, blk_l, blk_r, n);
 
-        /* Master output stage + optional mono fold + Q23 soft limiter + click-free slew */
+        /* Master output stage + optional mono fold + fade + Q23 soft limiter + click-free slew */
         {
-            int32_t  m_cgl  = m->master_cur_gl;
-            int32_t  m_cgr  = m->master_cur_gr;
-            bool     m_slew = (m_cgl != m_gl || m_cgr != m_gr);
-            int32_t  m_gl_h = m_cgl >> 1;
-            int32_t  m_gr_h = m_cgr >> 1;
-            int32_t  drv    = 256 + (int32_t)m_lim;
-            int32_t *outp   = out_q23_lr + off * 2u;
+            int32_t  m_cgl    = m->master_cur_gl;
+            int32_t  m_cgr    = m->master_cur_gr;
+            bool     m_slew   = (m_cgl != m_gl || m_cgr != m_gr);
+            int32_t  m_gl_h   = m_cgl >> 1;
+            int32_t  m_gr_h   = m_cgr >> 1;
+            int32_t  fade_q20 = m->master_fade_q20;
+            int32_t  fade_tgt = m->master_fade_out ? 0 : (1 << 20);
+            int32_t  drv      = 256 + (int32_t)m_lim;
+            int32_t *outp     = out_q23_lr + off * 2u;
             for (uint32_t i = 0u; i < n; i++) {
                 if (m_slew) {
                     if (m_cgl < m_gl) { m_cgl += 192; if (m_cgl > m_gl) m_cgl = m_gl; }
@@ -1745,6 +1756,13 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
                     m_gl_h = m_cgl >> 1;
                     m_gr_h = m_cgr >> 1;
                     if (m_cgl == m_gl && m_cgr == m_gr) m_slew = false;
+                }
+                if (fade_q20 < fade_tgt) {
+                    fade_q20 += 8;
+                    if (fade_q20 > fade_tgt) fade_q20 = fade_tgt;
+                } else if (fade_q20 > fade_tgt) {
+                    fade_q20 -= 8;
+                    if (fade_q20 < fade_tgt) fade_q20 = fade_tgt;
                 }
                 int32_t sl = blk_l[i], sr = blk_r[i];
                 if (m_mono) {
@@ -1760,6 +1778,11 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
                     out_l = ((out_l >> 4) * drv) >> 4;
                     out_r = ((out_r >> 4) * drv) >> 4;
                 }
+                if (fade_q20 < (1 << 20)) {
+                    int32_t fg13 = fade_q20 >> 7; /* 0..8192 */
+                    out_l = ((out_l >> 8) * fg13) >> 5;
+                    out_r = ((out_r >> 8) * fg13) >> 5;
+                }
                 out_l = soft_clip_q23(out_l, &mclip);
                 out_r = soft_clip_q23(out_r, &mclip);
                 outp[i * 2u]      = out_l;
@@ -1769,8 +1792,9 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
                 if (aml > mpl) mpl = aml;
                 if (amr > mpr) mpr = amr;
             }
-            m->master_cur_gl = m_cgl;
-            m->master_cur_gr = m_cgr;
+            m->master_cur_gl   = m_cgl;
+            m->master_cur_gr   = m_cgr;
+            m->master_fade_q20 = fade_q20;
         }
     }
 

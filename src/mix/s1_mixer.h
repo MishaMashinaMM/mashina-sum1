@@ -239,6 +239,7 @@ typedef struct {
     /* 16 per-channel FX slots (p[0] == 0 -> off) */
     s1_fx_slot_t      fx[S1_FX_COUNT];
     s1_dsp_state_t    dsp;
+    volatile uint8_t  fx_bypass;
 
     /* Live post-fader L/R peak meters (0..32767, decayed by s1_mixer_meter_tick) */
     volatile uint16_t peak_l;
@@ -266,6 +267,9 @@ typedef struct {
     volatile uint8_t  song_scale;   /* 0..S1_VOC_SCL_COUNT-1 (Global Song Scale, EDIT Master K2) */
     volatile uint8_t  master_lim;   /* 0..255 soft-limiter drive/glue (EDIT Master K3) */
     volatile uint8_t  master_mono;  /* 0=ST, 1=MONO sum (EDIT Master K4) */
+    volatile uint8_t  master_fx_bypass;
+    volatile uint8_t  master_fade_out;
+    int32_t           master_fade_q20;
     s1_eq_cfg_t       master_eq;
     s1_eq_state_t     master_eq_st;
     s1_duck_cfg_t     duck;

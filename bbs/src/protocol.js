@@ -48,6 +48,8 @@ export const P_STRIP = {
   MST_ROOT: 7,
   MST_SCALE: 8,
   MST_BPM: 9,
+  FX_BYP: 10,
+  MST_FADE: 11,
 };
 
 export const P_IN = {
@@ -209,6 +211,7 @@ export function createDefaultState() {
     pan: 0,
     mute: false,
     solo: false,
+    fxBypass: false,
     preDb: 0,
     inMode: 0,
     phaseInv: false,
@@ -244,6 +247,8 @@ export function createDefaultState() {
       pan: 0,
       mute: false,
       dacEnabled: true,
+      fxBypass: false,
+      fadeOut: false,
       lim: 0,
       mono: false,
       songRoot: 0,
@@ -436,6 +441,8 @@ export function parseBusSnapshot(buf) {
       bpmRunning: Boolean(fl & 8),
       midiClkOn: Boolean(fl & 16),
       saveDirty: Boolean(fl & 32),
+      fxBypass: Boolean(fl & 64),
+      fadeOut: Boolean(fl & 128),
       vol: sub[6],
       trim: sub[7],
       pan: dv.getInt8(8),
@@ -476,6 +483,7 @@ export function parseBusSnapshot(buf) {
       active: Boolean(fl & 1),
       mute: Boolean(fl & 2),
       solo: Boolean(fl & 4),
+      fxBypass: Boolean(sub[25] & 1),
       phaseInv: Boolean(fl & 8),
       lowCut: (fl >> 4) & 0x03,
       inMode: (fl >> 6) & 0x03,

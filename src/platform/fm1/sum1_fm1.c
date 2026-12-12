@@ -188,6 +188,7 @@ typedef struct {
     int8_t       pan[S1_MAX_CH];
     uint8_t      mute[S1_MAX_CH];
     uint8_t      solo[S1_MAX_CH];
+    uint8_t      fx_bypass[S1_MAX_CH];
     int8_t       pre_db[S1_MAX_CH];
     uint8_t      in_mode[S1_MAX_CH];
     uint8_t      phase_inv[S1_MAX_CH];
@@ -202,6 +203,8 @@ typedef struct {
     uint8_t      dac_enabled;
     uint8_t      master_mono;
     uint8_t      master_lim;
+    uint8_t      master_fx_bypass;
+    uint8_t      master_fade_out;
     uint8_t      song_root;
     uint8_t      song_scale;
     s1_eq_cfg_t  master_eq;
@@ -457,6 +460,7 @@ static void s1_bbs_shadow_capture(s1_bbs_shadow_t *sh) {
         sh->pan[ch]       = c->pan;
         sh->mute[ch]      = c->mute;
         sh->solo[ch]      = c->solo;
+        sh->fx_bypass[ch] = c->fx_bypass;
         sh->pre_db[ch]    = c->in_cfg.pre_db;
         sh->in_mode[ch]   = c->in_cfg.in_mode;
         sh->phase_inv[ch] = c->in_cfg.phase_inv;
@@ -479,6 +483,8 @@ static void s1_bbs_shadow_capture(s1_bbs_shadow_t *sh) {
     sh->dac_enabled = g_s1_mixer.dac_enabled;
     sh->master_mono = g_s1_mixer.master_mono;
     sh->master_lim  = g_s1_mixer.master_lim;
+    sh->master_fx_bypass = g_s1_mixer.master_fx_bypass;
+    sh->master_fade_out  = g_s1_mixer.master_fade_out;
     sh->song_root   = g_s1_mixer.song_root;
     sh->song_scale  = g_s1_mixer.song_scale;
     sh->master_eq.low_db  = g_s1_mixer.master_eq.low_db;
@@ -513,6 +519,7 @@ static uint8_t s1_bbs_shadow_diff(void) {
                  (g_bbs_shadow.pan[ch] != c->pan) ||
                  (g_bbs_shadow.mute[ch] != c->mute) ||
                  (g_bbs_shadow.solo[ch] != c->solo) ||
+                 (g_bbs_shadow.fx_bypass[ch] != c->fx_bypass) ||
                  (g_bbs_shadow.pre_db[ch] != c->in_cfg.pre_db) ||
                  (g_bbs_shadow.in_mode[ch] != c->in_cfg.in_mode) ||
                  (g_bbs_shadow.phase_inv[ch] != c->in_cfg.phase_inv) ||
@@ -541,6 +548,8 @@ static uint8_t s1_bbs_shadow_diff(void) {
               (g_bbs_shadow.dac_enabled != g_s1_mixer.dac_enabled) ||
               (g_bbs_shadow.master_mono != g_s1_mixer.master_mono) ||
               (g_bbs_shadow.master_lim != g_s1_mixer.master_lim) ||
+              (g_bbs_shadow.master_fx_bypass != g_s1_mixer.master_fx_bypass) ||
+              (g_bbs_shadow.master_fade_out != g_s1_mixer.master_fade_out) ||
               (g_bbs_shadow.song_root != g_s1_mixer.song_root) ||
               (g_bbs_shadow.song_scale != g_s1_mixer.song_scale) ||
               (g_bbs_shadow.master_eq.low_db != g_s1_mixer.master_eq.low_db) ||

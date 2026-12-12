@@ -213,6 +213,12 @@ typedef struct {
     uint8_t     sel_clear_fired;
     int8_t      sel_scope;
 
+    /* OCT- FX bypass momentary/latch tracking */
+    uint8_t     octm_held;
+    uint32_t    octm_down_ms;
+    uint8_t     octm_prev_byp;
+    int8_t      octm_scope;
+
     /* Quick Mix/FX Scenes (RAM session snapshots on black keys 9..10) */
     s1_scene_t  scenes[S1_SCENE_COUNT];
     int8_t      active_scene;

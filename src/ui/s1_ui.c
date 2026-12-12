@@ -233,6 +233,7 @@ void s1_ui_init(s1_ui_t *ui) {
     ui->held_ch       = -1;
     ui->wk_held       = -1;
     ui->sel_scope     = -1;
+    ui->octm_scope    = -1;
     ui->active_scene  = -1;
     ui->sc_held       = -1;
     ui->focused_fx    = S1_FX_LPF;
@@ -386,6 +387,7 @@ void s1_ui_process_input(s1_ui_t *ui,
         ui->env_held       = 0u;
         ui->rec_held       = 0u;
         ui->sel_held       = 0u;
+        ui->octm_held      = 0u;
         ui->sc_held        = -1;
         ui->sc_store_fired = 0u;
     }
@@ -761,18 +763,50 @@ void s1_ui_process_input(s1_ui_t *ui,
         }
     }
 
-    /* ---- Vocoder Octave Shift (OCT- / OCT+) ---- */
-    if (ui->k_mode == S1_KMODE_VOC &&
-        (pressed & ((1u << S1_BTN_OCT_M) | (1u << S1_BTN_OCT_P)))) {
-        int8_t vch = (mix->voc_ch >= 0 && mix->voc_ch < (int8_t)S1_MAX_CH) ? mix->voc_ch : scope;
-        if (vch >= 0) {
-            int delta = (pressed & (1u << S1_BTN_OCT_P)) ? +1 : -1;
-            int8_t oct = (int8_t)clamp_i((int)mix->ch[vch].voc.octave + delta, -1, 1);
-            mix->ch[vch].voc.octave = oct;
-            voc_sync_notes(ui, mix, k_down);
+    /* ---- OCT- / OCT+: Vocoder Octave (in LFO) or FX Bypass & Smooth Master Fade ---- */
+    if (ui->k_mode == S1_KMODE_VOC) {
+        ui->octm_held = 0u;
+        if (pressed & ((1u << S1_BTN_OCT_M) | (1u << S1_BTN_OCT_P))) {
+            int8_t vch = (mix->voc_ch >= 0 && mix->voc_ch < (int8_t)S1_MAX_CH) ? mix->voc_ch : scope;
+            if (vch >= 0) {
+                int delta = (pressed & (1u << S1_BTN_OCT_P)) ? +1 : -1;
+                int8_t oct = (int8_t)clamp_i((int)mix->ch[vch].voc.octave + delta, -1, 1);
+                mix->ch[vch].voc.octave = oct;
+                voc_sync_notes(ui, mix, k_down);
+                char msg[40];
+                snprintf(msg, sizeof(msg), "VOC OCT %+d", (int)oct);
+                s1_ui_hud(ui, msg, now_ms);
+            }
+        }
+    } else {
+        if (pressed & (1u << S1_BTN_OCT_M)) {
+            ui->octm_held    = 1u;
+            ui->octm_down_ms = now_ms;
+            ui->octm_scope   = scope;
+            uint8_t prev     = (scope >= 0) ? mix->ch[scope].fx_bypass : mix->master_fx_bypass;
+            uint8_t next     = prev ? 0u : 1u;
+            ui->octm_prev_byp = prev;
+            if (scope >= 0) mix->ch[scope].fx_bypass = next;
+            else            mix->master_fx_bypass   = next;
             char msg[40];
-            snprintf(msg, sizeof(msg), "VOC OCT %+d", (int)oct);
+            if (scope >= 0) snprintf(msg, sizeof(msg), "CH%d FX %s", (int)scope + 1, next ? "BYPASS" : "ON");
+            else            snprintf(msg, sizeof(msg), "MST FX %s", next ? "BYPASS" : "ON");
             s1_ui_hud(ui, msg, now_ms);
+        } else if (ui->octm_held && !(in->buttons & (1u << S1_BTN_OCT_M))) {
+            ui->octm_held = 0u;
+            if ((uint32_t)(now_ms - ui->octm_down_ms) >= S1_BK_HOLD_MS) {
+                int8_t bsc = ui->octm_scope;
+                if (bsc >= 0 && bsc < (int8_t)S1_MAX_CH) mix->ch[bsc].fx_bypass = ui->octm_prev_byp;
+                else if (bsc < 0)                        mix->master_fx_bypass  = ui->octm_prev_byp;
+                char msg[40];
+                if (bsc >= 0) snprintf(msg, sizeof(msg), "CH%d FX %s", (int)bsc + 1, ui->octm_prev_byp ? "BYPASS" : "ON");
+                else          snprintf(msg, sizeof(msg), "MST FX %s", ui->octm_prev_byp ? "BYPASS" : "ON");
+                s1_ui_hud(ui, msg, now_ms);
+            }
+        }
+        if (pressed & (1u << S1_BTN_OCT_P)) {
+            mix->master_fade_out = mix->master_fade_out ? 0u : 1u;
+            s1_ui_hud(ui, mix->master_fade_out ? "FADING OUT..." : "FADING IN...", now_ms);
         }
     }
 
@@ -1107,8 +1141,14 @@ void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, uint32_t now_m
         leds->btn[S1_BTN_OCT_M] = (oct < 0) ? 2u : 1u;
         leds->btn[S1_BTN_OCT_P] = (oct > 0) ? 2u : 1u;
     } else {
-        leds->btn[S1_BTN_OCT_M] = 0u;
-        leds->btn[S1_BTN_OCT_P] = 0u;
+        bool sc_byp = (scope >= 0) ? (mix->ch[scope].fx_bypass != 0u) : (mix->master_fx_bypass != 0u);
+        leds->btn[S1_BTN_OCT_M] = sc_byp ? 2u : 1u;
+        bool fading = (mix->master_fade_q20 > 0 && mix->master_fade_q20 < (1 << 20));
+        if (fading) {
+            leds->btn[S1_BTN_OCT_P] = ((now_ms % 400u) < 200u) ? 2u : 1u;
+        } else {
+            leds->btn[S1_BTN_OCT_P] = (mix->master_fade_out || mix->master_fade_q20 == 0) ? 2u : 1u;
+        }
     }
 
     /* K1..K4 mode indicator buttons (ENV = Levels, FX = Focused FX, EDIT = Song/Ch setup, LFO = Vocoder) */
@@ -1445,13 +1485,21 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
             s1_text(fb, 54, my + 3, "PC DEV", cyan, 1);
         }
 
+        if (mix->master_fx_bypass) {
+            s1_fill(fb, 94, my + 2, 22, 9, amber);
+            s1_text(fb, 96, my + 3, "BYP", bg, 1);
+        }
         if (mix->duck.src > 0u && mix->duck_active) {
-            s1_fill(fb, 122, my + 2, 18, 9, amber);
-            s1_text(fb, 125, my + 3, "DK", bg, 1);
+            s1_fill(fb, 119, my + 2, 17, 9, amber);
+            s1_text(fb, 122, my + 3, "DK", bg, 1);
+        }
+        if (mix->master_fade_out || mix->master_fade_q20 < (1 << 20)) {
+            s1_fill(fb, 139, my + 2, 27, 9, cyan);
+            s1_text(fb, 141, my + 3, "FADE", bg, 1);
         }
         if (mix->master_clip) {
-            s1_fill(fb, 152, my + 2, 28, 9, red);
-            s1_text(fb, 155, my + 3, "CLIP", fg, 1);
+            s1_fill(fb, 169, my + 2, 28, 9, red);
+            s1_text(fb, 172, my + 3, "CLIP", fg, 1);
         }
         char vbuf[16];
         snprintf(vbuf, sizeof(vbuf), "%3u%%", (unsigned)(((int)mix->master_vol * 100 + 127) / 255));
@@ -1530,6 +1578,11 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
         if (mc->clip > 0u) {
             s1_fill(fb, bx, cy + 2, 11, 9, red);
             s1_text(fb, bx + 3, cy + 3, "C", fg, 1);
+            bx += 13;
+        }
+        if (mc->fx_bypass) {
+            s1_fill(fb, bx, cy + 2, 22, 9, amber);
+            s1_text(fb, bx + 2, cy + 3, "BYP", bg, 1);
         }
 
         char pbuf[8], rbuf[16];
