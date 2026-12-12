@@ -145,6 +145,13 @@ static void glo_activate_item(s1_ui_t *ui, s1_mixer_t *mix, const s1_sched_t *sc
         s1_ui_hud(ui, msg, now_ms);
         break;
     }
+    case S1_GLO_BLE: {
+        uint8_t next = sys->ble_enabled ? 0u : 1u;
+        act->set_ble_enable = 1u;
+        act->new_ble_enable = next;
+        s1_ui_hud(ui, next ? "BLE MIDI: ON" : "BLE MIDI: OFF", now_ms);
+        break;
+    }
     case S1_GLO_DAC_OUT:
         mix->dac_enabled = mix->dac_enabled ? 0u : 1u;
         s1_ui_hud(ui, mix->dac_enabled ? "DAC: ON 3.5MM" : "DAC: MUTED", now_ms);
@@ -985,7 +992,9 @@ static void render_top_status_bar(const s1_ui_t *ui, uint16_t *fb, const s1_mixe
     /* 3. Bluetooth icon (2x: x=153..162, y=4..17) */
     {
         static const uint8_t k_bt[7] = { 0x04u, 0x06u, 0x15u, 0x0Eu, 0x15u, 0x06u, 0x04u };
-        s1_icon_2x(fb, 153, 4, k_bt, 5, 7, col_off);
+        uint16_t bc = !sys->ble_enabled ? col_off :
+                      sys->ble_connected ? col_cyan : col_blue;
+        s1_icon_2x(fb, 153, 4, k_bt, 5, 7, bc);
     }
 
     /* 4. Battery indicator (x=172..191, y=5..16) */
@@ -1402,8 +1411,11 @@ static void render_glo_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t 
                  (unsigned)sched->n, (unsigned)sys->midi_out_cnt);
         s1_text(fb, 12, 30, line, (sched->n > 0u) ? acc : fg, 1);
         s1_text(fb, 194, 30, (sched->n > 0u) ? "[ON]" : "[--]", (sched->n > 0u) ? acc : dim, 1);
+    } else if (sys->ncm_ready) {
+        s1_text(fb, 12, 30, "USB:  192.168.8.1 (NCM)", cyan, 1);
+        s1_text(fb, 194, 30, "[PC]", cyan, 1);
     } else {
-        s1_text(fb, 12, 30, "USB:  DEVICE (PC FLASH)", sys->usb_dev_conn ? cyan : fg, 1);
+        s1_text(fb, 12, 30, "USB:  DEVICE (PC/MIDI)", sys->usb_dev_conn ? cyan : fg, 1);
         s1_text(fb, 194, 30, sys->usb_dev_conn ? "[PC]" : "[--]", sys->usb_dev_conn ? cyan : dim, 1);
     }
 
@@ -1417,16 +1429,27 @@ static void render_glo_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t 
         snprintf(line, sizeof(line), "WIFI: %.24s",
                  (sys->wifi_err_str && sys->wifi_err_str[0]) ? sys->wifi_err_str : "JOINING...");
         s1_text(fb, 12, 44, line, amber, 1);
-    } else {
-        snprintf(line, sizeof(line), "WIFI: %.24s",
+    } else if (sys->wifi_link == S1_WST_AP_ACTIVE || sys->wifi_link == S1_WST_CONNECTED) {
+        snprintf(line, sizeof(line), "WIFI: %.16s sum1.local",
                  (sys->wifi_ip_str && sys->wifi_ip_str[0]) ? sys->wifi_ip_str : "192.168.4.1");
         s1_text(fb, 12, 44, line, acc, 1);
+    } else {
+        snprintf(line, sizeof(line), "WIFI: %.24s",
+                 (sys->wifi_ip_str && sys->wifi_ip_str[0]) ? sys->wifi_ip_str : "STARTING...");
+        s1_text(fb, 12, 44, line, amber, 1);
     }
 
-    s1_text(fb, 12, 58, "DAC:  CS4344 44.1K 3.5MM", mix->dac_enabled ? fg : dim, 1);
-    s1_text(fb, 194, 58, mix->dac_enabled ? "[ON]" : "[MT]", mix->dac_enabled ? acc : amber, 1);
+    if (!sys->ble_enabled) {
+        s1_text(fb, 12, 58, "BLE:  OFF (RF SAVING)", dim, 1);
+        s1_text(fb, 194, 58, "[--]", dim, 1);
+    } else {
+        const char *bname = (sys->ble_name && sys->ble_name[0]) ? sys->ble_name : "SUM-1";
+        snprintf(line, sizeof(line), "BLE:  %.18s", bname);
+        s1_text(fb, 12, 58, line, sys->ble_connected ? cyan : fg, 1);
+        s1_text(fb, 194, 58, sys->ble_connected ? "[ON]" : "[ADV]", sys->ble_connected ? cyan : acc, 1);
+    }
 
-    /* ---- 6 Navigable Settings Rows ---- */
+    /* ---- 7 Navigable Settings Rows ---- */
     const char *role_val = (sys->usb_role == S1_USB_ROLE_AUTO) ? "AUTO (HOST)" :
                            (sys->usb_role == S1_USB_ROLE_HOST) ? "HOST ONLY" : "DEVICE (PC)";
     const char *poll_val = (sched->mode == S1_POLL_BULK_EMU) ? "BULK-EMU" : "ISO";
@@ -1435,36 +1458,40 @@ static void render_glo_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t 
         (sys->wifi_mode == S1_WIFI_SOFTAP) ? "SOFTAP" :
         (sys->wifi_link == S1_WST_FAILED)  ? "STA (ERR!)" :
         (sys->wifi_link == S1_WST_JOINING) ? "STA (JOIN...)" : "STA (OK)";
+    const char *ble_val  = !sys->ble_enabled ? "OFF" :
+                           sys->ble_connected ? "CONNECTED" : "ADV";
     const char *dac_val  = mix->dac_enabled ? "ON (3.5MM)" : "MUTED";
     const char *mclk_val = sys->midi_clk_on ? "ON (24PPQN)" : "OFF";
 
     const char *labels[S1_GLO_COUNT] = {
-        "USB ROLE", "USB POLL", "USB RESCAN", "WIFI", "DAC OUT", "MIDI CLK"
+        "USB ROLE", "USB POLL", "USB RESCAN", "WIFI", "BLE MIDI", "DAC OUT", "MIDI CLK"
     };
     const char *vals[S1_GLO_COUNT] = {
-        role_val, poll_val, "PRESS SEL >", wifi_val, dac_val, mclk_val
+        role_val, poll_val, "PRESS SEL >", wifi_val, ble_val, dac_val, mclk_val
     };
 
     for (uint8_t i = 0; i < S1_GLO_COUNT; i++) {
-        int ry = 76 + (int)i * 17;
+        int ry = 75 + (int)i * 15;
         bool is_sel = (i == ui->glo_sel);
         if (is_sel) {
-            s1_fill(fb, 7, ry, 226, 16, selbg);
-            s1_fill(fb, 7, ry, 3, 16, acc);
-            s1_text(fb, 13, ry + 4, ">", amber, 1);
+            s1_fill(fb, 7, ry, 226, 14, selbg);
+            s1_fill(fb, 7, ry, 3, 14, acc);
+            s1_text(fb, 13, ry + 3, ">", amber, 1);
         }
-        s1_text(fb, 22, ry + 4, labels[i], is_sel ? fg : dim, 1);
+        s1_text(fb, 22, ry + 3, labels[i], is_sel ? fg : dim, 1);
         uint16_t vc = is_sel ? amber : fg;
         if (i == S1_GLO_WIFI && sys->wifi_mode == S1_WIFI_STA && sys->wifi_link == S1_WST_FAILED) {
             vc = red;
         } else if (!is_sel && i == S1_GLO_WIFI && sys->wifi_mode == S1_WIFI_STA && sys->wifi_link == S1_WST_CONNECTED) {
             vc = acc;
+        } else if (!is_sel && i == S1_GLO_BLE) {
+            vc = !sys->ble_enabled ? dim : (sys->ble_connected ? cyan : acc);
         } else if (!is_sel && ((i == S1_GLO_WIFI && sys->wifi_mode == S1_WIFI_OFF) ||
                                (i == S1_GLO_DAC_OUT && !mix->dac_enabled) ||
                                (i == S1_GLO_MIDI_CLK && !sys->midi_clk_on))) {
             vc = dim;
         }
-        s1_text(fb, 108, ry + 4, vals[i], vc, 1);
+        s1_text(fb, 108, ry + 3, vals[i], vc, 1);
     }
 
     /* ---- Live Diagnostic Footer ---- */

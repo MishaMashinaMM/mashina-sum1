@@ -1258,14 +1258,37 @@ static void test_ui_controls_leds_and_screens(void) {
     memset(&in, 0, sizeof(in));
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 2104u, &act);
 
-    /* 7. Enter GLO screen, cycle USB role & MIDI CLK, return HOME */
+    /* 7. Enter GLO screen, cycle BLE MIDI & MIDI CLK, return HOME */
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_GLO);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1500u, &act);
     assert(ui.screen == S1_SCR_GLO && ui.glo_sel == S1_GLO_USB_ROLE);
 
     memset(&in, 0, sizeof(in));
-    in.enc[S1_ENC_PRESETS] = +5; /* MIDI CLK row */
+    in.enc[S1_ENC_PRESETS] = +4; /* BLE MIDI row */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1525u, &act);
+    assert(ui.glo_sel == S1_GLO_BLE);
+
+    sys.ble_enabled = 1u;
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_SEL);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1535u, &act);
+    assert(act.set_ble_enable == 1u && act.new_ble_enable == 0u);
+
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1540u, &act);
+
+    sys.ble_enabled = 0u;
+    memset(&in, 0, sizeof(in));
+    in.buttons = (1u << S1_BTN_SEL);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1545u, &act);
+    assert(act.set_ble_enable == 1u && act.new_ble_enable == 1u);
+
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1548u, &act);
+
+    memset(&in, 0, sizeof(in));
+    in.enc[S1_ENC_PRESETS] = +2; /* MIDI CLK row */
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1550u, &act);
     assert(ui.glo_sel == S1_GLO_MIDI_CLK);
 
@@ -1285,7 +1308,11 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1620u, &act);
     assert(act.toggle_midi_clk == 1u);
 
-    /* Render all 3 screens to verify zero crashes & non-blank output */
+    /* Render all 3 screens + verify Bluetooth icon states (OFF / ADV / CONNECTED) */
+    sys.ble_enabled   = 1u;
+    sys.ble_connected = 0u;
+    sys.ble_name      = "SUM-1 A1B2";
+    sys.ncm_ready     = 1u;
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1700u); /* GLO */
     assert(fb[2 * S1_FB_W + 2] != 0u);
 
@@ -1293,8 +1320,18 @@ static void test_ui_controls_leds_and_screens(void) {
     in.buttons = (1u << S1_BTN_HOME);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1750u, &act);
     assert(ui.screen == S1_SCR_MIXER);
-    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1750u); /* MIXER */
+    sys.ble_enabled   = 0u;
+    sys.ble_connected = 0u;
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1750u); /* MIXER: BT off */
     assert(fb[10 * S1_FB_W + 10] != 0u);
+    assert(fb[6 * S1_FB_W + 157] == s1_rgb(72, 86, 94));
+    sys.ble_enabled   = 1u;
+    sys.ble_connected = 0u;
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1760u); /* MIXER: BT advertising */
+    assert(fb[6 * S1_FB_W + 157] == s1_rgb(82, 150, 255));
+    sys.ble_connected = 1u;
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1770u); /* MIXER: BT connected */
+    assert(fb[6 * S1_FB_W + 157] == s1_rgb(64, 225, 255));
 
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_OCT_P);
@@ -1582,7 +1619,24 @@ static void test_store_persistence_and_usb_profiles(void) {
            mix2.ch[1].voc.formant == -2 && mix2.ch[1].voc.release == 192u &&
            mix2.ch[1].voc.key_ovr == 1u);
 
-    /* Dirty-flag tracking detects edits to new v3 Song Key & Input Strip fields */
+    /* Dirty-flag tracking detects edits to new v3 Song Key & Input Strip fields and BLE enable */
+    s1_store_mark_clean(&st4, &mix2, &sched);
+    assert(!s1_store_poll_dirty(&st4, &mix2, &sched));
+    assert(st4.ble_enabled == 1u);
+    st4.ble_enabled = 0u;
+    assert(s1_store_poll_dirty(&st4, &mix2, &sched));
+    s1_store_capture_all(&st4, &mix2, &sched);
+    assert(s1_store_save(&st4) == 0);
+    s1_store_t st_ble;
+    s1_store_init(&st_ble, &io);
+    assert(s1_store_load(&st_ble));
+    assert(st_ble.ble_enabled == 0u);
+    st_ble.ble_enabled = 1u;
+    s1_store_capture_all(&st_ble, &mix2, &sched);
+    assert(s1_store_save(&st_ble) == 0);
+    s1_store_init(&st4, &io);
+    assert(s1_store_load(&st4));
+    assert(st4.ble_enabled == 1u);
     s1_store_mark_clean(&st4, &mix2, &sched);
     assert(!s1_store_poll_dirty(&st4, &mix2, &sched));
     mix2.song_root = 11u;

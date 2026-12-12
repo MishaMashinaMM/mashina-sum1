@@ -89,9 +89,10 @@ enum {
     S1_GLO_USB_POLL   = 1,
     S1_GLO_USB_RESCAN = 2,
     S1_GLO_WIFI       = 3,
-    S1_GLO_DAC_OUT    = 4,
-    S1_GLO_MIDI_CLK   = 5,
-    S1_GLO_COUNT      = 6
+    S1_GLO_BLE        = 4,
+    S1_GLO_DAC_OUT    = 5,
+    S1_GLO_MIDI_CLK   = 6,
+    S1_GLO_COUNT      = 7
 };
 
 /* Snapshot of hardware/system status passed into UI render & LED calculation */
