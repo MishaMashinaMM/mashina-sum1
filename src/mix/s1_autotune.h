@@ -36,6 +36,7 @@ typedef struct {
     uint8_t          vibrato_cnt;
     uint8_t          vib_age;
     int8_t           vib_dir;
+    uint8_t          unvoiced_cnt;
     volatile uint8_t voiced;
     volatile uint8_t last_target_midi;
     volatile int8_t  last_cents;

@@ -108,8 +108,9 @@ static S1_RAMFN int16_t quantize_scale_q8(int16_t det_q8, uint16_t mask, uint8_t
 }
 
 static S1_RAMFN void at_relax_unvoiced(s1_at_state_t *st) {
-    st->voiced      = 0u;
-    st->hold_frames = 0u;
+    st->voiced       = 0u;
+    st->unvoiced_cnt = 0u;
+    st->hold_frames  = 0u;
     st->vibrato_cnt = 0u;
     st->vib_age     = 0u;
     st->vib_dir     = 0;
@@ -149,7 +150,7 @@ static S1_RAMFN void at_analyze_frame(s1_at_state_t *st, s1_at_scratch_t *scr,
         int32_t v = scr->dec[j];
         sum_abs += (uint32_t)((v < 0) ? -v : v);
     }
-    if (sum_abs < (uint32_t)S1_AT_YIN_W * 64u) {
+    if (sum_abs < (uint32_t)S1_AT_YIN_W * 24u) {
         at_relax_unvoiced(st);
         return;
     }
@@ -202,14 +203,22 @@ static S1_RAMFN void at_analyze_frame(s1_at_state_t *st, s1_at_scratch_t *scr,
         }
     }
 
-    uint32_t max_accept = st->voiced ? 245u : 205u;
+    uint32_t max_accept = st->voiced ? 280u : 250u;
     if (best_tau == 0u || best_val >= max_accept) {
+        if (st->voiced && st->unvoiced_cnt < 2u) {
+            st->unvoiced_cnt++;
+            return;
+        }
         at_relax_unvoiced(st);
         return;
     }
-    if (has_prev && best_val > 140u) {
+    if (has_prev && best_val > 210u) {
         uint32_t bt_q4 = (uint32_t)best_tau << 4;
         if (bt_q4 < lo || bt_q4 > hi) {
+            if (st->voiced && st->unvoiced_cnt < 2u) {
+                st->unvoiced_cnt++;
+                return;
+            }
             at_relax_unvoiced(st);
             return;
         }
@@ -272,6 +281,7 @@ static S1_RAMFN void at_analyze_frame(s1_at_state_t *st, s1_at_scratch_t *scr,
         st->step_q16         = 65536u;
         st->prev_tau_q4      = tau_q4;
         st->voiced           = 1u;
+        st->unvoiced_cnt     = 0u;
         st->last_target_midi = tgt_midi;
         int32_t cents        = (-err_q8 * 100) / 256;
         st->last_cents       = (int8_t)at_clamp32(cents, -50, 50);
@@ -354,6 +364,7 @@ static S1_RAMFN void at_analyze_frame(s1_at_state_t *st, s1_at_scratch_t *scr,
     st->step_q16         = s1_at_shift_to_step_q16(st->shift_q8);
     st->prev_tau_q4      = tau_q4;
     st->voiced           = 1u;
+    st->unvoiced_cnt     = 0u;
     st->last_target_midi = tgt_midi;
     int32_t cents        = (-err_q8 * 100) / 256;
     st->last_cents       = (int8_t)at_clamp32(cents, -50, 50);

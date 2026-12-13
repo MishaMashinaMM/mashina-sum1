@@ -4078,18 +4078,27 @@ static void test_autotune_choir_smoothness_and_resampler(void) {
         assert(e < (64 << 4));
     }
 
-    /* 6. Auto-Tune tracks low-level speech (amp = 800) */
+    /* 6. Auto-Tune tracks soft Blue Yeti levels (amp = 350) and stays locked across melodic leaps */
     s1_at_reset_state(&st);
     ph = 0u;
     for (uint32_t blk = 0u; blk < 200u; blk++) {
         for (uint32_t i = 0u; i < 64u; i++) {
-            int32_t s = gen_tri_sample(&ph, 2260u, 800);
+            int32_t s = gen_tri_sample(&ph, 2260u, 350);
             bl[i] = s;
             br[i] = s;
         }
         s1_at_process_block(&st, &scr, params, &voc, bl, br, 64u);
     }
     assert(st.voiced == 1u && st.last_target_midi == 57u);
+    for (uint32_t blk = 0u; blk < 160u; blk++) {
+        for (uint32_t i = 0u; i < 64u; i++) {
+            int32_t s = gen_tri_sample(&ph, 3400u, 350); /* ~7 semitone leap -> E4 (MIDI 64) */
+            bl[i] = s;
+            br[i] = s;
+        }
+        s1_at_process_block(&st, &scr, params, &voc, bl, br, 64u);
+    }
+    assert(st.voiced == 1u && st.last_target_midi == 64u && st.wet_env_q15 > 28000);
 }
 
 int main(void) {
