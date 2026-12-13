@@ -1,0 +1,9 @@
+{
+  "what": "4-channel USB audio mixer firmware with 3-band EQ, per-channel & master FX (Vocoder, Auto-Tune, Choir, Anti-Feedback, reverb, dub echo, ducker), Quick Mix scenes, chromatic tuner, USB-MIDI clock sync, plus a self-hosted browser companion over USB Ethernet, Wi-Fi, or WebMIDI.",
+  "kinds": [
+    "other"
+  ],
+  "image": "docs/hub-card.png",
+  "color": "#FFB400",
+  "sounds": "none"
+}
