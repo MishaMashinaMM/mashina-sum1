@@ -5,5 +5,6 @@
   ],
   "image": "docs/hub-card.png",
   "color": "#FFB400",
-  "sounds": "none"
+  "sounds": "none",
+  "verify": "hub-6f959eec"
 }
