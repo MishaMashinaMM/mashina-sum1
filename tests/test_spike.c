@@ -2036,6 +2036,54 @@ static void test_vocoder_dsp_and_ui(void) {
         assert(peak_up > 200);
     }
 
+    /* Causal half-tick smoothness (0 zig-zags) + upper-formant intelligibility on SQR carrier */
+    {
+        s1_voc_cfg_default(&cfg);
+        cfg.carrier = S1_VOC_CAR_SQR;
+        cfg.mix     = 255u;
+        notes[0] = 48u; notes[1] = 55u; notes[2] = 60u; notes[3] = 0u;
+        s1_voc_reset_state(&st);
+        uint32_t ph_lo = 0u, ph_hi = 0u;
+        int32_t prev_y = 0, prev_d = 0, prev2_d = 0, peak_sqr = 0;
+        uint32_t zigzags = 0u;
+        for (uint32_t n = 0u; n < 8200u; n++) {
+            ph_lo += (uint32_t)(((uint64_t)3000u << 32) / 441000ULL);
+            ph_hi += (uint32_t)(((uint64_t)23000u << 32) / 441000ULL);
+            uint32_t p0 = ph_lo >> 16, p1 = ph_hi >> 16;
+            int32_t t0 = (p0 < 32768u) ? ((int32_t)p0 - 16384) : (49152 - (int32_t)p0);
+            int32_t t1 = (p1 < 32768u) ? ((int32_t)p1 - 16384) : (49152 - (int32_t)p1);
+            int32_t s  = ((t0 * 700) + (t1 * 450)) >> 14; /* ~1000 peak two-formant voice */
+            int32_t sl = s, sr = s;
+            s1_voc_process_sample(&st, &cfg, notes, &sl, &sr);
+            int32_t d = sl - prev_y;
+            if (n > 2000u) {
+                int32_t a = (sl < 0) ? -sl : sl;
+                if (a > peak_sqr) peak_sqr = a;
+                if ((d > 50 && prev_d < -50 && prev2_d > 50) ||
+                    (d < -50 && prev_d > 50 && prev2_d < -50)) zigzags++;
+            }
+            prev2_d = prev_d;
+            prev_d  = d;
+            prev_y  = sl;
+        }
+        assert(zigzags == 0u);
+        assert((st.env[8] >> 8) > 60);
+        assert(peak_sqr > 1000);
+    }
+
+    /* Q8 biquad & envelopes decay cleanly to zero after an impulse + silence */
+    {
+        s1_voc_cfg_default(&cfg);
+        cfg.release = 0u;
+        notes[0] = 48u; notes[1] = 0u; notes[2] = 0u; notes[3] = 0u;
+        s1_voc_reset_state(&st);
+        for (uint32_t n = 0u; n < 16000u; n++) {
+            int32_t sl = (n < 10u) ? 4000 : 0, sr = sl;
+            s1_voc_process_sample(&st, &cfg, notes, &sl, &sr);
+        }
+        assert((st.env[0] >> 8) < 10 && (st.mod_env >> 8) < 10 && st.gate_q15 == 0);
+    }
+
     /* 2. Scale quantizer, chord builder, and root white-key markers across all scales/chords */
     s1_voc_cfg_default(&cfg);
     for (uint8_t scl = 0u; scl < S1_VOC_SCL_COUNT; scl++) {
@@ -4029,6 +4077,19 @@ static void test_autotune_choir_smoothness_and_resampler(void) {
         if (e < 0) e = -e;
         assert(e < (64 << 4));
     }
+
+    /* 6. Auto-Tune tracks low-level speech (amp = 800) */
+    s1_at_reset_state(&st);
+    ph = 0u;
+    for (uint32_t blk = 0u; blk < 200u; blk++) {
+        for (uint32_t i = 0u; i < 64u; i++) {
+            int32_t s = gen_tri_sample(&ph, 2260u, 800);
+            bl[i] = s;
+            br[i] = s;
+        }
+        s1_at_process_block(&st, &scr, params, &voc, bl, br, 64u);
+    }
+    assert(st.voiced == 1u && st.last_target_midi == 57u);
 }
 
 int main(void) {

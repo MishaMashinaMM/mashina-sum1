@@ -61,15 +61,17 @@ S1_INL int32_t vclamp32(int32_t x, int32_t lo, int32_t hi) {
 }
 
 S1_INL int32_t bq_bp_q14(s1_voc_bq_t *bq, uint8_t band, int32_t x) {
-    int32_t y = ((int32_t)k_voc_b0[band] * (x - bq->x2)
-               - (int32_t)k_voc_a1[band] * bq->y1
-               - (int32_t)k_voc_a2[band] * bq->y2) >> 14;
-    y = vclamp32(y, -28000, 28000);
+    /* Hold feedback state in Q8 with symmetric rounding to prevent low-band limit cycles */
+    int64_t acc = (int64_t)k_voc_b0[band] * (int64_t)((x - bq->x2) << 8)
+                - (int64_t)k_voc_a1[band] * (int64_t)bq->y1
+                - (int64_t)k_voc_a2[band] * (int64_t)bq->y2;
+    int32_t y_q8 = vclamp32((int32_t)((acc + 8192) >> 14),
+                            -(28000 << 8), 28000 << 8);
     bq->x2 = bq->x1;
     bq->x1 = x;
     bq->y2 = bq->y1;
-    bq->y1 = y;
-    return y;
+    bq->y1 = y_q8;
+    return y_q8 >> 8;
 }
 
 S1_INL uint32_t lfsr_next(uint32_t s) {
@@ -345,16 +347,22 @@ static S1_RAMFN int32_t voc_step_22k(s1_voc_state_t *st, uint8_t carrier,
     st->mod_dc += (mod - st->mod_dc) >> 7;
     int32_t mod_ac = mod - st->mod_dc;
     int32_t amod = (mod_ac < 0) ? -mod_ac : mod_ac;
-    if (amod > st->mod_env) st->mod_env += (amod - st->mod_env) >> 5;
-    else st->mod_env -= (st->mod_env - amod) >> 9;
+    int32_t amod_q8 = amod << 8;
+    if (amod_q8 > st->mod_env) {
+        st->mod_env += (amod_q8 - st->mod_env) >> 5;
+    } else if (st->mod_env > amod_q8) {
+        st->mod_env -= ((st->mod_env - amod_q8) >> 9) + 1;
+        if (st->mod_env < amod_q8) st->mod_env = amod_q8;
+    }
+    int32_t mod_env = st->mod_env >> 8;
 
     int32_t gate_tgt;
-    if (st->mod_env <= 450) {
+    if (mod_env <= 380) {
         gate_tgt = 0;
-    } else if (st->mod_env >= 1400) {
+    } else if (mod_env >= 880) {
         gate_tgt = 32768;
     } else {
-        gate_tgt = vclamp32(((st->mod_env - 450) * 8829) >> 8, 0, 32768);
+        gate_tgt = vclamp32(((mod_env - 380) * 16777) >> 8, 0, 32768);
     }
     if (gate_tgt > st->gate_q15) {
         st->gate_q15 += ((gate_tgt - st->gate_q15) >> 6) + 1;
@@ -364,39 +372,47 @@ static S1_RAMFN int32_t voc_step_22k(s1_voc_state_t *st, uint8_t carrier,
         if (st->gate_q15 < gate_tgt) st->gate_q15 = gate_tgt;
     }
 
-    /* Unvoiced consonant sibilance tracker (> 4 kHz energy) */
-    st->mod_lp += (mod_ac - st->mod_lp) >> 2;
-    int32_t sib = mod_ac - st->mod_lp;
-    int32_t asib = (sib < 0) ? -sib : sib;
-    if (asib > st->sib_env) st->sib_env += (asib - st->sib_env) >> 4;
-    else st->sib_env -= (st->sib_env - asib) >> 8;
+    /* +6 dB/oct speech pre-emphasis boosts F2/F3 formants for intelligibility */
+    int32_t mod_pre = mod_ac - ((st->mod_pre_x1 * 216) >> 8);
+    st->mod_pre_x1  = mod_ac;
+    int32_t mod_fb  = vclamp32(mod_pre << 1, -28000, 28000);
+
+    /* Real >3 kHz consonant articulation (>21 dB attenuation below 1 kHz) */
+    st->mod_lp += (mod_pre - st->mod_lp) >> 1;
+    int32_t sib = mod_pre - st->mod_lp;
 
     int32_t max_venv = 0;
     int32_t car = synth_carrier_22k(st, carrier, notes, v_rel_sh, &max_venv);
+    int32_t car_fb = vclamp32((car - ((st->car_pre_x1 * 216) >> 8)) << 1, -28000, 28000);
+    st->car_pre_x1 = car;
 
     for (uint8_t b = 0; b < S1_VOC_BANDS; b++) {
-        int32_t ym = bq_bp_q14(&st->mod_bq[b], b, mod_ac);
-        int32_t am = (ym < 0) ? -ym : ym;
+        int32_t ym = bq_bp_q14(&st->mod_bq[b], b, mod_fb);
+        int32_t am_q8 = ((ym < 0) ? -ym : ym) << 8;
         int32_t eb = st->env[b];
-        if (am > eb) eb += (am - eb) >> 5;
-        else eb -= (eb - am) >> rel_sh;
+        if (am_q8 > eb) {
+            eb += (am_q8 - eb) >> 4;
+        } else if (eb > am_q8) {
+            eb -= ((eb - am_q8) >> rel_sh) + 1;
+            if (eb < am_q8) eb = am_q8;
+        }
         st->env[b] = eb;
     }
 
     int32_t acc = 0;
     for (uint8_t b = 0; b < S1_VOC_BANDS; b++) {
         int32_t src = (int32_t)b - fmt;
-        int32_t eb  = (src >= 0 && src < (int32_t)S1_VOC_BANDS) ? st->env[src] : 0;
-        int32_t eb_eff = (eb > 96) ? (eb - 96) : 0;
-        int32_t yc = bq_bp_q14(&st->car_bq[b], b, car);
-        acc += (yc * eb_eff) >> 12;
+        int32_t eb  = (src >= 0 && src < (int32_t)S1_VOC_BANDS) ? (st->env[src] >> 8) : 0;
+        int32_t eb_eff = (eb > 24) ? (eb - 24) : 0;
+        int32_t yc = bq_bp_q14(&st->car_bq[b], b, car_fb);
+        int32_t term = (yc * eb_eff) >> 9;
+        /* Alternate adjacent band signs to prevent 180-deg crossover phase cancellation */
+        acc += (b & 1u) ? -term : term;
     }
 
-    /* Inject gentle unvoiced sibilance hiss ONLY while carrier voice is active */
-    if (max_venv > 0 && st->sib_env > 128) {
-        int32_t nz = (int32_t)(int16_t)(st->lfsr & 0xFFFFu);
-        int32_t hiss = (((nz * st->sib_env) >> 16) * max_venv) >> 15;
-        acc += hiss >> 1;
+    /* Pass articulated high-frequency voice consonants ONLY while gate & carrier are active */
+    if (max_venv > 0) {
+        acc += (((sib * 3) >> 2) * max_venv) >> 15;
     }
 
     acc = (acc * st->gate_q15) >> 15;
@@ -422,15 +438,18 @@ S1_RAMFN void s1_voc_process_block(s1_voc_state_t *st, const s1_voc_snap_t *cfg,
     for (uint32_t i = 0u; i < n; i++) {
         int32_t dry_l = bl[i];
         int32_t dry_r = br[i];
+        int32_t mono  = (dry_l + dry_r) >> 1;
         int32_t wet;
 
         st->half_tick ^= 1u;
         if (st->half_tick) {
             st->prev_out = st->cur_out;
-            st->cur_out  = voc_step_22k(st, carrier, rel_sh, v_rel_sh, fmt, notes, (dry_l + dry_r) >> 1);
-            wet = st->cur_out;
-        } else {
+            st->cur_out  = voc_step_22k(st, carrier, rel_sh, v_rel_sh, fmt, notes,
+                                        (st->prev_in + mono) >> 1);
             wet = (st->prev_out + st->cur_out) >> 1;
+        } else {
+            st->prev_in = mono;
+            wet = st->cur_out;
         }
 
         if (mix == 255u) {

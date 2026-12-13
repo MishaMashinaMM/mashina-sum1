@@ -96,17 +96,20 @@ typedef struct {
 typedef struct {
     s1_voc_bq_t mod_bq[S1_VOC_BANDS];
     s1_voc_bq_t car_bq[S1_VOC_BANDS];
-    int32_t     env[S1_VOC_BANDS];
+    int32_t     env[S1_VOC_BANDS];     /* Q8 smoothed per-band modulator envelope */
     uint32_t    phase[S1_VOC_VOICES];
     uint32_t    phase2[S1_VOC_VOICES];
     int32_t     v_env[S1_VOC_VOICES];  /* Q15 smooth voice amplitude (0..32768) */
     uint8_t     v_note[S1_VOC_VOICES]; /* last nonzero MIDI note for smooth release */
     int32_t     mod_dc;                /* 1-pole DC/hum blocker on modulator */
-    int32_t     mod_env;               /* smoothed broadband modulator level */
+    int32_t     mod_pre_x1;            /* modulator +6 dB/oct speech pre-emphasis delay */
+    int32_t     car_pre_x1;            /* carrier +6 dB/oct harmonic pre-emphasis delay */
+    int32_t     mod_env;               /* Q8 smoothed broadband modulator level */
     int32_t     gate_q15;              /* smooth idle modulator noise gate (0..32768) */
     int32_t     mod_lp;                /* 1-pole LP for sibilance HPF split */
     int32_t     sib_env;               /* smoothed unvoiced high-frequency envelope */
     uint32_t    lfsr;                  /* 32-bit noise generator for WHS + sibilance */
+    int32_t     prev_in;               /* previous 44.1 kHz sample for 2-tap anti-alias decimation */
     int32_t     prev_out;              /* previous 22.05 kHz sample for 2x interpolation */
     int32_t     cur_out;               /* current 22.05 kHz sample */
     uint8_t     half_tick;             /* toggles 0/1 every 44.1 kHz frame */

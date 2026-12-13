@@ -149,7 +149,7 @@ static S1_RAMFN void at_analyze_frame(s1_at_state_t *st, s1_at_scratch_t *scr,
         int32_t v = scr->dec[j];
         sum_abs += (uint32_t)((v < 0) ? -v : v);
     }
-    if (sum_abs < (uint32_t)S1_AT_YIN_W * 128u) {
+    if (sum_abs < (uint32_t)S1_AT_YIN_W * 64u) {
         at_relax_unvoiced(st);
         return;
     }
