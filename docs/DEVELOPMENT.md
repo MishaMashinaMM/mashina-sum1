@@ -97,9 +97,9 @@ Gitea Actions workflows live in [`.gitea/workflows/`](../.gitea/workflows/):
 | Workflow | Trigger | What it does |
 | --- | --- | --- |
 | `ci.yml` | push to `main`/`master`/`dev`, PRs, manual | Host tests, firmware build (when the WL82 variables below are set), `make dist`, uploads artifacts (14 days) |
-| `release.yml` | tag `v*`, or manual dispatch (tag + prerelease input) | Builds with `SUM1_VERSION` set from the tag, creates `sum1-<tag>.fwsc`, `sum1-<tag>-app.bin`, `fm1_install.py`, `fm1_flash.py`, `sum1-<tag>.tar.gz`, `SHA256SUMS.txt`, and publishes them to the Gitea release with generated notes |
+| `release.yml` | tag `v*`, or manual dispatch (tag + prerelease input) | Builds with `SUM1_VERSION` set from the tag, creates `sum1-<tag>.fwsc`, `sum1-<tag>-app.bin`, `fm1_install.py`, `fm1_flash.py`, `sum1-<tag>.tar.gz`, `SHA256SUMS.txt`, publishes them to the Gitea release with generated notes, and optionally mirrors `main`, the release tag, and release assets to GitHub when `GH_MIRROR_REPO` and `GH_MIRROR_TOKEN` are set |
 
-Release notes come from `scripts/publish_gitea_release.py`: commits since the previous
+Release notes come from `scripts/publish_gitea_release.py` (and `scripts/publish_github_release.py` for the GitHub mirror): commits since the previous
 `v*` tag are grouped into **New Features**, **Improvements** and **Fixes** (Conventional
 Commit prefixes such as `feat:` / `fix(scope):` are honoured), followed by a compare link,
 the asset list and SHA-256 checksums. Preview locally with
@@ -110,8 +110,11 @@ Repository **variables** (Settings → Actions → Variables) for firmware build
 - `WL82_DOCKER_IMAGE` — a prebuilt WL82 image (refreshed with the pinned felucca-bsp if stale), or
 - `WL82_TOOLCHAIN_URL` + `WL82_SDK_REPO` (+ optional `WL82_SDK_REF`) — build the image in CI.
 
-**Secret:** `RELEASE_TOKEN` (scope `write:repository`) if the built-in `GITHUB_TOKEN` cannot
-create releases on your Gitea version.
+**Secrets & optional GitHub mirror** (Settings → Actions → Secrets / Variables):
+
+- `RELEASE_TOKEN` (secret, scope `write:repository`) if the built-in `GITHUB_TOKEN` cannot create releases on your Gitea version.
+- `GH_MIRROR_REPO` (variable or secret) — target `owner/repo` on GitHub (uses the `GH_` prefix because Gitea reserves `GITHUB_*`).
+- `GH_MIRROR_TOKEN` (secret) — GitHub fine-grained PAT with `Contents: Read and write` permission on the mirror repository.
 
 To publish a release:
 
@@ -121,8 +124,7 @@ git push origin v1.0.0       # triggers release.yml
 ```
 
 > [!NOTE]
-> Unlike the author's other FM-1 firmware, SUM-1's release workflow doesn't deploy a
-> website or mirror to GitHub (yet).
+> Unlike `vizardfm`, SUM-1's release workflow does not deploy a website, and GitHub mirroring is skipped automatically unless both `GH_MIRROR_REPO` and `GH_MIRROR_TOKEN` are configured.
 
 ## Repository conventions
 

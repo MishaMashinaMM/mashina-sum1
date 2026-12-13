@@ -145,3 +145,57 @@ jobs:
               ${PRE_FLAG} \
               ${ASSETS}
           fi
+
+      - name: Mirror code, tag & .fwsc release to GitHub (for The Firmware Hub)
+        env:
+          GH_MIRROR_TOKEN: ${{ secrets.GH_MIRROR_TOKEN }}
+          GH_MIRROR_REPO: ${{ vars.GH_MIRROR_REPO || secrets.GH_MIRROR_REPO }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          COMMIT_SHA: ${{ github.sha }}
+          PRERELEASE: ${{ github.event.inputs.prerelease }}
+        run: |
+          if [ -z "${GH_MIRROR_TOKEN}" ] || [ -z "${GH_MIRROR_REPO}" ]; then
+            echo "Skipping GitHub release mirror: set GH_MIRROR_REPO and GH_MIRROR_TOKEN."
+            exit 0
+          fi
+          # Push current branch + release tag to the read-only GitHub mirror using a temporary credential helper
+          ASKPASS="$(mktemp)"
+          trap 'rm -f "${ASKPASS}"' EXIT
+          cat > "${ASKPASS}" <<'EOF'
+          #!/bin/sh
+          case "$1" in
+            *Username*) echo "x-access-token" ;;
+            *) echo "${GH_MIRROR_TOKEN}" ;;
+          esac
+          EOF
+          chmod 700 "${ASKPASS}"
+          GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="${ASKPASS}" \
+            git push "https://github.com/${GH_MIRROR_REPO}.git" "HEAD:refs/heads/main" "HEAD:refs/tags/${TAG}" || \
+            GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="${ASKPASS}" \
+            git push --force "https://github.com/${GH_MIRROR_REPO}.git" "HEAD:refs/heads/main" "HEAD:refs/tags/${TAG}"
+
+          PRE_FLAG=""
+          if [ "${PRERELEASE}" = "true" ]; then
+            PRE_FLAG="--prerelease"
+          fi
+          GH_ASSETS="build/release/sum1-${TAG}.fwsc build/release/sum1-${TAG}-app.bin build/release/fm1_install.py build/release/fm1_flash.py build/release/SHA256SUMS.txt"
+          if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+            docker run --rm -u "$(id -u):$(id -g)" -v "${PWD}:/work" -w /work \
+              -e GH_MIRROR_TOKEN="${GH_MIRROR_TOKEN}" \
+              sum1-builder:release \
+              python3 scripts/publish_github_release.py \
+                --repo "${GH_MIRROR_REPO}" \
+                --tag "${TAG}" \
+                --commit "${COMMIT_SHA}" \
+                --checksums build/release/SHA256SUMS.txt \
+                ${PRE_FLAG} \
+                ${GH_ASSETS}
+          else
+            python3 scripts/publish_github_release.py \
+              --repo "${GH_MIRROR_REPO}" \
+              --tag "${TAG}" \
+              --commit "${COMMIT_SHA}" \
+              --checksums build/release/SHA256SUMS.txt \
+              ${PRE_FLAG} \
+              ${GH_ASSETS}
+          fi
