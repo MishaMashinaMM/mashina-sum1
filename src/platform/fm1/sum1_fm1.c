@@ -42,6 +42,7 @@
 #ifndef FM1_CPU1_USTACK_BYTES
 #define FM1_CPU1_USTACK_BYTES    3072
 #endif
+#define FM1_T5_PERIOD            300u   /* 6 MHz / 300 = 20 kHz (50 us USB poll; input scan stays /2 = 10 kHz) */
 #define RING_PUBLISH()           __asm__ volatile("" ::: "memory")
 
 /* Allow RAM-staged Wi-Fi OTA to write [0x4000, FL_APP_END) while keeping [0, 0x4000)
@@ -839,13 +840,13 @@ void fm1_alnk0_irq(void) {
 }
 extern void isr_alnk0(void);
 
-/* TIMER5 10 kHz ISR (prio 4, preempts ALNK0; lock-free SPSC producer for USB audio) */
+/* TIMER5 20 kHz ISR (prio 4, preempts ALNK0; lock-free SPSC producer for USB audio) */
 void fm1_timer5_irq(void) {
     static uint32_t sub, last, acc;
-    static uint8_t  init;
+    static uint8_t  init, div;
     uint32_t t = fm1_ticks();
     fm1_timer5_ack();
-    fm1_input_tick();
+    if ((++div & 1u) != 0u) fm1_input_tick();
     if (!init) {
         init = 1u;
         last = t;
@@ -862,10 +863,10 @@ void fm1_timer5_irq(void) {
         }
     }
     if (s1h_active()) {
-        s1h_isr_poll();                 /* every tick (~100 us): multi-device ISO scheduler */
-    } else if (++sub >= 5u) {
+        s1h_isr_poll();                 /* every tick (~50 us): multi-device ISO scheduler */
+    } else if (++sub >= 10u) {
         sub = 0u;
-        usb_poll();                     /* Device mode: MIDI + M-UPGRADE OTA */
+        usb_poll();                     /* Device mode (2 kHz): MIDI + M-UPGRADE OTA */
     }
 }
 extern void isr_timer5(void);
@@ -1348,7 +1349,7 @@ static void s1_main(void) {
         s1_mixer_set_cpu1_hooks(s1_c1_run_hook, s1_c1_wait_hook);
     }
 
-    /* Start ALNK0 CS4344 44.1 kHz DAC DMA (prio 3) + TIMER5 10 kHz USB/Input ISR (prio 4)
+    /* Start ALNK0 CS4344 44.1 kHz DAC DMA (prio 3) + TIMER5 20 kHz USB / 10 kHz Input ISR (prio 4)
      * BEFORE locking the top-of-RAM vector table. */
     (void)fm1_audio_init_checked(g_alnk_buf,
                                  (uint32_t)(sizeof(g_alnk_buf) / sizeof(g_alnk_buf[0])),

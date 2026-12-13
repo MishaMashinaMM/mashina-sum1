@@ -34,8 +34,14 @@ enum {
 
 #define S1H_FIRST_ADDR      1u
 #define S1H_ROOT_TRIES      5u
-#define S1H_TXN_TIMEOUT_TK  30u   /* 30 x 100 us TIMER5 ticks = 3 ms per pending request */
-#define S1H_DEAD_ERR_THRESH 500u  /* ~500 ms of consecutive errors -> fast unplug remove */
+#define S1H_TXN_TIMEOUT_TK  60u    /* ISO mode: 60 x 50 us TIMER5 ticks = 3 ms per pending request */
+#define S1H_LINE_IDLE_TK    320u   /* 320 x 50 us = 16 ms of SE0: unplugged */
+#define S1H_SOF_STALL_US    25000u /* ~25 ms with frozen S_FRAME1 -> babble/session recover */
+#define S1H_FRAME_BUDGET_US 900u   /* Max (frame_us + est_us) to start BULK-EMU audio IN (leaves >=50 us before EOF1) */
+#define S1H_FRAME_ABORT_US  880u   /* Abort any hung BULK-EMU RX before EOF1 */
+#define S1H_AUX_START_US    720u   /* Latest frame_us to start MIDI TX or hub EP0 stage (>=160 us window) */
+#define S1H_AUX_ABORT_US    880u   /* Abort hung MIDI TX or hub EP0 stage before EOF1 */
+#define S1H_DEAD_ERR_THRESH 500u   /* ~500 ms of consecutive errors -> fast unplug remove */
 #define S1H_HUB_SCAN_MS     500u  /* check 1 hub port via EP0 every 500 ms (full 4P scan = 2.0 s) */
 #define S1H_RX_CAP          448u
 #define S1H_MAX_MIDI_OUT    3u    /* host EP1, EP2, EP3 TX -> dedicated toggle per MIDI device */
@@ -72,7 +78,8 @@ static struct {
     volatile uint8_t fault;
     uint8_t  drp_probing;     /* temporarily in Device mode probing for a PC host */
     uint8_t  auto_dev;        /* PC enumerated us while in S1_USB_ROLE_AUTO */
-    uint8_t  next_addr, answered, tried, seen, line_idle;
+    uint8_t  next_addr, answered, tried, seen;
+    uint16_t line_idle;
     uint8_t  hub_addr, hub_mps, hub_ports, hub_found;
     uint8_t  probed, rejected;   /* devices seen on hub ports / non-audio devices skipped */
 
@@ -82,6 +89,7 @@ static struct {
     volatile uint8_t  dead_ch_mask;    /* audio slots with >=500 consecutive errors */
     uint8_t           port_rej_mask;   /* ports with permanent non-audio / failed devices */
     uint8_t           hub_ctl_errs;    /* consecutive hub EP0 GET_PORT_STATUS failures */
+    uint8_t           hub_soft_aborts; /* consecutive EOF1 frame-budget defers on hub EP0 poll */
     uint8_t           root_retries;    /* auto-retry counter on transient NO ANSWER */
     uint8_t           port_retry_cnt[8];
     uint32_t          port_retry_ms[8];
@@ -91,7 +99,7 @@ static struct {
     /* Non-blocking ISR EP0 hub port-status poller (1 EP0 stage per 1 ms idle gap) */
     volatile uint8_t  hp_req;
     volatile uint8_t  hp_port;
-    volatile uint8_t  hp_done;         /* 0 = idle/busy, 1 = OK (hp_buf valid), 2 = error */
+    volatile uint8_t  hp_done;         /* 0 = idle/busy, 1 = OK (hp_buf valid), 2 = hw error, 3 = EOF1 defer */
     volatile uint8_t  hp_buf[4];
     uint8_t           hp_stage;        /* 0=idle, 1=SETUP, 2=DATA_RDY, 3=DATA_IN, 4=STAT_RDY, 5=STAT_OUT */
     uint8_t           hp_ticks;
@@ -104,7 +112,9 @@ static struct {
     volatile uint16_t pend_ticks;
     volatile uint32_t isr_ticks;
     volatile uint8_t  last_sof_lo;     /* S_FRAME1 low byte for 1 ms frame pacing */
-    volatile uint16_t sof_stall_ticks; /* 100 us ticks with frozen S_FRAME1 -> babble/session recover */
+    volatile uint8_t  sof_synced;      /* 1 once S_FRAME1 advanced after start/unlock */
+    volatile uint32_t sof_t0;          /* fm1_ticks() captured when S_FRAME1 last advanced */
+    volatile uint16_t sof_stall_ticks; /* legacy counter (kept for struct stability) */
 
     /* USB-MIDI BPM clock OUT targets (only devices that advertise MIDI Streaming OUT) */
     s1h_midi_out_t    midi_out[S1H_MAX_MIDI_OUT];
@@ -114,6 +124,7 @@ static struct {
     volatile uint8_t  rt_w, rt_r;
     uint32_t          clk_acc;
     uint8_t           midi_tx_pend;
+    uint8_t           midi_tx_resume;
     uint8_t           midi_tx_idx;
     uint8_t           midi_tx_byte;
     uint8_t           midi_tx_ticks;
@@ -243,7 +254,8 @@ static void s1h_abort_active_eps(void) {
                 sie_wr(S_TXCSR1, 0u);
             }
         }
-        s1h.midi_tx_pend = 0u;
+        s1h.midi_tx_pend   = 0u;
+        s1h.midi_tx_resume = 0u;
     }
     if (s1h.hp_stage != 0u) {
         sie_wr(S_INDEX, 0u);
@@ -279,11 +291,14 @@ static void s1h_bus_unlock(bool was_run) {
         s1h.pending         = 0u;
         s1h.sweep_rem       = 0u;
         s1h.midi_tx_pend    = 0u;
+        s1h.midi_tx_resume  = 0u;
         s1h.hp_stage        = 0u;
         s1h.hp_req          = 0u;
         s1h.hp_done         = 0u;
         s1h.sof_stall_ticks = 0u;
         s1h.last_sof_lo     = (uint8_t)sie_rd(S_FRAME1); /* resync to SOF boundary (never start late near EOF2!) */
+        s1h.sof_t0          = fm1_ticks();
+        s1h.sof_synced      = 0u;
         s1h.hp_last_sof     = s1h.last_sof_lo;
         RING_PUBLISH();
         s1h.run = 1u;
@@ -336,6 +351,7 @@ static void s1h_remove_midi_port(uint8_t port) {
         }
     }
     s1h.midi_out_n = s1h_midi_active_count();
+    s1h.midi_tx_resume = 0u;
 }
 
 static void s1h_add_midi_out(const vuh_dev_t *dev, uint8_t addr, uint8_t port) {
@@ -630,6 +646,29 @@ static void s1h_hub_enumerate(uint8_t addr, uint8_t mps, uint8_t cfgval) {
     for (uint8_t p = 1u; p <= ports && s1h_sched.n < S1_MAX_CH; p++) (void)s1h_hub_port(p);
 }
 
+/* ---------------- ISR: USB frame budget helpers ---------------- */
+static inline uint32_t s1h_frame_us(void) {
+    return (uint32_t)(fm1_ticks() - s1h.sof_t0) / FM1_TICKS_PER_US;
+}
+
+static inline uint32_t s1h_ch_est_us(const s1_ch_cfg_t *c) {
+    /* Full-speed 12 Mbps worst-case (~0.9 us/byte incl. bit stuffing) + token/turnaround/hub margin */
+    return ((s1_frame_bytes_per_ms(c) + 12u) * 9u) / 10u + 35u;
+}
+
+static inline bool s1h_aux_can_start(void) {
+    if (s1h_sched.mode != S1_POLL_BULK_EMU) return true;
+    if (s1h_sched.n == 0u) return true; /* MIDI-only mode */
+    if (!s1h.sof_synced || s1h.sweep_rem != 0u) return false;
+    if ((uint8_t)sie_rd(S_FRAME1) != s1h.last_sof_lo) return false; /* new SOF arrived: audio sweep goes first */
+    return s1h_frame_us() <= S1H_AUX_START_US;
+}
+
+static inline bool s1h_aux_must_abort(void) {
+    if (s1h_sched.mode != S1_POLL_BULK_EMU || s1h_sched.n == 0u || !s1h.sof_synced) return false;
+    return (s1h_frame_us() >= S1H_AUX_ABORT_US) || ((uint8_t)sie_rd(S_FRAME1) != s1h.last_sof_lo);
+}
+
 /* ---------------- ISR: round-robin ISO IN on shared host EP4 ---------------- */
 static void s1h_issue(uint8_t idx) {
     const s1_ch_cfg_t *c = &s1h_sched.cfg[idx];
@@ -654,9 +693,15 @@ static void s1h_finish_and_next(void) {
     if (s1h_sched.n == 0u) return;
     uint8_t next = s1_sched_next(&s1h_sched);
     if (s1h_sched.mode == S1_POLL_BULK_EMU) {
-        /* Poll each channel at most once per 1 ms USB SOF frame */
+        /* Poll each channel at most once per 1 ms USB SOF frame, and never cross EOF1 */
         if (s1h.sweep_rem > 0u) s1h.sweep_rem--;
-        if (s1h.sweep_rem > 0u) s1h_issue(next);
+        if (s1h.sweep_rem > 0u &&
+            (uint8_t)sie_rd(S_FRAME1) == s1h.last_sof_lo &&
+            s1h_frame_us() + s1h_ch_est_us(&s1h_sched.cfg[next]) <= S1H_FRAME_BUDGET_US) {
+            s1h_issue(next);
+        } else {
+            s1h.sweep_rem = 0u;
+        }
     } else {
         s1h_issue(next);
     }
@@ -682,25 +727,35 @@ static void s1h_midi_tx_issue(uint8_t idx, uint8_t rt_byte) {
     s1h.midi_tx_pend  = 1u;
 }
 
-static void s1h_midi_tx_next_target(uint8_t start_idx, uint8_t rt_byte) {
+static uint8_t s1h_midi_find_next_target(uint8_t start_idx) {
     for (uint8_t i = start_idx; i < S1H_MAX_MIDI_OUT; i++) {
         if (s1h.midi_out[i].used && !s1h.midi_out[i].disabled && s1h.midi_out[i].ep_inited) {
-            s1h_midi_tx_issue(i, rt_byte);
-            return;
+            return i;
         }
     }
-    s1h.midi_tx_pend = 0u;
+    return S1H_MAX_MIDI_OUT;
+}
+
+static void s1h_midi_tx_next_target(uint8_t start_idx, uint8_t rt_byte) {
+    uint8_t nxt = s1h_midi_find_next_target(start_idx);
+    if (nxt < S1H_MAX_MIDI_OUT) {
+        s1h_midi_tx_issue(nxt, rt_byte);
+        return;
+    }
+    s1h.midi_tx_pend   = 0u;
+    s1h.midi_tx_resume = 0u;
 }
 
 /* Poll/advance safe USB-MIDI clock TX ONLY in idle bus gaps between audio sweeps */
 static bool s1h_midi_isr_service(void) {
     /* 1. Generate continuous 24 PPQN MIDI Clock (0xF8) whenever MIDI CLK is ON,
-     *    so connected synths/loopers track BPM live even while transport is stopped. */
+     *    so connected synths/loopers track BPM live even while transport is stopped.
+     *    At 20 kHz ISR rate: 20000 * bpm / 50000 = 24 * bpm / 60 Hz. */
     if (s1h.midi_clk_on && s1h.midi_out_n > 0u) {
         uint16_t bpm = g_s1_mixer.bpm;
         if (bpm < S1_BPM_MIN) bpm = S1_BPM_MIN;
         if (bpm > S1_BPM_MAX) bpm = S1_BPM_MAX;
-        s1h.clk_acc += (uint32_t)bpm * 2u;
+        s1h.clk_acc += (uint32_t)bpm;
         if (s1h.clk_acc >= 50000u) {
             s1h.clk_acc -= 50000u;
             s1h_midi_queue_rt(0xF8u);
@@ -715,40 +770,69 @@ static bool s1h_midi_isr_service(void) {
         sie_wr(S_INDEX, m->host_ep);
         uint32_t csr = sie_rd(S_TXCSR1);
         m->last_csr = (uint8_t)csr;
+        bool done_tx = false;
         if (csr & 0x20u) { /* RxStall -> quarantine cleanly */
             sie_wr(S_TXCSR1, 0x08u);
             sie_wr(S_TXCSR1, 0u);
             m->errs = 3u;
             m->disabled = 1u;
-            s1h_midi_tx_next_target((uint8_t)(s1h.midi_tx_idx + 1u), s1h.midi_tx_byte);
+            done_tx = true;
         } else if (csr & 0x84u) { /* Error (0x04) / NAKTimeout (0x80) */
             sie_wr(S_TXCSR1, 0x08u);
             sie_wr(S_TXCSR1, 0u);
             if (++m->errs >= 3u) m->disabled = 1u;
-            s1h_midi_tx_next_target((uint8_t)(s1h.midi_tx_idx + 1u), s1h.midi_tx_byte);
+            done_tx = true;
         } else if (!(csr & 0x03u)) { /* TxPktRdy & FIFONotEmpty both clear -> ACKed! */
             m->errs = 0u;
             m->sent++;
-            s1h_midi_tx_next_target((uint8_t)(s1h.midi_tx_idx + 1u), s1h.midi_tx_byte);
-        } else if (++s1h.midi_tx_ticks >= 25u) {
-            /* 2.5 ms timeout: abort cleanly and quarantine after 3 failures */
-            sie_wr(S_TXCSR1, 0x08u);
-            sie_wr(S_TXCSR1, 0u);
-            if (++m->errs >= 3u) m->disabled = 1u;
-            s1h_midi_tx_next_target((uint8_t)(s1h.midi_tx_idx + 1u), s1h.midi_tx_byte);
+            done_tx = true;
+        } else {
+            bool eof_abort = s1h_aux_must_abort();
+            if (eof_abort || ++s1h.midi_tx_ticks >= 50u) {
+                /* EOF1 guard or 2.5 ms timeout: abort cleanly and quarantine after 3 non-EOF failures */
+                sie_wr(S_TXCSR1, 0x08u);
+                sie_wr(S_TXCSR1, 0u);
+                if (!eof_abort && ++m->errs >= 3u) m->disabled = 1u;
+                done_tx = true;
+            }
+        }
+        if (done_tx) {
+            uint8_t nxt = s1h_midi_find_next_target((uint8_t)(s1h.midi_tx_idx + 1u));
+            if (nxt < S1H_MAX_MIDI_OUT) {
+                if (s1h_aux_can_start()) {
+                    s1h_midi_tx_issue(nxt, s1h.midi_tx_byte);
+                    return true;
+                }
+                s1h.midi_tx_pend   = 0u;
+                s1h.midi_tx_idx    = nxt;
+                s1h.midi_tx_resume = 1u;
+                return false; /* yield immediately so a new SOF audio sweep can start */
+            }
+            s1h.midi_tx_pend   = 0u;
+            s1h.midi_tx_resume = 0u;
+            return false;
         }
         return true;
     }
 
-    /* 3. Only start a fresh MIDI TX when audio RX & hub EP0 are idle, not near SOF, and not pausing */
-    if (!s1h.pause_req && !s1h.pending && s1h.hp_stage == 0u &&
-        (s1h_sched.mode != S1_POLL_BULK_EMU || (s1h.sweep_rem == 0u && s1h.sof_stall_ticks <= 3u)) &&
-        s1h.rt_r != s1h.rt_w) {
-        uint8_t rt = s1h.rt_q[s1h.rt_r];
-        s1h.rt_r = (uint8_t)((s1h.rt_r + 1u) & 7u);
-        if (s1h.midi_clk_on && s1h.midi_out_n > 0u) {
-            s1h_midi_tx_next_target(0u, rt);
-            return s1h.midi_tx_pend != 0u;
+    /* 3. Only start/resume MIDI TX when audio RX & hub EP0 are idle, within frame budget, and not pausing */
+    if (!s1h.pause_req && !s1h.pending && s1h.hp_stage == 0u && s1h_aux_can_start()) {
+        if (s1h.midi_tx_resume) {
+            s1h.midi_tx_resume = 0u;
+            if (s1h.midi_clk_on && s1h.midi_out_n > 0u) {
+                uint8_t nxt = s1h_midi_find_next_target(s1h.midi_tx_idx);
+                if (nxt < S1H_MAX_MIDI_OUT) {
+                    s1h_midi_tx_issue(nxt, s1h.midi_tx_byte);
+                    return true;
+                }
+            }
+        } else if (s1h.rt_r != s1h.rt_w) {
+            uint8_t rt = s1h.rt_q[s1h.rt_r];
+            s1h.rt_r = (uint8_t)((s1h.rt_r + 1u) & 7u);
+            if (s1h.midi_clk_on && s1h.midi_out_n > 0u) {
+                s1h_midi_tx_next_target(0u, rt);
+                return s1h.midi_tx_pend != 0u;
+            }
         }
     }
     return false;
@@ -759,7 +843,7 @@ static bool s1h_hub_poll_isr_service(void) {
     if (s1h.hp_stage == 1u || s1h.hp_stage == 3u || s1h.hp_stage == 5u) {
         sie_wr(S_INDEX, 0u);
         uint32_t v = sie_rd(S_CSR0);
-        if ((v & 0x14u) || ++s1h.hp_ticks >= 12u) {
+        if (v & 0x14u) {
             sie_wr(S_CSR0, 0u);
             s1h.hp_stage = 0u;
             s1h.hp_req   = 0u;
@@ -772,9 +856,7 @@ static bool s1h_hub_poll_isr_service(void) {
                 s1h.hp_stage = 2u;
                 return false;
             }
-            return true;
-        }
-        if (s1h.hp_stage == 3u) {
+        } else if (s1h.hp_stage == 3u) {
             if (v & 0x01u) {
                 uint32_t n = sie_rd(S_COUNT0);
                 fm1_usb_rx_sync();
@@ -790,22 +872,30 @@ static bool s1h_hub_poll_isr_service(void) {
                 }
                 return false;
             }
-            return true;
+        } else {
+            /* hp_stage == 5: STATUS OUT */
+            if (!(v & 0x02u)) {
+                s1h.hp_stage = 0u;
+                s1h.hp_req   = 0u;
+                RING_PUBLISH();
+                s1h.hp_done  = 1u;
+                return false;
+            }
         }
-        /* hp_stage == 5: STATUS OUT */
-        if (!(v & 0x02u)) {
+        bool eof_abort = s1h_aux_must_abort();
+        if (eof_abort || ++s1h.hp_ticks >= 24u) {
+            sie_wr(S_CSR0, 0u);
             s1h.hp_stage = 0u;
             s1h.hp_req   = 0u;
             RING_PUBLISH();
-            s1h.hp_done  = 1u;
+            s1h.hp_done  = eof_abort ? 3u : 2u;
             return false;
         }
         return true;
     }
 
-    if (!s1h.pause_req && !s1h.pending && !s1h.midi_tx_pend &&
-        (s1h.hp_req || s1h.hp_stage == 2u || s1h.hp_stage == 4u) &&
-        (s1h_sched.mode != S1_POLL_BULK_EMU || (s1h.sweep_rem == 0u && s1h.sof_stall_ticks <= 3u))) {
+    if (!s1h.pause_req && !s1h.pending && !s1h.midi_tx_pend && !s1h.midi_tx_resume &&
+        (s1h.hp_req || s1h.hp_stage == 2u || s1h.hp_stage == 4u) && s1h_aux_can_start()) {
         uint8_t cur_sof = (s1h_sched.mode == S1_POLL_BULK_EMU) ? s1h.last_sof_lo : (uint8_t)sie_rd(S_FRAME1);
         if (s1h.hp_last_sof == cur_sof) return false;
         if (s1h.hp_req && s1h.hp_stage == 0u) {
@@ -849,7 +939,7 @@ static bool s1h_hub_poll_isr_service(void) {
     return false;
 }
 
-/* TIMER5 (10 kHz) */
+/* TIMER5 (20 kHz) */
 static void s1h_isr_poll(void) {
     if (!s1h.on || !s1h.run) return;
 
@@ -874,7 +964,7 @@ static void s1h_isr_poll(void) {
     if (s1h_sched.n == 0u && s1h.midi_out_n == 0u) return;
     s1h.isr_ticks++;
     if (!fm1_usb_line()) {
-        if (++s1h.line_idle >= 160u) { s1h.run = 0u; s1h.fault = 1u; }   /* ~16 ms of SE0: unplugged */
+        if (++s1h.line_idle >= S1H_LINE_IDLE_TK) { s1h.run = 0u; s1h.fault = 1u; }   /* ~16 ms of SE0: unplugged */
         return;
     }
     s1h.line_idle = 0u;
@@ -889,11 +979,13 @@ static void s1h_isr_poll(void) {
         uint8_t fno = (uint8_t)sie_rd(S_FRAME1);
         if (fno != s1h.last_sof_lo) {
             s1h.last_sof_lo     = fno;
+            s1h.sof_t0          = fm1_ticks();
+            s1h.sof_synced      = 1u;
             s1h.sof_stall_ticks = 0u;
             s1h_sched.cur       = s1_sched_first(&s1h_sched);
             s1h.sweep_rem       = s1h_sched.n;
         } else {
-            if (++s1h.sof_stall_ticks >= 250u) { /* ~25 ms with frozen S_FRAME1 -> babble/session drop */
+            if (s1h_frame_us() >= S1H_SOF_STALL_US) { /* ~25 ms with frozen S_FRAME1 -> babble/session drop */
                 s1h.run   = 0u;
                 s1h.fault = 2u;
                 RING_PUBLISH();
@@ -960,7 +1052,22 @@ static void s1h_isr_poll(void) {
             s1h_finish_and_next();
             continue;
         }
-        if (++s1h.pend_ticks >= S1H_TXN_TIMEOUT_TK) {
+        if (s1h_sched.mode == S1_POLL_BULK_EMU) {
+            bool eof_hit = (s1h_frame_us() >= S1H_FRAME_ABORT_US) || ((uint8_t)sie_rd(S_FRAME1) != s1h.last_sof_lo);
+            if (eof_hit || ++s1h.pend_ticks >= 16u) {
+                s1_on_error(&s1h_sched, idx, S1_ERR_TIMEOUT);
+                if (!s1h.hotplug_busy && s1h_sched.st[idx].consec_errs >= S1H_DEAD_ERR_THRESH) s1h.dead_ch_mask |= (uint8_t)(1u << idx);
+                sie_wr(S_RXCSR1, 0u);                            /* drop ReqPkt */
+                sie_wr(S_RXCSR1, 0x10u);
+                if (eof_hit) {
+                    s1h.pending   = 0u;
+                    s1h.sweep_rem = 0u;
+                    return;
+                }
+                s1h_finish_and_next();
+                continue;
+            }
+        } else if (++s1h.pend_ticks >= S1H_TXN_TIMEOUT_TK) {
             s1_on_error(&s1h_sched, idx, S1_ERR_TIMEOUT);
             if (!s1h.hotplug_busy && s1h_sched.st[idx].consec_errs >= S1H_DEAD_ERR_THRESH) s1h.dead_ch_mask |= (uint8_t)(1u << idx);
             sie_wr(S_RXCSR1, 0u);                                /* drop ReqPkt */
@@ -1003,6 +1110,7 @@ static void s1h_configure_streaming_eps(bool reset_stats) {
     s1h.pending       = 0u;
     s1h.sweep_rem     = 0u;
     s1h.midi_tx_pend  = 0u;
+    s1h.midi_tx_resume = 0u;
     s1h.hp_stage      = 0u;
     s1h.hp_req        = 0u;
     s1h.hp_done       = 0u;
@@ -1010,6 +1118,8 @@ static void s1h_configure_streaming_eps(bool reset_stats) {
     s1h.rt_r          = s1h.rt_w;
     s1h.clk_acc       = 0u;
     s1h.last_sof_lo     = (uint8_t)sie_rd(S_FRAME1);
+    s1h.sof_t0          = fm1_ticks();
+    s1h.sof_synced      = 0u;
     s1h.hp_last_sof     = s1h.last_sof_lo;
     s1h.sof_stall_ticks = 0u;
     s1h.line_idle       = 0u;
@@ -1041,7 +1151,8 @@ static void s1h_handle_hub_change(uint8_t chg_bits) {
             s1h.hub_ctl_errs++;
             s1_diag_log(&g_s1_diag, fm1_ms, "HUB CTL ERR %d (%u)", gr, (unsigned)s1h.hub_ctl_errs);
             if (s1h.hub_ctl_errs >= 4u) {
-                s1h.hub_ctl_errs = 0u;
+                s1h.hub_ctl_errs    = 0u;
+                s1h.hub_soft_aborts = 0u;
                 s1h.run   = 0u;
                 s1h.fault = 3u;
                 RING_PUBLISH();
@@ -1051,7 +1162,8 @@ static void s1h_handle_hub_change(uint8_t chg_bits) {
             }
             continue;
         }
-        s1h.hub_ctl_errs = 0u;
+        s1h.hub_ctl_errs    = 0u;
+        s1h.hub_soft_aborts = 0u;
         s1_diag_record_port(&g_s1_diag, p, b);
         if (b[2] & 1u) (void)s1h_ctl(addr, 0x23u, 1u, 16u, p, 0u, NULL, mps); /* C_PORT_CONNECTION */
         if (b[2] & 2u) (void)s1h_ctl(addr, 0x23u, 1u, 17u, p, 0u, NULL, mps); /* C_PORT_ENABLE */
@@ -1129,7 +1241,8 @@ static void s1h_host_up(void) {
     sie_wr(S1H_S_DEVCTL, 0x03u);                                 /* session + host request */
     s1h.seen = 0u;
     s1h.line_idle = 0u;
-    s1h.hub_ctl_errs = 0u;
+    s1h.hub_ctl_errs    = 0u;
+    s1h.hub_soft_aborts = 0u;
     s1h.root_retries = 0u;
 }
 
@@ -1143,8 +1256,9 @@ static void s1h_enumerate_all(void) {
     s1h.hub_ports     = 0u;
     s1h.pause_req     = 0u;
     s1h.dead_ch_mask  = 0u;
-    s1h.port_rej_mask = 0u;
-    s1h.hub_ctl_errs  = 0u;
+    s1h.port_rej_mask   = 0u;
+    s1h.hub_ctl_errs    = 0u;
+    s1h.hub_soft_aborts = 0u;
     memset(s1h.port_retry_cnt, 0, sizeof(s1h.port_retry_cnt));
     memset(s1h.port_retry_ms, 0, sizeof(s1h.port_retry_ms));
     s1h.probed        = 0u;
@@ -1278,8 +1392,12 @@ static void s1h_set_mode(s1_poll_mode_t m) {
     if (was) {
         s1h.pending         = 0u;
         s1h.sweep_rem       = 0u;
+        s1h.midi_tx_pend    = 0u;
+        s1h.midi_tx_resume  = 0u;
         s1h.sof_stall_ticks = 0u;
         s1h.last_sof_lo     = (uint8_t)sie_rd(S_FRAME1);
+        s1h.sof_t0          = fm1_ticks();
+        s1h.sof_synced      = 0u;
         s1h.tr_n        = 0u;
         s1h.tr_logged   = 0u;
         sie_wr(S_INDEX, 4u);
@@ -1454,7 +1572,8 @@ static void s1h_task(uint32_t now) {
             uint8_t b[4] = { s1h.hp_buf[0], s1h.hp_buf[1], s1h.hp_buf[2], s1h.hp_buf[3] };
             s1h.hp_done  = 0u;
             if (done == 1u) {
-                s1h.hub_ctl_errs = 0u;
+                s1h.hub_ctl_errs    = 0u;
+                s1h.hub_soft_aborts = 0u;
                 bool conn    = ((b[0] & 0x01u) != 0u) && ((b[1] & 0x02u) == 0u);
                 bool enabled = ((b[0] & 0x02u) != 0u);
                 bool had     = (s1_sched_find_port(&s1h_sched, p) >= 0) || s1h_has_midi_port(p);
@@ -1470,11 +1589,23 @@ static void s1h_task(uint32_t now) {
                            (!had && conn && !rej && (p >= 8u || (int32_t)(now - s1h.port_retry_ms[p]) >= 0))) {
                     s1h_handle_hub_change((uint8_t)(1u << p));
                 }
+            } else if (done == 3u) {
+                s1h.hub_soft_aborts++;
+                if (s1h.hub_soft_aborts >= 16u) {
+                    s1h.hub_soft_aborts = 0u;
+                    s1h.hub_ctl_errs    = 0u;
+                    s1h.run   = 0u;
+                    s1h.fault = 3u;
+                    RING_PUBLISH();
+                    s1_diag_log(&g_s1_diag, now, "HUB POLL DEFER RECOVER");
+                    return;
+                }
             } else {
                 s1h.hub_ctl_errs++;
                 s1_diag_log(&g_s1_diag, now, "HUB CTL ERR -1 (%u)", (unsigned)s1h.hub_ctl_errs);
                 if (s1h.hub_ctl_errs >= 4u) {
-                    s1h.hub_ctl_errs = 0u;
+                    s1h.hub_ctl_errs    = 0u;
+                    s1h.hub_soft_aborts = 0u;
                     s1h.run   = 0u;
                     s1h.fault = 3u;
                     RING_PUBLISH();
@@ -1540,7 +1671,8 @@ static void s1h_task(uint32_t now) {
             uint8_t b[4];
             int gr = s1h_ctl(s1h.hub_addr, 0xA3u, 0u, 0u, p, 4u, b, s1h.hub_mps);
             if (gr >= 4) {
-                s1h.hub_ctl_errs = 0u;
+                s1h.hub_ctl_errs    = 0u;
+                s1h.hub_soft_aborts = 0u;
                 bool conn = ((b[0] & 0x01u) != 0u) && ((b[1] & 0x02u) == 0u);
                 if (!conn) {
                     if (p < 8u) {
@@ -1556,7 +1688,8 @@ static void s1h_task(uint32_t now) {
                 s1h.hub_ctl_errs++;
                 s1_diag_log(&g_s1_diag, now, "HUB CTL ERR %d (%u)", gr, (unsigned)s1h.hub_ctl_errs);
                 if (s1h.hub_ctl_errs >= 4u) {
-                    s1h.hub_ctl_errs = 0u;
+                    s1h.hub_ctl_errs    = 0u;
+                    s1h.hub_soft_aborts = 0u;
                     s1h.run   = 0u;
                     s1h.fault = 3u;
                     RING_PUBLISH();
