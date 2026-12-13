@@ -98,7 +98,8 @@ function handleTransportStatus(text, mode) {
   const pill = $('conn-status');
   if (pill) {
     pill.textContent = text;
-    pill.className = mode === 'DISCONNECTED' ? 'pill' : 'pill ok';
+    if (mode !== 'DISCONNECTED') pill.className = 'pill ok';
+    else pill.className = /reconnect|waiting|connecting/i.test(text) ? 'pill warn' : 'pill';
   }
   const bleBtn = $('btn-connect-ble');
   if (bleBtn) bleBtn.classList.toggle('active', mode === 'BLE');
@@ -1465,6 +1466,10 @@ function wireStaticControls() {
   $('btn-connect-ws').onclick = () => transport.connectWebSocket();
   $('btn-connect-midi').onclick = () => transport.connectWebMidi();
   $('btn-connect-ble').onclick = () => transport.connectBleMidi();
+  window.addEventListener('online', () => transport.pokeReconnect());
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) transport.pokeReconnect();
+  });
   $('btn-wifi-open').onclick = () => {
     populateMidiPortSelectors();
     $('modal-wifi').classList.remove('hidden');

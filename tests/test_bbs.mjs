@@ -29,7 +29,7 @@ import {
   sysexEncode,
   verifyPacketCrc,
 } from '../bbs/src/protocol.js';
-import { bleMidiDecodePacket, bleMidiEncodeSysex } from '../bbs/src/io.js';
+import { Fm1Transport, bleMidiDecodePacket, bleMidiEncodeSysex } from '../bbs/src/io.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -232,6 +232,152 @@ assert.equal(formatFxParam(0, 0, 255), '100%');
   assert.deepEqual(m1.tuner, { ch: 0, voiced: true, midi: 69, cents: -2 });
   const m2 = parseMetersPacket(mkMeters(0x04, 1, 1, 69, -2)); // vocCh = 0 suppresses tuner
   assert.ok(m2 && m2.tuner === null);
+}
+
+// 6c. Fm1Transport auto-reconnect, silence watchdog & mode-switch cancellation
+{
+  const origWs = globalThis.WebSocket;
+  const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const sockets = [];
+  class MockWs {
+    static OPEN = 1;
+    static CLOSED = 3;
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      this.sent = [];
+      this.closed = false;
+      sockets.push(this);
+    }
+    send(b) { this.sent.push(b); }
+    close() { this.closed = true; this.readyState = 3; }
+  }
+  const createMockBle = () => {
+    let connectCalls = 0;
+    const devListeners = {};
+    const charObj = {
+      addEventListener() {},
+      async startNotifications() {},
+    };
+    const dev = {
+      name: 'SUM-1 BLE',
+      listeners: devListeners,
+      addEventListener(ev, fn) { (devListeners[ev] ||= []).push(fn); },
+      removeEventListener(ev, fn) {
+        if (devListeners[ev]) devListeners[ev] = devListeners[ev].filter((x) => x !== fn);
+      },
+      gatt: {
+        connected: false,
+        async connect() {
+          connectCalls++;
+          this.connected = true;
+          return {
+            async getPrimaryService() {
+              return { async getCharacteristic() { return charObj; } };
+            },
+          };
+        },
+        disconnect() { this.connected = false; },
+      },
+    };
+    return {
+      dev,
+      getConnectCalls: () => connectCalls,
+      fireDisconnect() {
+        dev.gatt.connected = false;
+        for (const fn of [...(devListeners.gattserverdisconnected || [])]) fn();
+      },
+    };
+  };
+
+  const bleMock = createMockBle();
+  let t;
+  try {
+    globalThis.WebSocket = MockWs;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        bluetooth: {
+          async requestDevice() { return bleMock.dev; },
+        },
+      },
+    });
+
+    const statuses = [];
+    const connects = [];
+    t = new Fm1Transport(null, (txt, mode) => statuses.push({ txt, mode }), (m, rec) => connects.push({ m, rec }));
+
+    // A. WS drop auto-reconnects when preferredMode === 'WS'
+    t.connectWebSocket('ws://192.168.4.1/ws');
+    assert.equal(sockets.length, 1);
+    sockets[0].readyState = 1;
+    sockets[0].onopen();
+    assert.equal(t.mode, 'WS');
+    assert.equal(t.preferredMode, 'WS');
+    assert.deepEqual(connects[0], { m: 'WS', rec: false });
+
+    t.wsRetryMs = 20;
+    sockets[0].onclose();
+    assert.equal(t.mode, 'DISCONNECTED');
+    assert.ok(statuses.some((s) => /reconnecting/i.test(s.txt)));
+    await sleep(45);
+    assert.equal(sockets.length, 2);
+    sockets[1].readyState = 1;
+    sockets[1].onopen();
+    assert.deepEqual(connects[1], { m: 'WS', rec: true });
+
+    // B. WS silence watchdog sends PING at >=3s and force-reconnects at >=5s
+    const sentBefore = sockets[1].sent.length;
+    t.lastRxMs = Date.now() - 3200;
+    t.checkWsWatchdog();
+    assert.equal(sockets[1].sent.length, sentBefore + 1);
+    assert.equal(t.wsPingSent, true);
+    t.lastRxMs = Date.now() - 5200;
+    t.checkWsWatchdog();
+    assert.equal(sockets[1].closed, true);
+    assert.equal(t.mode, 'DISCONNECTED');
+    assert.ok(t.wsRetryTimer !== null);
+
+    // C. Switching to BLE cancels pending WS reconnect and prevents WS takeover
+    const bleOk = await t.connectBleMidi();
+    assert.equal(bleOk, true);
+    assert.equal(t.preferredMode, 'BLE');
+    assert.equal(t.mode, 'BLE');
+    assert.equal(t.wsRetryTimer, null);
+    const sockCountAfterBle = sockets.length;
+    await sleep(600);
+    assert.equal(sockets.length, sockCountAfterBle);
+
+    // D. BLE unexpected drop auto-reconnects; manual disconnect stops retries
+    t.bleRetryMs = 20;
+    bleMock.fireDisconnect();
+    assert.equal(t.mode, 'DISCONNECTED');
+    assert.equal(t.preferredMode, 'BLE');
+    assert.ok(t.bleRetryTimer !== null);
+    await sleep(45);
+    assert.equal(bleMock.getConnectCalls(), 2);
+    assert.equal(t.mode, 'BLE');
+    assert.deepEqual(connects[connects.length - 1], { m: 'BLE', rec: true });
+
+    const callsBeforeManualOff = bleMock.getConnectCalls();
+    const offRes = await t.connectBleMidi();
+    assert.equal(offRes, false);
+    assert.equal(t.preferredMode, null);
+    assert.equal(t.mode, 'DISCONNECTED');
+    assert.equal(t.bleRetryTimer, null);
+    await sleep(45);
+    assert.equal(bleMock.getConnectCalls(), callsBeforeManualOff);
+  } finally {
+    if (t) {
+      t.stopWs();
+      t.disconnectBleMidi(false);
+      t.stopWebMidi();
+    }
+    globalThis.WebSocket = origWs;
+    if (origNavDesc) Object.defineProperty(globalThis, 'navigator', origNavDesc);
+    else delete globalThis.navigator;
+  }
 }
 
 // 7. Packed BBS bundle validation

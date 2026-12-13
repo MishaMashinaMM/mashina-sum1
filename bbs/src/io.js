@@ -101,6 +101,10 @@ export class Fm1Transport {
     this.wsUrl = null;
     this.wsWasOpen = false;
     this.wsRetryTimer = null;
+    this.wsRetryMs = 1000;
+    this.wsWatchdogTimer = null;
+    this.wsPingSent = false;
+    this.lastRxMs = 0;
     this.midiAccess = null;
     this.midiOut = null;
     this.midiIn = null;
@@ -112,52 +116,149 @@ export class Fm1Transport {
     this.bleChunkMax = 180;
     this.bleTxBusy = false;
     this.bleUrgentQ = [];
+    this.bleRetryTimer = null;
+    this.bleRetryMs = 1500;
+    this.bleWasOpen = false;
+    this.bleConnecting = false;
+    this.bleBoundDevice = null;
+    this.bleDisconnectHandler = null;
     this.bleRxState = { inSysex: false, sysex: [], rs: 0, msg: [], need: 0 };
     this.rxCount = 0;
     this.txCount = 0;
     this.mode = 'DISCONNECTED';
+    this.preferredMode = null;
   }
 
   emitStatus(text) {
     if (this.onStatus) this.onStatus(text, this.mode);
   }
 
-  connectWebSocket(url) {
-    try {
-      clearTimeout(this.wsRetryTimer);
+  stopWsWatchdog() {
+    clearInterval(this.wsWatchdogTimer);
+    this.wsWatchdogTimer = null;
+    this.wsPingSent = false;
+  }
+
+  stopWs() {
+    clearTimeout(this.wsRetryTimer);
+    this.wsRetryTimer = null;
+    this.stopWsWatchdog();
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
+      ws.onopen = null;
+      ws.onclose = null;
+      ws.onerror = null;
+      ws.onmessage = null;
+      try { ws.close(); } catch {}
+    }
+  }
+
+  stopWebMidi() {
+    clearTimeout(this.midiRebindTimer);
+    this.midiRebindTimer = null;
+    for (const prev of this.midiIns) prev.onmidimessage = null;
+    this.midiOut = null;
+    this.midiIn = null;
+    this.midiIns = [];
+  }
+
+  stopOtherTransports(nextMode) {
+    if (nextMode !== 'WS') this.stopWs();
+    if (nextMode !== 'BLE') this.disconnectBleMidi(false);
+    if (nextMode !== 'WEBMIDI') this.stopWebMidi();
+    if (this.mode !== nextMode && this.mode !== 'DISCONNECTED') {
+      this.mode = 'DISCONNECTED';
+    }
+  }
+
+  scheduleWsReconnect(overrideMs = null) {
+    if (this.preferredMode !== 'WS') return;
+    clearTimeout(this.wsRetryTimer);
+    const delay = overrideMs != null ? overrideMs : this.wsRetryMs;
+    if (overrideMs == null) {
+      this.wsRetryMs = Math.min(5000, this.wsRetryMs * 2);
+    }
+    this.wsRetryTimer = setTimeout(() => {
       this.wsRetryTimer = null;
-      if (this.ws) {
-        this.ws.onclose = null;
-        this.ws.close();
-      }
+      if (this.preferredMode === 'WS') this.connectWebSocket(this.wsUrl, true);
+    }, delay);
+  }
+
+  checkWsWatchdog() {
+    if (this.mode !== 'WS' || this.preferredMode !== 'WS' || !this.ws) {
+      this.stopWsWatchdog();
+      return;
+    }
+    const idle = Date.now() - this.lastRxMs;
+    if (idle >= 5000) {
+      this.stopWs();
+      this.mode = 'DISCONNECTED';
+      this.emitStatus('WS Stalled — reconnecting...');
+      this.wsRetryMs = 1000;
+      this.scheduleWsReconnect(500);
+    } else if (idle >= 3000 && !this.wsPingSent) {
+      this.wsPingSent = true;
+      this.sendPing();
+    }
+  }
+
+  startWsWatchdog() {
+    this.stopWsWatchdog();
+    this.wsWatchdogTimer = setInterval(() => this.checkWsWatchdog(), 1000);
+  }
+
+  connectWebSocket(url, isAuto = false) {
+    if (isAuto && this.preferredMode !== 'WS') return;
+    if (!isAuto) {
+      this.preferredMode = 'WS';
+      this.wsRetryMs = 1000;
+      this.stopOtherTransports('WS');
+    }
+    this.stopWs();
+    try {
       const proto = (typeof location !== 'undefined' && location.protocol === 'https:') ? 'wss' : 'ws';
       const host = (typeof location !== 'undefined' && location.host) ? location.host : '192.168.4.1';
       const wsUrl = url || this.wsUrl || `${proto}://${host}/ws`;
       this.wsUrl = wsUrl;
+      if (!isAuto && this.mode === 'DISCONNECTED') {
+        this.emitStatus('Connecting Wi-Fi WS...');
+      }
       const ws = new WebSocket(wsUrl);
       ws.binaryType = 'arraybuffer';
+      this.ws = ws;
       ws.onopen = () => {
+        if (this.ws !== ws) return;
+        if (this.preferredMode !== 'WS') {
+          this.stopWs();
+          return;
+        }
         const reconnected = this.wsWasOpen;
         this.wsWasOpen = true;
+        this.wsRetryMs = 1000;
+        this.wsPingSent = false;
+        this.lastRxMs = Date.now();
         this.mode = 'WS';
         this.emitStatus('Wi-Fi WS Connected');
         this.sendSyncReq();
+        this.startWsWatchdog();
         if (this.onConnect) this.onConnect('WS', reconnected);
       };
       ws.onclose = () => {
-        if (this.mode === 'WS') {
-          this.mode = 'DISCONNECTED';
+        if (this.ws !== ws) return;
+        this.stopWsWatchdog();
+        this.ws = null;
+        if (this.mode === 'WS') this.mode = 'DISCONNECTED';
+        if (this.preferredMode === 'WS') {
           this.emitStatus('WS Disconnected — reconnecting...');
-        }
-        if (this.wsWasOpen && this.mode !== 'WEBMIDI' && this.mode !== 'BLE') {
-          clearTimeout(this.wsRetryTimer);
-          this.wsRetryTimer = setTimeout(() => {
-            if (this.mode !== 'WEBMIDI' && this.mode !== 'BLE') this.connectWebSocket(this.wsUrl);
-          }, 2000);
+          this.scheduleWsReconnect();
         }
       };
       ws.onerror = () => {};
       ws.onmessage = (ev) => {
+        if (this.ws !== ws) return;
+        this.lastRxMs = Date.now();
+        this.wsPingSent = false;
         if (ev.data instanceof ArrayBuffer) {
           const u8 = new Uint8Array(ev.data);
           this.rxCount++;
@@ -165,8 +266,9 @@ export class Fm1Transport {
           if (pkt && this.onPacket) this.onPacket(pkt);
         }
       };
-      this.ws = ws;
-    } catch {}
+    } catch {
+      if (this.preferredMode === 'WS') this.scheduleWsReconnect();
+    }
   }
 
   listMidiPorts() {
@@ -179,6 +281,7 @@ export class Fm1Transport {
   }
 
   async bindMidiPorts(outputs, inputs) {
+    if (this.preferredMode !== 'WEBMIDI') return false;
     for (const prev of this.midiIns) prev.onmidimessage = null;
     this.midiOut = outputs[0] || null;
     this.midiIns = inputs;
@@ -210,6 +313,8 @@ export class Fm1Transport {
 
   async selectMidiPorts(outId, inId) {
     if (!this.midiAccess) return this.connectWebMidi();
+    this.preferredMode = 'WEBMIDI';
+    this.stopOtherTransports('WEBMIDI');
     const allOut = Array.from(this.midiAccess.outputs.values());
     const allIn = Array.from(this.midiAccess.inputs.values());
     const selOut = outId === '__none__' ? [] : allOut.filter((p) => p.id === outId);
@@ -235,6 +340,9 @@ export class Fm1Transport {
         return false;
       }
     }
+
+    this.preferredMode = 'WEBMIDI';
+    this.stopOtherTransports('WEBMIDI');
 
     const isThrough = (name) => (name || '').toLowerCase().includes('midi through');
     const isSum1Port = (name) => {
@@ -262,9 +370,9 @@ export class Fm1Transport {
         this.midiIn = this.midiIns[0] || null;
         if (!this.midiOut && !this.midiIns.length && this.mode === 'WEBMIDI') {
           this.mode = 'DISCONNECTED';
-          this.emitStatus('USB MIDI Disconnected');
+          this.emitStatus(this.preferredMode === 'WEBMIDI' ? 'USB MIDI Disconnected — waiting...' : 'USB MIDI Disconnected');
         }
-      } else if (p.state === 'connected' && this.mode !== 'WS' && this.mode !== 'BLE' && !isThrough(p.name)) {
+      } else if (p.state === 'connected' && this.preferredMode === 'WEBMIDI' && !isThrough(p.name)) {
         const missing = (p.type === 'output' && (!this.midiOut || this.midiOut.state === 'disconnected')) ||
                         (p.type === 'input' && !this.midiIns.some((x) => x.id === p.id));
         if (missing || this.mode === 'DISCONNECTED') {
@@ -277,24 +385,88 @@ export class Fm1Transport {
     return autoBind();
   }
 
-  disconnectBleMidi() {
+  disconnectBleMidi(emit = true) {
+    clearTimeout(this.bleRetryTimer);
+    this.bleRetryTimer = null;
     this.bleUrgentQ = [];
     this.bleTxBusy = false;
+    this.bleConnecting = false;
+    this.bleWasOpen = false;
+    if (this.bleBoundDevice && this.bleDisconnectHandler) {
+      try { this.bleBoundDevice.removeEventListener('gattserverdisconnected', this.bleDisconnectHandler); } catch {}
+    }
+    this.bleBoundDevice = null;
+    this.bleDisconnectHandler = null;
     const dev = this.bleDevice;
     this.bleChar = null;
     this.bleDevice = null;
     if (dev?.gatt?.connected) {
       try { dev.gatt.disconnect(); } catch {}
     }
-    if (this.mode === 'BLE') {
+    if (emit && this.mode === 'BLE') {
       this.mode = 'DISCONNECTED';
       this.emitStatus('BLE-MIDI Disconnected');
     }
   }
 
+  async attachBleDevice(device, reconnected) {
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(BLE_MIDI_SVC);
+    const ch = await service.getCharacteristic(BLE_MIDI_CHAR);
+    ch.addEventListener('characteristicvaluechanged', (ev) => {
+      this.lastRxMs = Date.now();
+      const v = ev.target?.value;
+      if (!v) return;
+      const u8 = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+      const msgs = bleMidiDecodePacket(u8, this.bleRxState);
+      for (const m of msgs) this.handleMidiIn(m);
+    });
+    await ch.startNotifications();
+    if (this.preferredMode !== 'BLE' || this.bleDevice !== device) {
+      try { device.gatt.disconnect(); } catch {}
+      return false;
+    }
+    this.bleChar = ch;
+    this.mode = 'BLE';
+    this.bleWasOpen = true;
+    this.bleRetryMs = 1500;
+    this.lastRxMs = Date.now();
+    this.emitStatus(`BLE-MIDI: ${device.name || 'SUM-1'}`);
+    this.sendSyncReq();
+    if (this.onConnect) this.onConnect('BLE', reconnected);
+    return true;
+  }
+
+  scheduleBleReconnect(overrideMs = null) {
+    if (this.preferredMode !== 'BLE' || !this.bleDevice || this.bleChar || this.bleConnecting) return;
+    clearTimeout(this.bleRetryTimer);
+    const delay = overrideMs != null ? overrideMs : this.bleRetryMs;
+    if (overrideMs == null) {
+      this.bleRetryMs = Math.min(5000, Math.round(this.bleRetryMs * 1.8));
+    }
+    this.bleRetryTimer = setTimeout(async () => {
+      this.bleRetryTimer = null;
+      if (this.preferredMode !== 'BLE' || !this.bleDevice || this.bleChar || this.bleConnecting) return;
+      this.bleConnecting = true;
+      try {
+        this.bleRxState = { inSysex: false, sysex: [], rs: 0, msg: [], need: 0 };
+        await this.attachBleDevice(this.bleDevice, true);
+      } catch {
+        if (this.preferredMode === 'BLE' && this.bleDevice) {
+          this.emitStatus('BLE-MIDI Reconnecting...');
+          this.scheduleBleReconnect();
+        }
+      } finally {
+        this.bleConnecting = false;
+      }
+    }, delay);
+  }
+
   async connectBleMidi() {
-    if (this.mode === 'BLE' && this.bleChar) {
-      this.disconnectBleMidi();
+    if ((this.mode === 'BLE' && this.bleChar) || (this.preferredMode === 'BLE' && this.bleDevice)) {
+      this.preferredMode = null;
+      this.disconnectBleMidi(true);
+      if (this.mode === 'DISCONNECTED') this.emitStatus('BLE-MIDI Disconnected');
       return false;
     }
     if (typeof navigator === 'undefined' || !navigator.bluetooth) {
@@ -310,41 +482,32 @@ export class Fm1Transport {
       const device = await navigator.bluetooth.requestDevice({
         filters: [{ services: [BLE_MIDI_SVC] }],
       });
-      this.disconnectBleMidi();
+      this.preferredMode = 'BLE';
+      this.bleRetryMs = 1500;
+      this.stopOtherTransports('BLE');
+      this.disconnectBleMidi(false);
       this.bleDevice = device;
       this.bleChunkMax = 180;
       this.bleRxState = { inSysex: false, sysex: [], rs: 0, msg: [], need: 0 };
-      device.addEventListener('gattserverdisconnected', () => {
-        if (this.bleDevice === device) {
-          this.bleChar = null;
-          this.bleUrgentQ = [];
-          this.bleTxBusy = false;
-          if (this.mode === 'BLE') {
-            this.mode = 'DISCONNECTED';
-            this.emitStatus('BLE-MIDI Disconnected');
-          }
+      const onDisc = () => {
+        if (this.bleDevice !== device) return;
+        this.bleChar = null;
+        this.bleUrgentQ = [];
+        this.bleTxBusy = false;
+        if (this.mode === 'BLE') this.mode = 'DISCONNECTED';
+        if (this.preferredMode === 'BLE') {
+          this.emitStatus('BLE-MIDI Disconnected — reconnecting...');
+          this.scheduleBleReconnect();
         }
-      });
-      const server = await device.gatt.connect();
-      const service = await server.getPrimaryService(BLE_MIDI_SVC);
-      const ch = await service.getCharacteristic(BLE_MIDI_CHAR);
-      ch.addEventListener('characteristicvaluechanged', (ev) => {
-        const v = ev.target?.value;
-        if (!v) return;
-        const u8 = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
-        const msgs = bleMidiDecodePacket(u8, this.bleRxState);
-        for (const m of msgs) this.handleMidiIn(m);
-      });
-      await ch.startNotifications();
-      this.bleChar = ch;
-      this.mode = 'BLE';
-      this.emitStatus(`BLE-MIDI: ${device.name || 'SUM-1'}`);
-      this.sendSyncReq();
-      if (this.onConnect) this.onConnect('BLE', false);
-      return true;
+      };
+      this.bleBoundDevice = device;
+      this.bleDisconnectHandler = onDisc;
+      device.addEventListener('gattserverdisconnected', onDisc);
+      return await this.attachBleDevice(device, false);
     } catch (err) {
       if (err?.name !== 'NotFoundError') {
         this.emitStatus(`BLE failed: ${err?.message || err}`);
+        if (this.preferredMode === 'BLE' && this.bleDevice) this.scheduleBleReconnect();
       } else if (this.mode === 'DISCONNECTED') {
         this.emitStatus('Offline');
       }
@@ -406,12 +569,12 @@ export class Fm1Transport {
       this.flushBleTx();
       return true;
     }
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (this.mode === 'WS' && this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(bytes);
       this.txCount++;
       return true;
     }
-    if (this.midiOut && this.midiOut.state === 'connected' && this.sysexEnabled) {
+    if (this.mode === 'WEBMIDI' && this.midiOut && this.midiOut.state === 'connected' && this.sysexEnabled) {
       try {
         this.midiOut.send(sysexEncode(bytes));
         this.txCount++;
@@ -421,6 +584,19 @@ export class Fm1Transport {
       }
     }
     return false;
+  }
+
+  pokeReconnect() {
+    if (this.mode !== 'DISCONNECTED') return;
+    if (this.preferredMode === 'WS') {
+      this.wsRetryMs = 1000;
+      clearTimeout(this.wsRetryTimer);
+      this.wsRetryTimer = null;
+      this.connectWebSocket(this.wsUrl, true);
+    } else if (this.preferredMode === 'BLE' && this.bleDevice && !this.bleConnecting) {
+      this.bleRetryMs = 1500;
+      this.scheduleBleReconnect(200);
+    }
   }
 
   sendParam(scope, group, slot, param, val) {
