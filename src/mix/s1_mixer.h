@@ -212,6 +212,7 @@ typedef struct {
     volatile uint32_t src_rate;    /* Hz (8000..48000) */
     uint8_t           primed;
     uint32_t          pos_q16;
+    int32_t           err_ema_q4;
     int16_t           prev_l, prev_r;
     uint32_t          underruns;
     uint32_t          overruns;

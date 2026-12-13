@@ -114,7 +114,7 @@ static S1_RAMFN void at_relax_unvoiced(s1_at_state_t *st) {
     st->vib_age     = 0u;
     st->vib_dir     = 0;
     st->prev_tau_q4 = 0u;
-    st->shift_q8   -= st->shift_q8 >> 2;
+    st->shift_q8    = (int16_t)(st->shift_q8 / 2);
     if (st->shift_q8 > -4 && st->shift_q8 < 4) st->shift_q8 = 0;
     st->step_q16    = s1_at_shift_to_step_q16(st->shift_q8);
 }
@@ -134,10 +134,14 @@ static S1_RAMFN void at_analyze_frame(s1_at_state_t *st, s1_at_scratch_t *scr,
 
     uint16_t total_dec = (uint16_t)(S1_AT_YIN_W + tau_max + 1u);
     uint16_t start = (uint16_t)(st->wr_pos - (uint16_t)(total_dec * 2u));
+    int32_t dec_lp = 0;
     for (uint16_t k = 0u; k < total_dec; k++) {
         uint16_t p0 = (uint16_t)((start + k * 2u) & S1_AT_RING_MASK);
         uint16_t p1 = (uint16_t)((p0 + 1u) & S1_AT_RING_MASK);
-        scr->dec[k] = (int16_t)(((int32_t)st->ring[p0] + (int32_t)st->ring[p1]) >> 4);
+        int32_t raw = ((int32_t)st->ring[p0] + (int32_t)st->ring[p1]) >> 2;
+        if (k == 0u) dec_lp = raw;
+        else         dec_lp += (raw - dec_lp) >> 1;
+        scr->dec[k] = (int16_t)dec_lp;
     }
 
     uint32_t sum_abs = 0u;
@@ -145,7 +149,7 @@ static S1_RAMFN void at_analyze_frame(s1_at_state_t *st, s1_at_scratch_t *scr,
         int32_t v = scr->dec[j];
         sum_abs += (uint32_t)((v < 0) ? -v : v);
     }
-    if (sum_abs < (uint32_t)S1_AT_YIN_W * 32u) {
+    if (sum_abs < (uint32_t)S1_AT_YIN_W * 128u) {
         at_relax_unvoiced(st);
         return;
     }
@@ -155,7 +159,7 @@ static S1_RAMFN void at_analyze_frame(s1_at_state_t *st, s1_at_scratch_t *scr,
         uint32_t acc = 0u;
         for (uint16_t j = 0u; j < S1_AT_YIN_W; j++) {
             int32_t diff = (int32_t)scr->dec[j] - (int32_t)scr->dec[j + tau];
-            acc += (uint32_t)((diff * diff) >> 4);
+            acc += (uint32_t)((diff * diff) >> 5);
         }
         running_sum += (uint64_t)acc;
         if (running_sum == 0u) {
@@ -198,9 +202,17 @@ static S1_RAMFN void at_analyze_frame(s1_at_state_t *st, s1_at_scratch_t *scr,
         }
     }
 
-    if (best_tau == 0u || best_val >= 286u) {
+    uint32_t max_accept = st->voiced ? 245u : 205u;
+    if (best_tau == 0u || best_val >= max_accept) {
         at_relax_unvoiced(st);
         return;
+    }
+    if (has_prev && best_val > 140u) {
+        uint32_t bt_q4 = (uint32_t)best_tau << 4;
+        if (bt_q4 < lo || bt_q4 > hi) {
+            at_relax_unvoiced(st);
+            return;
+        }
     }
 
     /* Parabolic interpolation around best_tau -> Q4 lag at 11.025 kHz */
@@ -217,8 +229,14 @@ static S1_RAMFN void at_analyze_frame(s1_at_state_t *st, s1_at_scratch_t *scr,
     uint16_t tau_q4 = (uint16_t)((int32_t)best_tau * 16 + delta_q4);
     if (tau_q4 < 16u) tau_q4 = 16u;
 
-    /* Pitch-synchronous grain length = 2 * period @ 22.05 kHz = tau_q4 / 4, slewed smoothly */
-    uint32_t tgt_grain = at_clamp32((int32_t)(tau_q4 >> 2), 64, 512);
+    /* Exact fractional pitch period @ 22.05 kHz (Q16) + Choir grain length */
+    uint32_t tgt_per = (uint32_t)at_clamp32((int32_t)((uint32_t)tau_q4 << 13), 20 << 16, 288 << 16);
+    if (!st->voiced || st->period_q16 == 0u) {
+        st->period_q16 = tgt_per;
+    } else {
+        st->period_q16 = (uint32_t)((int32_t)st->period_q16 + (((int32_t)tgt_per - (int32_t)st->period_q16) >> 2));
+    }
+    uint32_t tgt_grain = (uint32_t)at_clamp32((int32_t)(st->period_q16 >> 15), 64, 512);
     int32_t gdiff = (int32_t)tgt_grain - (int32_t)st->grain_len;
     if (gdiff > 8) gdiff = 8;
     else if (gdiff < -8) gdiff = -8;
@@ -431,12 +449,36 @@ S1_RAMFN int32_t s1_at_step_22k_fast(s1_at_state_t *st, s1_at_scratch_t *scr,
                                      uint32_t *cached_g_len,
                                      uint32_t *cached_inv_g_q14) {
     int32_t x_ac = s1_at_push_ring_22k_snap(st, scr, params, voc, mono_in, true);
-    if (st->filled < 512u || st->shift_q8 == 0) {
+    int32_t tgt_wet = (st->filled >= 512u && st->voiced && st->shift_q8 != 0) ? 32768 : 0;
+
+    if (st->wet_env_q15 == 0 && tgt_wet == 0) {
         return x_ac;
     }
-    uint32_t g_len = st->grain_len;
-    if (g_len < 64u) g_len = 64u;
-    if (g_len > 512u) g_len = 512u;
+
+    uint32_t per = st->period_q16;
+    if (per < (20u << 16)) per = (20u << 16);
+    if (per > (288u << 16)) per = (288u << 16);
+
+    if (st->wet_env_q15 == 0 && tgt_wet > 0) {
+        st->win_ph_q20 = 0u;
+        st->d1_q16     = per;
+        st->d0_q16     = (st->step_q16 > 65536u) ? (per << 1) : 0u;
+    }
+
+    if (tgt_wet > st->wet_env_q15) {
+        st->wet_env_q15 += ((tgt_wet - st->wet_env_q15) >> 5) + 1;
+        if (st->wet_env_q15 > 32752) st->wet_env_q15 = 32768;
+    } else if (tgt_wet < st->wet_env_q15) {
+        st->wet_env_q15 -= ((st->wet_env_q15 - tgt_wet) >> 6) + 1;
+        if (st->wet_env_q15 < 16) {
+            st->wet_env_q15 = 0;
+            return x_ac;
+        }
+    }
+
+    uint32_t g_len = per >> 15;
+    if (g_len < 32u) g_len = 32u;
+    if (g_len > 576u) g_len = 576u;
     uint32_t inv_g;
     if (cached_g_len && cached_inv_g_q14 && *cached_g_len == g_len) {
         inv_g = *cached_inv_g_q14;
@@ -445,7 +487,60 @@ S1_RAMFN int32_t s1_at_step_22k_fast(s1_at_state_t *st, s1_at_scratch_t *scr,
         if (cached_g_len) *cached_g_len = g_len;
         if (cached_inv_g_q14) *cached_inv_g_q14 = inv_g;
     }
-    return s1_at_read_granular_22k_fast(st, &st->ph_q16, g_len, inv_g, st->step_q16, 0u);
+
+    int32_t  ph_delta  = 65536 - (int32_t)st->step_q16;
+    uint32_t abs_delta = (ph_delta < 0) ? (uint32_t)(-ph_delta) : (uint32_t)ph_delta;
+    uint32_t win_step  = (abs_delta * inv_g) >> 16;
+
+    int32_t nd0 = (int32_t)st->d0_q16 + ph_delta;
+    int32_t nd1 = (int32_t)st->d1_q16 + ph_delta;
+    uint32_t old_ph = st->win_ph_q20;
+    uint32_t new_ph = old_ph + win_step;
+
+    if (new_ph >= 0x100000u) {
+        new_ph -= 0x100000u;
+        if (ph_delta < 0) {
+            nd0 = nd1 + (int32_t)per;
+            while (nd0 < (int32_t)(per + (per >> 1))) nd0 += (int32_t)per;
+            while (nd0 > (int32_t)(per * 3u))         nd0 -= (int32_t)per;
+        } else {
+            nd0 = nd1 - (int32_t)per;
+            while (nd0 >= (int32_t)per) nd0 -= (int32_t)per;
+            while (nd0 < 0)             nd0 += (int32_t)per;
+        }
+    } else if (old_ph < 0x080000u && new_ph >= 0x080000u) {
+        if (ph_delta < 0) {
+            nd1 = nd0 + (int32_t)per;
+            while (nd1 < (int32_t)(per + (per >> 1))) nd1 += (int32_t)per;
+            while (nd1 > (int32_t)(per * 3u))         nd1 -= (int32_t)per;
+        } else {
+            nd1 = nd0 - (int32_t)per;
+            while (nd1 >= (int32_t)per) nd1 -= (int32_t)per;
+            while (nd1 < 0)             nd1 += (int32_t)per;
+        }
+    }
+
+    int32_t max_d = (int32_t)((S1_AT_RING_LEN - 8u) << 16);
+    if (nd0 < 0) nd0 = 0; else if (nd0 > max_d) nd0 = max_d;
+    if (nd1 < 0) nd1 = 0; else if (nd1 > max_d) nd1 = max_d;
+    st->d0_q16     = (uint32_t)nd0;
+    st->d1_q16     = (uint32_t)nd1;
+    st->win_ph_q20 = new_ph;
+
+    int32_t s0 = at_read_ring_q16(st, st->d0_q16);
+    int32_t s1 = at_read_ring_q16(st, st->d1_q16);
+
+    uint32_t u_q8  = new_ph >> 6;
+    uint32_t widx  = u_q8 >> 8;
+    if (widx >= 64u) widx = 63u;
+    int32_t wfrac = (int32_t)(u_q8 & 255u);
+    int32_t k0    = (int32_t)k_hann_q15[widx];
+    int32_t k1    = (int32_t)k_hann_q15[widx + 1u];
+    int32_t w0    = k0 + (((k1 - k0) * wfrac) >> 8);
+    int32_t w1    = 32768 - w0;
+
+    int32_t wet = (s0 * w0 + s1 * w1) >> 15;
+    return at_clamp32(wet, -32767, 32767);
 }
 
 S1_RAMFN void s1_at_feed_block(s1_at_state_t *st, s1_at_scratch_t *scr,
@@ -454,9 +549,14 @@ S1_RAMFN void s1_at_feed_block(s1_at_state_t *st, s1_at_scratch_t *scr,
                                uint32_t n, bool run_yin) {
     if (!st || !scr || !bl || !br || n == 0u) return;
     for (uint32_t i = 0u; i < n; i++) {
+        int32_t mono = (bl[i] + br[i]) >> 1;
+        if (st->filled == 0u) st->prev_in = mono;
         st->half_tick ^= 1u;
-        if (!st->half_tick) continue;
-        (void)s1_at_push_ring_22k_snap(st, scr, NULL, voc, (bl[i] + br[i]) >> 1, run_yin);
+        if (!st->half_tick) {
+            st->prev_in = mono;
+            continue;
+        }
+        (void)s1_at_push_ring_22k_snap(st, scr, NULL, voc, (st->prev_in + mono) >> 1, run_yin);
     }
 }
 
@@ -472,8 +572,11 @@ void s1_at_feed_sample(s1_at_state_t *st, s1_at_scratch_t *scr,
 void s1_at_reset_state(s1_at_state_t *st) {
     if (!st) return;
     memset(st, 0, sizeof(*st));
-    st->grain_len = 256u;
-    st->step_q16  = 65536u;
+    st->grain_len  = 256u;
+    st->period_q16 = 128u << 16;
+    st->d0_q16     = 128u << 16;
+    st->d1_q16     = 256u << 16;
+    st->step_q16   = 65536u;
 }
 
 S1_RAMFN void s1_at_process_block(s1_at_state_t *st, s1_at_scratch_t *scr,
@@ -485,31 +588,36 @@ S1_RAMFN void s1_at_process_block(s1_at_state_t *st, s1_at_scratch_t *scr,
     if (mix == 0u) return;
 
     int32_t mix_w = (int32_t)mix + ((int32_t)mix >> 7);
-    int32_t dry_w = 256 - mix_w;
     uint32_t cached_g_len = 0u;
     uint32_t cached_inv_g = 0u;
 
     for (uint32_t i = 0u; i < n; i++) {
         int32_t dry_l = bl[i];
         int32_t dry_r = br[i];
+        int32_t mono  = (dry_l + dry_r) >> 1;
+        if (st->filled == 0u) st->prev_in = mono;
         int32_t wet;
 
         st->half_tick ^= 1u;
         if (st->half_tick) {
+            int32_t avg_in = (st->prev_in + mono) >> 1;
             st->prev_out = st->cur_out;
-            st->cur_out  = s1_at_step_22k_fast(st, scr, params, voc, (dry_l + dry_r) >> 1,
+            st->cur_out  = s1_at_step_22k_fast(st, scr, params, voc, avg_in,
                                                  &cached_g_len, &cached_inv_g);
-            wet = st->cur_out;
-        } else {
             wet = (st->prev_out + st->cur_out) >> 1;
+        } else {
+            st->prev_in = mono;
+            wet = st->cur_out;
         }
 
-        if (mix == 255u) {
+        int32_t eff_mix = (mix_w * st->wet_env_q15) >> 15;
+        if (eff_mix >= 256) {
             bl[i] = wet;
             br[i] = wet;
-        } else {
-            bl[i] = (dry_l * dry_w + wet * mix_w) >> 8;
-            br[i] = (dry_r * dry_w + wet * mix_w) >> 8;
+        } else if (eff_mix > 0) {
+            int32_t eff_dry = 256 - eff_mix;
+            bl[i] = (dry_l * eff_dry + wet * eff_mix) >> 8;
+            br[i] = (dry_r * eff_dry + wet * eff_mix) >> 8;
         }
     }
 }

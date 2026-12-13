@@ -675,8 +675,8 @@ static S1_RAMFN void reverb_process_block(s1_reverb_t *rev, const s1_fx_snap_t *
             }
         }
 
-        int32_t wl = rev->half_tick ? rev->cur_l : ((rev->prev_l + rev->cur_l) >> 1);
-        int32_t wr = rev->half_tick ? rev->cur_r : ((rev->prev_r + rev->cur_r) >> 1);
+        int32_t wl = rev->half_tick ? ((rev->prev_l + rev->cur_l) >> 1) : rev->cur_l;
+        int32_t wr = rev->half_tick ? ((rev->prev_r + rev->cur_r) >> 1) : rev->cur_r;
         sum_l[i] += (wl * 140) >> 8;
         sum_r[i] += (wr * 140) >> 8;
     }
@@ -750,7 +750,7 @@ static S1_RAMFN void stut_process_block(s1_stut_t *st, const s1_fx_snap_t *cfg,
 
         if (!st->frozen) continue;
 
-        int32_t wet = st->half_tick ? st->cur_out : ((st->prev_out + st->cur_out) >> 1);
+        int32_t wet = st->half_tick ? ((st->prev_out + st->cur_out) >> 1) : st->cur_out;
         if (amt >= 240u) {
             bl[i] = wet;
             br[i] = wet;
@@ -940,12 +940,13 @@ void s1_mixer_set_channel_source(s1_mixer_t *m, uint8_t idx, bool active, uint32
     s1_mix_ch_t *c = &m->ch[idx];
     c->active   = 0u;
     __asm__ volatile("" ::: "memory");
-    c->src_rate = src_rate ? src_rate : S1_DAC_RATE;
-    c->r_idx    = c->w_idx;
-    c->primed   = 0u;
-    c->pos_q16  = 0u;
-    c->prev_l   = 0;
-    c->prev_r   = 0;
+    c->src_rate   = src_rate ? src_rate : S1_DAC_RATE;
+    c->r_idx      = c->w_idx;
+    c->primed     = 0u;
+    c->pos_q16    = 0u;
+    c->err_ema_q4 = 0;
+    c->prev_l     = 0;
+    c->prev_r     = 0;
     c->peak_l      = 0u;
     c->peak_r      = 0u;
     c->peak_hold_l = 0u;
@@ -1424,10 +1425,14 @@ S1_RAMFN void s1_mixer_render(s1_mixer_t *m, int32_t *out_q23_lr, uint32_t num_f
         if (!c->primed || fill == 0u) continue;
 
         int32_t base_step = (int32_t)(((src_rate / 100u) << 16) / 441u);
-        int32_t err  = (int32_t)fill - (int32_t)target;
-        int32_t pull = err * 2;
-        if (pull > 512) pull = 512;
-        else if (pull < -512) pull = -512;
+        int32_t err       = (int32_t)fill - (int32_t)target;
+        c->err_ema_q4    += ((err << 4) - c->err_ema_q4) >> 3;
+        int32_t avg_err   = c->err_ema_q4 >> 4;
+        int32_t max_pull  = base_step >> 7; /* +-0.78% at any sample rate */
+        if (max_pull < 64) max_pull = 64;
+        int32_t pull = (avg_err * (base_step >> 10)) >> 5;
+        if (pull > max_pull) pull = max_pull;
+        else if (pull < -max_pull) pull = -max_pull;
         int32_t stp = base_step + pull;
         if (stp < 1024) stp = 1024;
         step_q16[ch] = (uint32_t)stp;

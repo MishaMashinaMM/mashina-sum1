@@ -3882,6 +3882,155 @@ static void test_store_scene_persistence_and_tuner(void) {
     assert(mix.ch[0].at_st.last_cents >= -5 && mix.ch[0].at_st.last_cents <= 5);
 }
 
+static void test_autotune_choir_smoothness_and_resampler(void) {
+    static s1_at_state_t st;
+    static s1_at_scratch_t scr;
+    s1_voc_snap_t voc = {
+        .mix = 255u, .carrier = 0u, .root = 0u, .scale = S1_VOC_SCL_MAJ,
+        .chord = 0u, .release = 0u, .key_ovr = 0u, .octave = 0, .formant = 128u
+    };
+    const uint8_t params[4] = { 255u, 38u, 64u, 96u };
+    int32_t bl[64], br[64];
+
+    /* 1. Steady 226 Hz (+47 cents sharp of A3=220 Hz): 0 zig-zags, low step jump, pitch shifts down */
+    s1_at_reset_state(&st);
+    uint32_t ph = 0u;
+    int32_t prev_y = 0, prev_d = 0, prev2_d = 0, prev_in = 0;
+    int32_t max_jump = 0;
+    uint32_t zigzags = 0u, zc_in = 0u, zc_out = 0u;
+    for (uint32_t blk = 0u; blk < 400u; blk++) {
+        for (uint32_t i = 0u; i < 64u; i++) {
+            int32_t s = gen_tri_sample(&ph, 2260u, 12000);
+            bl[i] = s;
+            br[i] = s;
+            if (blk >= 50u && prev_in <= 0 && s > 0) zc_in++;
+            prev_in = s;
+        }
+        s1_at_process_block(&st, &scr, params, &voc, bl, br, 64u);
+        for (uint32_t i = 0u; i < 64u; i++) {
+            int32_t d = bl[i] - prev_y;
+            int32_t ad = (d < 0) ? -d : d;
+            if (blk >= 50u) {
+                if (ad > max_jump) max_jump = ad;
+                if ((d > 50 && prev_d < -50 && prev2_d > 50) ||
+                    (d < -50 && prev_d > 50 && prev2_d < -50)) zigzags++;
+                if (prev_y <= 0 && bl[i] > 0) zc_out++;
+            }
+            prev2_d = prev_d;
+            prev_d = d;
+            prev_y = bl[i];
+        }
+    }
+    assert(st.voiced == 1u && st.last_target_midi == 57u);
+    assert(zigzags == 0u);
+    assert(max_jump < 800);
+    assert(zc_out < zc_in); /* shifted down from 226 Hz toward 220 Hz */
+
+    /* 2. Smooth pitch glide crossing shift_q8 == 0 (216 Hz -> 224 Hz): click-free */
+    s1_at_reset_state(&st);
+    ph = 0u; prev_y = 0; prev_d = 0; prev2_d = 0; max_jump = 0; zigzags = 0u;
+    for (uint32_t blk = 0u; blk < 260u; blk++) {
+        uint32_t hz_x10 = 2160u + ((blk * 80u) / 260u);
+        for (uint32_t i = 0u; i < 64u; i++) {
+            int32_t s = gen_tri_sample(&ph, hz_x10, 12000);
+            bl[i] = s;
+            br[i] = s;
+        }
+        s1_at_process_block(&st, &scr, params, &voc, bl, br, 64u);
+        for (uint32_t i = 0u; i < 64u; i++) {
+            int32_t d = bl[i] - prev_y;
+            int32_t ad = (d < 0) ? -d : d;
+            if (blk >= 50u) {
+                if (ad > max_jump) max_jump = ad;
+                if ((d > 50 && prev_d < -50 && prev2_d > 50) ||
+                    (d < -50 && prev_d > 50 && prev2_d < -50)) zigzags++;
+            }
+            prev2_d = prev_d;
+            prev_d = d;
+            prev_y = bl[i];
+        }
+    }
+    assert(zigzags == 0u);
+    assert(max_jump < 800);
+
+    /* 3. Unvoiced consonant burst passes full-bandwidth dry once wet_env_q15 settles to 0 */
+    uint32_t lfsr = 0x13579BDFu;
+    int32_t dry_in[64];
+    for (uint32_t blk = 0u; blk < 80u; blk++) {
+        for (uint32_t i = 0u; i < 64u; i++) {
+            lfsr ^= lfsr << 13; lfsr ^= lfsr >> 17; lfsr ^= lfsr << 5;
+            int32_t nz = (int32_t)(int16_t)(lfsr & 0xFFFFu) >> 3;
+            int32_t s = ((i & 1u) ? 2500 : -2500) + nz; /* high-freq sibilant */
+            dry_in[i] = s;
+            bl[i] = s;
+            br[i] = s;
+        }
+        s1_at_process_block(&st, &scr, params, &voc, bl, br, 64u);
+        if (blk == 79u) {
+            assert(st.voiced == 0u && st.wet_env_q15 == 0);
+            for (uint32_t i = 0u; i < 64u; i++) {
+                assert(bl[i] == dry_in[i] && br[i] == dry_in[i]);
+            }
+        }
+    }
+
+    /* 4. Choir + Auto-Tune stacked block has causal half-tick smoothness (0 zig-zags) */
+    static s1_cho_state_t cho;
+    s1_at_reset_state(&st);
+    s1_cho_reset_state(&cho);
+    const uint8_t cho_p[4] = { 255u, 0u, 160u, 96u }; /* UNI */
+    ph = 0u; prev_y = 0; prev_d = 0; prev2_d = 0; max_jump = 0; zigzags = 0u;
+    for (uint32_t blk = 0u; blk < 200u; blk++) {
+        for (uint32_t i = 0u; i < 64u; i++) {
+            int32_t s = gen_tri_sample(&ph, 2260u, 12000);
+            bl[i] = s;
+            br[i] = s;
+        }
+        s1_cho_process_with_at_block(&cho, &st, &scr, cho_p, params, true, &voc, bl, br, 64u);
+        for (uint32_t i = 0u; i < 64u; i++) {
+            int32_t d = bl[i] - prev_y;
+            int32_t ad = (d < 0) ? -d : d;
+            if (blk >= 50u) {
+                if (ad > max_jump) max_jump = ad;
+                if ((d > 50 && prev_d < -50 && prev2_d > 50) ||
+                    (d < -50 && prev_d > 50 && prev2_d < -50)) zigzags++;
+            }
+            prev2_d = prev_d;
+            prev_d = d;
+            prev_y = bl[i];
+        }
+    }
+    assert(zigzags == 0u);
+    assert(max_jump < 800);
+
+    /* 5. Mixer EMA resampler drift lock at 16 kHz and 44.1 kHz with packet-size jitter */
+    static s1_mixer_t mix;
+    static int32_t out[256 * 2];
+    s1_mixer_init(&mix);
+    s1_mixer_set_channel_source(&mix, 0u, true, 16000u);
+    s1_mixer_set_channel_source(&mix, 1u, true, 44100u);
+    uint32_t dac_acc = 0u;
+    for (uint32_t ms = 0u; ms < 500u; ms++) {
+        uint32_t n16 = (ms & 1u) ? 14u : 18u; /* +-2 frame arrival jitter @ 16 kHz */
+        uint32_t n44 = (ms % 10u == 0u) ? 45u : ((ms & 1u) ? 42u : 46u);
+        push_const_pcm16(&mix, 0u, 1500, 1500, n16, 1u);
+        push_const_pcm16(&mix, 1u, 3000, -3000, n44, 2u);
+        dac_acc += 44100u;
+        while (dac_acc >= 256u * 1000u) {
+            dac_acc -= 256u * 1000u;
+            s1_mixer_render(&mix, out, 256u);
+        }
+    }
+    for (uint8_t ch = 0u; ch < 2u; ch++) {
+        assert(mix.ch[ch].primed == 1u);
+        assert(mix.ch[ch].underruns == 0u);
+        assert(mix.ch[ch].overruns == 0u);
+        int32_t e = mix.ch[ch].err_ema_q4;
+        if (e < 0) e = -e;
+        assert(e < (64 << 4));
+    }
+}
+
 int main(void) {
     test_fm1_descriptor();
     test_scheduler_round_robin();
@@ -3904,6 +4053,7 @@ int main(void) {
     test_vocoder_dsp_and_ui();
     test_autotune_dsp_and_ui();
     test_choir_dsp_and_ui();
+    test_autotune_choir_smoothness_and_resampler();
     test_splash_animation();
     test_s1_proto();
     test_mini_tcp();

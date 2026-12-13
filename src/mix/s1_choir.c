@@ -251,7 +251,6 @@ S1_RAMFN void s1_cho_process_with_at_block(s1_cho_state_t *st, s1_at_state_t *at
 
     uint8_t tun_mix   = (tun_on && tun_p) ? tun_p[0] : 0u;
     int32_t tun_mix_w = (int32_t)tun_mix + ((int32_t)tun_mix >> 7);
-    int32_t tun_dry_w = 256 - tun_mix_w;
 
     int32_t vgain[S1_CHO_VOICES];
     vgain[0] = 256;
@@ -272,23 +271,28 @@ S1_RAMFN void s1_cho_process_with_at_block(s1_cho_state_t *st, s1_at_state_t *at
     for (uint32_t i = 0u; i < n; i++) {
         int32_t sl = bl[i];
         int32_t sr = br[i];
+        int32_t mono = (sl + sr) >> 1;
+        if (at->filled == 0u) at->prev_in = mono;
 
         at->half_tick ^= 1u;
         if (at->half_tick) {
+            int32_t avg_in = (at->prev_in + mono) >> 1;
             if (tun_on) {
                 at->prev_out = at->cur_out;
-                at->cur_out  = s1_at_step_22k_fast(at, scr, tun_p, voc, (sl + sr) >> 1,
+                at->cur_out  = s1_at_step_22k_fast(at, scr, tun_p, voc, avg_in,
                                                    &at_cached_g_len, &at_cached_inv_g);
-                int32_t twet = at->cur_out;
-                if (tun_mix == 255u) {
+                int32_t twet = (at->prev_out + at->cur_out) >> 1;
+                int32_t eff_tun = (tun_mix_w * at->wet_env_q15) >> 15;
+                if (eff_tun >= 256) {
                     sl = twet;
                     sr = twet;
-                } else {
-                    sl = (sl * tun_dry_w + twet * tun_mix_w) >> 8;
-                    sr = (sr * tun_dry_w + twet * tun_mix_w) >> 8;
+                } else if (eff_tun > 0) {
+                    int32_t eff_dry = 256 - eff_tun;
+                    sl = (sl * eff_dry + twet * eff_tun) >> 8;
+                    sr = (sr * eff_dry + twet * eff_tun) >> 8;
                 }
             } else {
-                (void)s1_at_push_ring_22k_snap(at, scr, NULL, voc, (sl + sr) >> 1, run_yin);
+                (void)s1_at_push_ring_22k_snap(at, scr, NULL, voc, avg_in, run_yin);
             }
 
             uint8_t base_midi = cho_compute_base_midi(at, tun_mix);
@@ -310,8 +314,8 @@ S1_RAMFN void s1_cho_process_with_at_block(s1_cho_state_t *st, s1_at_state_t *at
             cho_step_22k_fast(st, at, voi, mod, tgt_iv, base_tune_shift,
                               det_depth, drift_amp, width, vgain,
                               cho_cached_g_len, cho_cached_inv_g, (sl + sr) >> 1);
-            int32_t wet_l = st->cur_l;
-            int32_t wet_r = st->cur_r;
+            int32_t wet_l = (st->prev_l + st->cur_l) >> 1;
+            int32_t wet_r = (st->prev_r + st->cur_r) >> 1;
             if (cho_mix == 255u) {
                 bl[i] = wet_l;
                 br[i] = wet_r;
@@ -320,18 +324,21 @@ S1_RAMFN void s1_cho_process_with_at_block(s1_cho_state_t *st, s1_at_state_t *at
                 br[i] = (sr * cho_dry_w + wet_r * cho_mix_w) >> 8;
             }
         } else {
+            at->prev_in = mono;
             if (tun_on) {
-                int32_t twet = (at->prev_out + at->cur_out) >> 1;
-                if (tun_mix == 255u) {
+                int32_t twet = at->cur_out;
+                int32_t eff_tun = (tun_mix_w * at->wet_env_q15) >> 15;
+                if (eff_tun >= 256) {
                     sl = twet;
                     sr = twet;
-                } else {
-                    sl = (sl * tun_dry_w + twet * tun_mix_w) >> 8;
-                    sr = (sr * tun_dry_w + twet * tun_mix_w) >> 8;
+                } else if (eff_tun > 0) {
+                    int32_t eff_dry = 256 - eff_tun;
+                    sl = (sl * eff_dry + twet * eff_tun) >> 8;
+                    sr = (sr * eff_dry + twet * eff_tun) >> 8;
                 }
             }
-            int32_t wet_l = (st->prev_l + st->cur_l) >> 1;
-            int32_t wet_r = (st->prev_r + st->cur_r) >> 1;
+            int32_t wet_l = st->cur_l;
+            int32_t wet_r = st->cur_r;
             if (cho_mix == 255u) {
                 bl[i] = wet_l;
                 br[i] = wet_r;
@@ -364,11 +371,11 @@ void s1_cho_process_sample(s1_cho_state_t *st, const s1_at_state_t *at,
         st->prev_l = st->cur_l;
         st->prev_r = st->cur_r;
         S1_FAR(cho_step_22k_snap)(st, at, p_snap, tune_mix, voc ? &v_snap : NULL, (dry_l + dry_r) >> 1);
-        wet_l = st->cur_l;
-        wet_r = st->cur_r;
-    } else {
         wet_l = (st->prev_l + st->cur_l) >> 1;
         wet_r = (st->prev_r + st->cur_r) >> 1;
+    } else {
+        wet_l = st->cur_l;
+        wet_r = st->cur_r;
     }
 
     if (mix == 255u) {

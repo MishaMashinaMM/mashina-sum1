@@ -40,9 +40,15 @@ typedef struct {
     volatile uint8_t last_target_midi;
     volatile int8_t  last_cents;
     int32_t          dc_lp;
+    int32_t          prev_in;
     int32_t          prev_out;
     int32_t          cur_out;
+    int32_t          wet_env_q15;
     uint32_t         ph_q16;
+    uint32_t         d0_q16;
+    uint32_t         d1_q16;
+    uint32_t         win_ph_q20;
+    uint32_t         period_q16;
     uint32_t         grain_len;
     uint32_t         step_q16;
     int16_t          det_note_q8;
