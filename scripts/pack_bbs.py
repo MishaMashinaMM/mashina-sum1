@@ -297,7 +297,7 @@ def mangle_bundle_js(js: str) -> str:
     }
 
     counts = Counter(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]+\b", js))
-    cands = sorted(safe_vars, key=lambda k: -counts[k] * len(k))
+    cands = sorted(safe_vars, key=lambda k: (-counts[k] * len(k), k))
     used = set(counts.keys())
     alnum = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
@@ -484,6 +484,7 @@ def main() -> int:
         f.write(raw_bytes)
 
     gz_bytes = gzip.compress(raw_bytes, compresslevel=9, mtime=0)
+    gz_bytes = gz_bytes[:9] + b"\xff" + gz_bytes[10:]
     with open(OUT_GZ, "wb") as f:
         f.write(gz_bytes)
 
