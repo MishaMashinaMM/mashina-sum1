@@ -1,25 +1,30 @@
 <!doctype html>
 <html lang="en">
+
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SUM-1 — A pocket 4-channel USB audio mixer for the M-VAVE FM-1</title>
-  <meta name="description" content="SUM-1 turns an M-VAVE FM-1 into a standalone 4-channel USB audio mixer with 16 built-in effects, Auto-Tune, Choir, Vocoder, Anti-Feedback, and a browser companion.">
+  <meta name="description"
+    content="SUM-1 turns an M-VAVE FM-1 into a standalone 4-channel USB audio mixer with 16 built-in effects, Auto-Tune, Choir, Vocoder, Anti-Feedback, and a browser companion.">
   <link rel="canonical" href="https://sum-1.io/">
   <link rel="icon" type="image/svg+xml" href="assets/sum1-icon.svg">
 
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://sum-1.io/">
   <meta property="og:title" content="SUM-1 — Pocket 4-channel USB audio mixer">
-  <meta property="og:description" content="Turn an M-VAVE FM-1 into a standalone 4-input USB audio mixer with 16 one-key effects, vocal tools, and a browser companion.">
+  <meta property="og:description"
+    content="Turn an M-VAVE FM-1 into a standalone 4-input USB audio mixer with 16 one-key effects, vocal tools, and a browser companion.">
   <meta property="og:image" content="https://sum-1.io/assets/og-card.png">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="SUM-1 — Pocket 4-channel USB audio mixer">
-  <meta name="twitter:description" content="Turn an M-VAVE FM-1 into a standalone 4-input USB audio mixer with 16 one-key effects, vocal tools, and a browser companion.">
+  <meta name="twitter:description"
+    content="Turn an M-VAVE FM-1 into a standalone 4-input USB audio mixer with 16 one-key effects, vocal tools, and a browser companion.">
   <meta name="twitter:image" content="https://sum-1.io/assets/og-card.png">
 
   <link rel="stylesheet" href="styles.css">
 </head>
+
 <body id="top">
 
   <header class="site-header">
@@ -28,12 +33,15 @@
         <img class="brand-logo" src="assets/sum1-logo.svg" alt="SUM-1">
       </a>
 
-      <button id="nav-toggle" class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links">Menu</button>
+      <button id="nav-toggle" class="nav-toggle" type="button" aria-expanded="false"
+        aria-controls="nav-links">Menu</button>
 
       <nav id="nav-links" class="nav-links" aria-label="Main navigation">
         <a href="#features">Features</a>
         <a href="#screenshots">Screenshots</a>
         <a href="#quick-start">Quick Start</a>
+        <a href="#specs">Specs</a>
+        <a href="docs.html">Docs</a>
         <a class="nav-cta" href="#flash">Flash &amp; Download</a>
       </nav>
     </div>
@@ -58,9 +66,10 @@
           </div>
 
           <div class="hero-links">
-            <a href="https://github.com/grownseed/sum-1/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>
+            <a href="https://github.com/grownseed/sum-1/releases/latest" target="_blank" rel="noopener">GitHub
+              Releases</a>
             <span aria-hidden="true">&middot;</span>
-            <a href="https://github.com/grownseed/sum-1/blob/main/docs/USER_GUIDE.md" target="_blank" rel="noopener">Full User Guide</a>
+            <a href="docs.html">User Documentation</a>
             <span aria-hidden="true">&middot;</span>
             <a href="https://github.com/grownseed/sum-1" target="_blank" rel="noopener">Source (MPL-2.0)</a>
           </div>
@@ -73,12 +82,12 @@
               <span class="tft-led" aria-hidden="true"></span>
             </div>
             <button class="tft-screen-btn" type="button" data-lightbox data-pixel="true"
-                    data-src="assets/screenshots/sim-mixer.png"
-                    data-caption="SUM-1 Home Mixer screen — live stereo meters, active FX overview, and 4-channel level strip.">
-              <img src="assets/screenshots/sim-mixer.png" width="720" height="720" alt="SUM-1 FM-1 hardware display showing the 4-channel mixer, stereo level meters, and active effects">
+              data-src="assets/screenshots/sim-mixer.png"
+              data-caption="SUM-1 Home Mixer screen — live stereo meters, active FX overview, and 4-channel level strip.">
+              <img src="assets/screenshots/sim-mixer.png" width="720" height="720"
+                alt="SUM-1 FM-1 hardware display showing the 4-channel mixer, stereo level meters, and active effects">
             </button>
           </div>
-          <p class="tft-caption">Actual FM-1 screen render. Tap any screenshot to enlarge.</p>
         </div>
       </div>
     </section>
@@ -99,61 +108,91 @@
             <div class="card-head">
               <div class="card-title-wrap">
                 <span class="card-icon" aria-hidden="true">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" />
+                  </svg>
                 </span>
                 <h3>Mix up to 4 USB sources</h3>
               </div>
-              <button class="info-trigger" type="button" aria-label="Technical details: Mix up to 4 USB sources" aria-expanded="false" data-title="USB Audio &amp; Resampling">i</button>
+              <button class="info-trigger" type="button" aria-label="Technical details: Mix up to 4 USB sources"
+                aria-expanded="false" data-title="USB Audio &amp; Resampling">i</button>
               <div class="info-content">
-                <p>Accepts <strong>USB Audio Class 1</strong> (full-speed 12 Mbps, 16- or 24-bit, mono or stereo, 8&ndash;48 kHz). Each input gets its own drift-locked resampler so mixed sample rates stay in sync; unplugging or plugging keeps remaining channels playing.</p>
+                <p>Accepts <strong>USB Audio Class 1</strong> (full-speed 12 Mbps, 16- or 24-bit, mono or stereo,
+                  8&ndash;48 kHz). Each input gets its own drift-locked resampler so mixed sample rates stay in sync;
+                  unplugging or plugging keeps remaining channels playing.</p>
               </div>
             </div>
-            <p>Plug microphones, webcams, headsets, or other FM-1s into a regular USB hub and hear them all blended together.</p>
+            <p>Plug microphones, webcams, headsets, or other FM-1s into a regular USB hub and hear them all blended
+              together.</p>
           </article>
 
           <article class="card">
             <div class="card-head">
               <div class="card-title-wrap">
                 <span class="card-icon amber" aria-hidden="true">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M7 5v8M12 5v8M17 5v8"/></svg>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="2" y="5" width="20" height="14" rx="2" />
+                    <path d="M7 5v8M12 5v8M17 5v8" />
+                  </svg>
                 </span>
                 <h3>Hands-on keys &amp; knobs</h3>
               </div>
-              <button class="info-trigger" type="button" aria-label="Technical details: Hands-on keys and knobs" aria-expanded="false" data-title="Keys &amp; Encoders">i</button>
+              <button class="info-trigger" type="button" aria-label="Technical details: Hands-on keys and knobs"
+                aria-expanded="false" data-title="Keys &amp; Encoders">i</button>
               <div class="info-content">
-                <p><code>K1&ndash;K4</code> control CH1&ndash;CH4 levels by default (<code>ENV</code>). Hold or tap black keys 1&ndash;4 (<code>F&#9839;3&ndash;C&#9839;4</code>) to select an input; black keys 5&ndash;8 mute channels directly. Endless <code>SELECT</code> / <code>ALGORITHM</code> encoders prevent level jumps, and <code>MASTER</code> always controls the 3.5 mm jack.</p>
+                <p><code>K1&ndash;K4</code> control CH1&ndash;CH4 levels by default (<code>ENV</code>). Hold or tap
+                  black keys 1&ndash;4 (<code>F&#9839;3&ndash;C&#9839;4</code>) to select an input; black keys 5&ndash;8
+                  mute channels directly. Endless <code>SELECT</code> / <code>ALGORITHM</code> encoders prevent level
+                  jumps, and <code>MASTER</code> always controls the 3.5 mm jack.</p>
               </div>
             </div>
-            <p>Adjust all four volumes at once, or hold a black key to tweak just one source without digging through menus.</p>
+            <p>Adjust all four volumes at once, or hold a black key to tweak just one source without digging through
+              menus.</p>
           </article>
 
           <article class="card">
             <div class="card-head">
               <div class="card-title-wrap">
                 <span class="card-icon amber" aria-hidden="true">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                  </svg>
                 </span>
                 <h3>16 one-key audio effects</h3>
               </div>
-              <button class="info-trigger" type="button" aria-label="Technical details: 16 one-key audio effects" aria-expanded="false" data-title="16 Stackable Effects">i</button>
+              <button class="info-trigger" type="button" aria-label="Technical details: 16 one-key audio effects"
+                aria-expanded="false" data-title="16 Stackable Effects">i</button>
               <div class="info-content">
-                <p>13 stackable effects run on both individual channels and Master (<code>F3&ndash;D5</code>: LPF, HPF, Bitcrush, Overdrive, Gate, Tremolo, Mono/Width, DJ Kill, Dub Echo, Reverb, Comp/Pump, Phaser, Beat Stutter), plus 3 per-channel vocal/mic effects (<code>E5&ndash;G5</code>). <code>K1</code> sets amount; <code>K2&ndash;K4</code> shape tone; long-press resets.</p>
+                <p>13 stackable effects run on both individual channels and Master (<code>F3&ndash;D5</code>: LPF, HPF,
+                  Bitcrush, Overdrive, Gate, Tremolo, Mono/Width, DJ Kill, Dub Echo, Reverb, Comp/Pump, Phaser, Beat
+                  Stutter), plus 3 per-channel vocal/mic effects (<code>E5&ndash;G5</code>). <code>K1</code> sets
+                  amount; <code>K2&ndash;K4</code> shape tone; long-press resets.</p>
               </div>
             </div>
-            <p>Add warmth, echo, reverb, filters, or rhythmic stutter to any channel or the whole mix with a single tap.</p>
+            <p>Add warmth, echo, reverb, filters, or rhythmic stutter to any channel or the whole mix with a single tap.
+            </p>
           </article>
 
           <article class="card">
             <div class="card-head">
               <div class="card-title-wrap">
                 <span class="card-icon violet" aria-hidden="true">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                    <line x1="12" y1="19" x2="12" y2="23" />
+                  </svg>
                 </span>
                 <h3>Vocals: Auto-Tune, Choir &amp; Vocoder</h3>
               </div>
-              <button class="info-trigger" type="button" aria-label="Technical details: Auto-Tune, Choir and Vocoder" aria-expanded="false" data-title="Vocal Suite">i</button>
+              <button class="info-trigger" type="button" aria-label="Technical details: Auto-Tune, Choir and Vocoder"
+                aria-expanded="false" data-title="Vocal Suite">i</button>
               <div class="info-content">
-                <p><code>E5</code> Auto-Tune includes a silent dry chromatic tuner at 0% mix (even while muted). <code>F5</code> adds a 4-voice scale-aware Choir harmonizer. <code>LFO</code> turns any input into a 12-band polyphonic Vocoder with 7 carrier waves, formant shift, chord modes, and hands-free <code>HOLD</code>.</p>
+                <p><code>E5</code> Auto-Tune includes a silent dry chromatic tuner at 0% mix (even while muted).
+                  <code>F5</code> adds a 4-voice scale-aware Choir harmonizer. <code>LFO</code> turns any input into a
+                  12-band polyphonic Vocoder with 7 carrier waves, formant shift, chord modes, and hands-free
+                  <code>HOLD</code>.
+                </p>
               </div>
             </div>
             <p>Keep vocals in key, layer four-part harmonies, or play your voice like a synth keyboard.</p>
@@ -163,13 +202,18 @@
             <div class="card-head">
               <div class="card-title-wrap">
                 <span class="card-icon" aria-hidden="true">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                  </svg>
                 </span>
                 <h3>Stop microphone squeal</h3>
               </div>
-              <button class="info-trigger" type="button" aria-label="Technical details: Anti-Feedback" aria-expanded="false" data-title="Anti-Feedback (G5 / FB)">i</button>
+              <button class="info-trigger" type="button" aria-label="Technical details: Anti-Feedback"
+                aria-expanded="false" data-title="Anti-Feedback (G5 / FB)">i</button>
               <div class="info-content">
-                <p>Per-channel <code>G5</code> (<code>FB</code>) stage runs pre-FX, combining a noise gate (<code>GAT</code>), subtle 0&ndash;12 Hz frequency shift (<code>SHF</code>) to break acoustic loops, and a low-cut rumble filter (<code>HPF</code>, 60&ndash;300 Hz).</p>
+                <p>Per-channel <code>G5</code> (<code>FB</code>) stage runs pre-FX, combining a noise gate
+                  (<code>GAT</code>), subtle 0&ndash;12 Hz frequency shift (<code>SHF</code>) to break acoustic loops,
+                  and a low-cut rumble filter (<code>HPF</code>, 60&ndash;300 Hz).</p>
               </div>
             </div>
             <p>Built-in Anti-Feedback helps tame howling mics when you are playing close to speakers.</p>
@@ -179,13 +223,23 @@
             <div class="card-head">
               <div class="card-title-wrap">
                 <span class="card-icon cyan" aria-hidden="true">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+                    <polyline points="17 21 17 13 7 13 7 21" />
+                    <polyline points="7 3 7 8 15 8" />
+                  </svg>
                 </span>
                 <h3>EQ, Talkover &amp; Quick Mix Scenes</h3>
               </div>
-              <button class="info-trigger" type="button" aria-label="Technical details: EQ, Talkover and Quick Mix Scenes" aria-expanded="false" data-title="Mix Shaping &amp; Memory">i</button>
+              <button class="info-trigger" type="button"
+                aria-label="Technical details: EQ, Talkover and Quick Mix Scenes" aria-expanded="false"
+                data-title="Mix Shaping &amp; Memory">i</button>
               <div class="info-content">
-                <p>3-band EQ on every input and Master (<code>EDIT</code>), Master Talkover Ducker (<code>CH1&ndash;CH4</code> trigger, up to &minus;24 dB), 2 flash-saved Quick Mix Scenes (<code>C&#9839;5</code>/<code>D&#9839;5</code>), <code>OCT&minus;</code> FX bypass A/B peek, <code>OCT+</code> smooth fade-out/in, plus memory for up to 16 USB devices.</p>
+                <p>3-band EQ on every input and Master (<code>EDIT</code>), Master Talkover Ducker
+                  (<code>CH1&ndash;CH4</code> trigger, up to &minus;24 dB), 2 flash-saved Quick Mix Scenes
+                  (<code>C&#9839;5</code>/<code>D&#9839;5</code>), <code>OCT&minus;</code> FX bypass A/B peek,
+                  <code>OCT+</code> smooth fade-out/in, plus memory for up to 16 USB devices.
+                </p>
               </div>
             </div>
             <p>Shape bass, mids, and highs, duck music automatically when you speak, and jump between saved mixes.</p>
@@ -195,13 +249,19 @@
             <div class="card-head">
               <div class="card-title-wrap">
                 <span class="card-icon amber" aria-hidden="true">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="12" cy="12" r="9" />
+                    <polyline points="12 7 12 12 15 14" />
+                  </svg>
                 </span>
                 <h3>Keep other gear in time</h3>
               </div>
-              <button class="info-trigger" type="button" aria-label="Technical details: Tempo and USB-MIDI clock" aria-expanded="false" data-title="Tempo &amp; USB-MIDI Clock">i</button>
+              <button class="info-trigger" type="button" aria-label="Technical details: Tempo and USB-MIDI clock"
+                aria-expanded="false" data-title="Tempo &amp; USB-MIDI Clock">i</button>
               <div class="info-content">
-                <p>40&ndash;240 BPM via the <code>PRESETS</code> knob or <code>ARP</code> tap tempo. <code>SEQ</code> starts/stops standard 24 PPQN USB-MIDI clock sent to connected MIDI gear (such as a second FM-1 running Sloop) and locks Gate, Tremolo, Echo, Comp Pump, and Stutter to the beat.</p>
+                <p>40&ndash;240 BPM via the <code>PRESETS</code> knob or <code>ARP</code> tap tempo. <code>SEQ</code>
+                  starts/stops standard 24 PPQN USB-MIDI clock sent to connected MIDI gear (such as a second FM-1
+                  running Sloop) and locks Gate, Tremolo, Echo, Comp Pump, and Stutter to the beat.</p>
               </div>
             </div>
             <p>Set a tempo by knob or tap and keep synced USB synths or loopers locked to the same beat.</p>
@@ -211,16 +271,25 @@
             <div class="card-head">
               <div class="card-title-wrap">
                 <span class="card-icon cyan" aria-hidden="true">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="2" y="4" width="20" height="14" rx="2" />
+                    <line x1="8" y1="21" x2="16" y2="21" />
+                    <line x1="12" y1="18" x2="12" y2="21" />
+                  </svg>
                 </span>
                 <h3>Browser-Based &ldquo;Sister&rdquo; (BBS)</h3>
               </div>
-              <button class="info-trigger" type="button" aria-label="Technical details: Browser-Based Sister" aria-expanded="false" data-title="BBS Web Companion">i</button>
+              <button class="info-trigger" type="button" aria-label="Technical details: Browser-Based Sister"
+                aria-expanded="false" data-title="BBS Web Companion">i</button>
               <div class="info-content">
-                <p>Self-hosted directly from the FM-1&rsquo;s flash. Connects over Wi-Fi WebSocket (<code>sum1.local</code> or <code>192.168.4.1</code>), USB-C Ethernet (<code>192.168.8.1</code>), USB WebMIDI, or BLE-MIDI (<code>SUM-1 XXXX</code>). Controls and live meters only; audio always exits the 3.5 mm jack.</p>
+                <p>Self-hosted directly from the FM-1&rsquo;s flash. Connects over Wi-Fi WebSocket
+                  (<code>sum1.local</code> or <code>192.168.4.1</code>), USB-C Ethernet (<code>192.168.8.1</code>), USB
+                  WebMIDI, or BLE-MIDI (<code>SUM-1 XXXX</code>). Controls and live meters only; audio always exits the
+                  3.5 mm jack.</p>
               </div>
             </div>
-            <p>Want a bigger screen? Open the built-in web mixer from your phone, tablet, or laptop &mdash; no app to install.</p>
+            <p>Want a bigger screen? Open the built-in web mixer from your phone, tablet, or laptop &mdash; no app to
+              install.</p>
           </article>
         </div>
 
@@ -229,113 +298,207 @@
           <div class="drawer-body">
             <div class="fx-grid">
               <div class="fx-item">
-                <div class="fx-item-top"><span class="fx-tag">LP &middot; F3</span><button class="info-trigger" type="button" aria-label="LPF parameters" aria-expanded="false" data-title="LPF (Key F3 &middot; Ch &amp; Master)">i</button></div>
-                <div class="info-content"><p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>RES</code>, K3 <code>DRV</code>, K4 <code>MIX</code>.</p></div>
+                <div class="fx-item-top"><span class="fx-tag">LP &middot; F3</span><button class="info-trigger"
+                    type="button" aria-label="LPF parameters" aria-expanded="false"
+                    data-title="LPF (Key F3 &middot; Ch &amp; Master)">i</button></div>
+                <div class="info-content">
+                  <p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>RES</code>, K3 <code>DRV</code>, K4
+                    <code>MIX</code>.
+                  </p>
+                </div>
                 <span class="fx-name">Low-Pass Filter</span>
                 <span class="fx-desc">Smooths highs or creates warm sweeps.</span>
               </div>
 
               <div class="fx-item">
-                <div class="fx-item-top"><span class="fx-tag">HP &middot; G3</span><button class="info-trigger" type="button" aria-label="HPF parameters" aria-expanded="false" data-title="HPF (Key G3 &middot; Ch &amp; Master)">i</button></div>
-                <div class="info-content"><p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>SLP</code>, K3 <code>AIR</code>, K4 <code>MIX</code>.</p></div>
+                <div class="fx-item-top"><span class="fx-tag">HP &middot; G3</span><button class="info-trigger"
+                    type="button" aria-label="HPF parameters" aria-expanded="false"
+                    data-title="HPF (Key G3 &middot; Ch &amp; Master)">i</button></div>
+                <div class="info-content">
+                  <p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>SLP</code>, K3 <code>AIR</code>, K4
+                    <code>MIX</code>.
+                  </p>
+                </div>
                 <span class="fx-name">High-Pass Filter</span>
                 <span class="fx-desc">Clears mud and builds crisp transitions.</span>
               </div>
 
               <div class="fx-item">
-                <div class="fx-item-top"><span class="fx-tag">CR &middot; A3</span><button class="info-trigger" type="button" aria-label="Crush parameters" aria-expanded="false" data-title="CRUSH (Key A3 &middot; Ch &amp; Master)">i</button></div>
-                <div class="info-content"><p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>BIT</code>, K3 <code>DEC</code>, K4 <code>TON</code>.</p></div>
+                <div class="fx-item-top"><span class="fx-tag">CR &middot; A3</span><button class="info-trigger"
+                    type="button" aria-label="Crush parameters" aria-expanded="false"
+                    data-title="CRUSH (Key A3 &middot; Ch &amp; Master)">i</button></div>
+                <div class="info-content">
+                  <p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>BIT</code>, K3 <code>DEC</code>, K4
+                    <code>TON</code>.
+                  </p>
+                </div>
                 <span class="fx-name">Bitcrush</span>
                 <span class="fx-desc">Lo-fi retro grit and sample reduction.</span>
               </div>
 
               <div class="fx-item">
-                <div class="fx-item-top"><span class="fx-tag">DR &middot; B3</span><button class="info-trigger" type="button" aria-label="Overdrive parameters" aria-expanded="false" data-title="DRIVE (Key B3 &middot; Ch &amp; Master)">i</button></div>
-                <div class="info-content"><p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>TON</code>, K3 <code>ASY</code>, K4 <code>MIX</code>.</p></div>
+                <div class="fx-item-top"><span class="fx-tag">DR &middot; B3</span><button class="info-trigger"
+                    type="button" aria-label="Overdrive parameters" aria-expanded="false"
+                    data-title="DRIVE (Key B3 &middot; Ch &amp; Master)">i</button></div>
+                <div class="info-content">
+                  <p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>TON</code>, K3 <code>ASY</code>, K4
+                    <code>MIX</code>.
+                  </p>
+                </div>
                 <span class="fx-name">Overdrive</span>
                 <span class="fx-desc">Warm saturation and soft crunch.</span>
               </div>
 
               <div class="fx-item">
-                <div class="fx-item-top"><span class="fx-tag">GT &middot; C4</span><button class="info-trigger" type="button" aria-label="Gate parameters" aria-expanded="false" data-title="GATE (Key C4 &middot; Ch &amp; Master)">i</button></div>
-                <div class="info-content"><p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>DIV</code>, K3 <code>DTY</code>, K4 <code>SMH</code>. Tempo-synced.</p></div>
+                <div class="fx-item-top"><span class="fx-tag">GT &middot; C4</span><button class="info-trigger"
+                    type="button" aria-label="Gate parameters" aria-expanded="false"
+                    data-title="GATE (Key C4 &middot; Ch &amp; Master)">i</button></div>
+                <div class="info-content">
+                  <p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>DIV</code>, K3 <code>DTY</code>, K4
+                    <code>SMH</code>. Tempo-synced.
+                  </p>
+                </div>
                 <span class="fx-name">Rhythmic Gate</span>
                 <span class="fx-desc">Chops sound cleanly to the beat.</span>
               </div>
 
               <div class="fx-item">
-                <div class="fx-item-top"><span class="fx-tag">TR &middot; D4</span><button class="info-trigger" type="button" aria-label="Tremolo parameters" aria-expanded="false" data-title="TREM (Key D4 &middot; Ch &amp; Master)">i</button></div>
-                <div class="info-content"><p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>DIV</code>, K3 <code>PAN</code>, K4 <code>SHP</code>. Tempo-synced.</p></div>
+                <div class="fx-item-top"><span class="fx-tag">TR &middot; D4</span><button class="info-trigger"
+                    type="button" aria-label="Tremolo parameters" aria-expanded="false"
+                    data-title="TREM (Key D4 &middot; Ch &amp; Master)">i</button></div>
+                <div class="info-content">
+                  <p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>DIV</code>, K3 <code>PAN</code>, K4
+                    <code>SHP</code>. Tempo-synced.
+                  </p>
+                </div>
                 <span class="fx-name">Tremolo / Auto-Pan</span>
                 <span class="fx-desc">Pulsing volume or left-right motion.</span>
               </div>
 
               <div class="fx-item">
-                <div class="fx-item-top"><span class="fx-tag">MN &middot; E4</span><button class="info-trigger" type="button" aria-label="Mono parameters" aria-expanded="false" data-title="MONO (Key E4 &middot; Ch &amp; Master)">i</button></div>
-                <div class="info-content"><p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>BAS</code>, K3 <code>BAL</code>, K4 <code>SID</code>.</p></div>
+                <div class="fx-item-top"><span class="fx-tag">MN &middot; E4</span><button class="info-trigger"
+                    type="button" aria-label="Mono parameters" aria-expanded="false"
+                    data-title="MONO (Key E4 &middot; Ch &amp; Master)">i</button></div>
+                <div class="info-content">
+                  <p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>BAS</code>, K3 <code>BAL</code>, K4
+                    <code>SID</code>.
+                  </p>
+                </div>
                 <span class="fx-name">Mono / Width</span>
                 <span class="fx-desc">Tightens bass or widens stereo field.</span>
               </div>
 
               <div class="fx-item">
-                <div class="fx-item-top"><span class="fx-tag">KL &middot; F4</span><button class="info-trigger" type="button" aria-label="Kill parameters" aria-expanded="false" data-title="KILL (Key F4 &middot; Ch &amp; Master)">i</button></div>
-                <div class="info-content"><p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>MOD</code>, K3 <code>FRQ</code>, K4 <code>MIX</code>.</p></div>
+                <div class="fx-item-top"><span class="fx-tag">KL &middot; F4</span><button class="info-trigger"
+                    type="button" aria-label="Kill parameters" aria-expanded="false"
+                    data-title="KILL (Key F4 &middot; Ch &amp; Master)">i</button></div>
+                <div class="info-content">
+                  <p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>MOD</code>, K3 <code>FRQ</code>, K4
+                    <code>MIX</code>.
+                  </p>
+                </div>
                 <span class="fx-name">DJ Band Kill</span>
                 <span class="fx-desc">Cuts lows, mids, or highs fast.</span>
               </div>
 
               <div class="fx-item">
-                <div class="fx-item-top"><span class="fx-tag">EC &middot; G4</span><button class="info-trigger" type="button" aria-label="Echo parameters" aria-expanded="false" data-title="ECHO (Key G4 &middot; Ch &amp; Master)">i</button></div>
-                <div class="info-content"><p><strong>Knobs:</strong> K1 <code>SND</code>, K2 <code>DIV</code>, K3 <code>FBK</code>, K4 <code>TON</code>. Tempo-synced.</p></div>
+                <div class="fx-item-top"><span class="fx-tag">EC &middot; G4</span><button class="info-trigger"
+                    type="button" aria-label="Echo parameters" aria-expanded="false"
+                    data-title="ECHO (Key G4 &middot; Ch &amp; Master)">i</button></div>
+                <div class="info-content">
+                  <p><strong>Knobs:</strong> K1 <code>SND</code>, K2 <code>DIV</code>, K3 <code>FBK</code>, K4
+                    <code>TON</code>. Tempo-synced.
+                  </p>
+                </div>
                 <span class="fx-name">Dub Echo</span>
                 <span class="fx-desc">Warm tempo-locked echo repeats.</span>
               </div>
 
               <div class="fx-item">
-                <div class="fx-item-top"><span class="fx-tag">RV &middot; A4</span><button class="info-trigger" type="button" aria-label="Reverb parameters" aria-expanded="false" data-title="REVERB (Key A4 &middot; Ch &amp; Master)">i</button></div>
-                <div class="info-content"><p><strong>Knobs:</strong> K1 <code>SND</code>, K2 <code>DEC</code>, K3 <code>DMP</code>, K4 <code>PRE</code> (0&ndash;45 ms).</p></div>
+                <div class="fx-item-top"><span class="fx-tag">RV &middot; A4</span><button class="info-trigger"
+                    type="button" aria-label="Reverb parameters" aria-expanded="false"
+                    data-title="REVERB (Key A4 &middot; Ch &amp; Master)">i</button></div>
+                <div class="info-content">
+                  <p><strong>Knobs:</strong> K1 <code>SND</code>, K2 <code>DEC</code>, K3 <code>DMP</code>, K4
+                    <code>PRE</code> (0&ndash;45 ms).
+                  </p>
+                </div>
                 <span class="fx-name">Stereo Reverb</span>
                 <span class="fx-desc">Adds room space and smooth tails.</span>
               </div>
 
               <div class="fx-item">
-                <div class="fx-item-top"><span class="fx-tag">CP &middot; B4</span><button class="info-trigger" type="button" aria-label="Compressor parameters" aria-expanded="false" data-title="COMP (Key B4 &middot; Ch &amp; Master)">i</button></div>
-                <div class="info-content"><p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>THR</code>, K3 <code>PMP</code> (beat pump), K4 <code>MUP</code>.</p></div>
+                <div class="fx-item-top"><span class="fx-tag">CP &middot; B4</span><button class="info-trigger"
+                    type="button" aria-label="Compressor parameters" aria-expanded="false"
+                    data-title="COMP (Key B4 &middot; Ch &amp; Master)">i</button></div>
+                <div class="info-content">
+                  <p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>THR</code>, K3 <code>PMP</code> (beat pump),
+                    K4 <code>MUP</code>.</p>
+                </div>
                 <span class="fx-name">Compressor / Pump</span>
                 <span class="fx-desc">Evens out levels or adds beat bounce.</span>
               </div>
 
               <div class="fx-item">
-                <div class="fx-item-top"><span class="fx-tag">PH &middot; C5</span><button class="info-trigger" type="button" aria-label="Phaser parameters" aria-expanded="false" data-title="PHASER (Key C5 &middot; Ch &amp; Master)">i</button></div>
-                <div class="info-content"><p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>RAT</code>, K3 <code>FBK</code>, K4 <code>CLR</code>.</p></div>
+                <div class="fx-item-top"><span class="fx-tag">PH &middot; C5</span><button class="info-trigger"
+                    type="button" aria-label="Phaser parameters" aria-expanded="false"
+                    data-title="PHASER (Key C5 &middot; Ch &amp; Master)">i</button></div>
+                <div class="info-content">
+                  <p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>RAT</code>, K3 <code>FBK</code>, K4
+                    <code>CLR</code>.
+                  </p>
+                </div>
                 <span class="fx-name">4-Stage Phaser</span>
                 <span class="fx-desc">Classic swirling stereo sweep.</span>
               </div>
 
               <div class="fx-item">
-                <div class="fx-item-top"><span class="fx-tag">ST &middot; D5</span><button class="info-trigger" type="button" aria-label="Stutter parameters" aria-expanded="false" data-title="STUT (Key D5 &middot; Ch &amp; Master)">i</button></div>
-                <div class="info-content"><p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>DIV</code> (1/4&ndash;1/32), K3 <code>PIT</code> (0.5&times;&ndash;2.0&times;), K4 <code>DEC</code>.</p></div>
+                <div class="fx-item-top"><span class="fx-tag">ST &middot; D5</span><button class="info-trigger"
+                    type="button" aria-label="Stutter parameters" aria-expanded="false"
+                    data-title="STUT (Key D5 &middot; Ch &amp; Master)">i</button></div>
+                <div class="info-content">
+                  <p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>DIV</code> (1/4&ndash;1/32), K3
+                    <code>PIT</code> (0.5&times;&ndash;2.0&times;), K4 <code>DEC</code>.
+                  </p>
+                </div>
                 <span class="fx-name">Beat Stutter</span>
                 <span class="fx-desc">Grabs and loops a live beat slice.</span>
               </div>
 
               <div class="fx-item ch-only">
-                <div class="fx-item-top"><span class="fx-tag">TN &middot; E5</span><button class="info-trigger" type="button" aria-label="Auto-Tune parameters" aria-expanded="false" data-title="TUNE (Key E5 &middot; Channel only)">i</button></div>
-                <div class="info-content"><p><strong>Knobs:</strong> K1 <code>MIX</code> (0% = silent tuner), K2 <code>SPD</code>, K3 <code>HUM</code>, K4 <code>FLX</code>.</p></div>
+                <div class="fx-item-top"><span class="fx-tag">TN &middot; E5</span><button class="info-trigger"
+                    type="button" aria-label="Auto-Tune parameters" aria-expanded="false"
+                    data-title="TUNE (Key E5 &middot; Channel only)">i</button></div>
+                <div class="info-content">
+                  <p><strong>Knobs:</strong> K1 <code>MIX</code> (0% = silent tuner), K2 <code>SPD</code>, K3
+                    <code>HUM</code>, K4 <code>FLX</code>.
+                  </p>
+                </div>
                 <span class="fx-name">Auto-Tune &amp; Tuner</span>
                 <span class="fx-desc">Pitch correction + built-in tuner.</span>
               </div>
 
               <div class="fx-item ch-only">
-                <div class="fx-item-top"><span class="fx-tag">CH &middot; F5</span><button class="info-trigger" type="button" aria-label="Choir parameters" aria-expanded="false" data-title="CHOIR (Key F5 &middot; Channel only)">i</button></div>
-                <div class="info-content"><p><strong>Knobs:</strong> K1 <code>MIX</code>, K2 <code>VOI</code>, K3 <code>SPR</code>, K4 <code>MOD</code>.</p></div>
+                <div class="fx-item-top"><span class="fx-tag">CH &middot; F5</span><button class="info-trigger"
+                    type="button" aria-label="Choir parameters" aria-expanded="false"
+                    data-title="CHOIR (Key F5 &middot; Channel only)">i</button></div>
+                <div class="info-content">
+                  <p><strong>Knobs:</strong> K1 <code>MIX</code>, K2 <code>VOI</code>, K3 <code>SPR</code>, K4
+                    <code>MOD</code>.
+                  </p>
+                </div>
                 <span class="fx-name">4-Voice Choir</span>
                 <span class="fx-desc">Scale-aware harmony voices.</span>
               </div>
 
               <div class="fx-item ch-only">
-                <div class="fx-item-top"><span class="fx-tag">FB &middot; G5</span><button class="info-trigger" type="button" aria-label="Anti-Feedback parameters" aria-expanded="false" data-title="ANTI-FB (Key G5 &middot; Channel only)">i</button></div>
-                <div class="info-content"><p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>GAT</code>, K3 <code>SHF</code> (+0..12 Hz), K4 <code>HPF</code>.</p></div>
+                <div class="fx-item-top"><span class="fx-tag">FB &middot; G5</span><button class="info-trigger"
+                    type="button" aria-label="Anti-Feedback parameters" aria-expanded="false"
+                    data-title="ANTI-FB (Key G5 &middot; Channel only)">i</button></div>
+                <div class="info-content">
+                  <p><strong>Knobs:</strong> K1 <code>AMT</code>, K2 <code>GAT</code>, K3 <code>SHF</code> (+0..12 Hz),
+                    K4 <code>HPF</code>.</p>
+                </div>
                 <span class="fx-name">Anti-Feedback</span>
                 <span class="fx-desc">Tames speaker-to-mic squealing.</span>
               </div>
@@ -359,15 +522,15 @@
         <div class="shot-group">
           <div class="shot-group-title">
             <h3>On the FM-1 screen</h3>
-            <span>240&times;240 color TFT &mdash; click any view to enlarge</span>
           </div>
 
           <div class="sim-grid">
             <figure class="shot-card">
               <button class="shot-btn" type="button" data-lightbox data-pixel="true"
-                      data-src="assets/screenshots/sim-mixer.png"
-                      data-caption="Home Mixer — live stereo meters, active FX overview, and 4-channel level strip.">
-                <img src="assets/screenshots/sim-mixer.png" width="720" height="720" alt="FM-1 Home Mixer screen showing Master and four channel meters">
+                data-src="assets/screenshots/sim-mixer.png"
+                data-caption="Home Mixer — live stereo meters, active FX overview, and 4-channel level strip.">
+                <img src="assets/screenshots/sim-mixer.png" width="720" height="720"
+                  alt="FM-1 Home Mixer screen showing Master and four channel meters">
               </button>
               <figcaption>
                 <strong>Home Mixer</strong>
@@ -377,9 +540,10 @@
 
             <figure class="shot-card">
               <button class="shot-btn" type="button" data-lightbox data-pixel="true"
-                      data-src="assets/screenshots/sim-fx.png"
-                      data-caption="Channel FX &amp; Auto-Tune — focusing a channel shows live pitch lock and K1–K4 controls.">
-                <img src="assets/screenshots/sim-fx.png" width="720" height="720" alt="FM-1 screen focused on Channel 3 Auto-Tune controls">
+                data-src="assets/screenshots/sim-fx.png"
+                data-caption="Channel FX &amp; Auto-Tune — focusing a channel shows live pitch lock and K1–K4 controls.">
+                <img src="assets/screenshots/sim-fx.png" width="720" height="720"
+                  alt="FM-1 screen focused on Channel 3 Auto-Tune controls">
               </button>
               <figcaption>
                 <strong>Channel FX &amp; Auto-Tune</strong>
@@ -389,9 +553,10 @@
 
             <figure class="shot-card">
               <button class="shot-btn" type="button" data-lightbox data-pixel="true"
-                      data-src="assets/screenshots/sim-vocoder.png"
-                      data-caption="Polyphonic Vocoder — play scale-locked melodies and chords directly on the 16 white keys.">
-                <img src="assets/screenshots/sim-vocoder.png" width="720" height="720" alt="FM-1 screen in Polyphonic Vocoder mode on Channel 3">
+                data-src="assets/screenshots/sim-vocoder.png"
+                data-caption="Polyphonic Vocoder — play scale-locked melodies and chords directly on the 16 white keys.">
+                <img src="assets/screenshots/sim-vocoder.png" width="720" height="720"
+                  alt="FM-1 screen in Polyphonic Vocoder mode on Channel 3">
               </button>
               <figcaption>
                 <strong>Polyphonic Vocoder</strong>
@@ -401,9 +566,10 @@
 
             <figure class="shot-card">
               <button class="shot-btn" type="button" data-lightbox data-pixel="true"
-                      data-src="assets/screenshots/sim-glo.png"
-                      data-caption="Settings (GLO) — USB role, Wi-Fi address (sum1.local), BLE-MIDI, and MIDI clock.">
-                <img src="assets/screenshots/sim-glo.png" width="720" height="720" alt="FM-1 GLO settings screen with USB, Wi-Fi, and BLE-MIDI status">
+                data-src="assets/screenshots/sim-glo.png"
+                data-caption="Settings (GLO) — USB role, Wi-Fi address (sum1.local), BLE-MIDI, and MIDI clock.">
+                <img src="assets/screenshots/sim-glo.png" width="720" height="720"
+                  alt="FM-1 GLO settings screen with USB, Wi-Fi, and BLE-MIDI status">
               </button>
               <figcaption>
                 <strong>Settings &amp; Connections</strong>
@@ -422,9 +588,10 @@
           <div class="bbs-grid">
             <figure class="shot-card">
               <button class="shot-btn" type="button" data-lightbox data-pixel="false"
-                      data-src="assets/screenshots/bbs-mixer.png"
-                      data-caption="BBS Full Browser Mixer — stereo meters, 3-band EQ, input strip, and expandable 4-slider FX cards.">
-                <img src="assets/screenshots/bbs-mixer.png" width="1360" height="990" alt="BBS web interface showing Master and Channel 1 mixer strips with EQ and effect cards">
+                data-src="assets/screenshots/bbs-mixer.png"
+                data-caption="BBS Full Browser Mixer — stereo meters, 3-band EQ, input strip, and expandable 4-slider FX cards.">
+                <img src="assets/screenshots/bbs-mixer.png" width="1360" height="990"
+                  alt="BBS web interface showing Master and Channel 1 mixer strips with EQ and effect cards">
               </button>
               <figcaption>
                 <strong>Full Browser Mixer</strong>
@@ -434,9 +601,10 @@
 
             <figure class="shot-card">
               <button class="shot-btn" type="button" data-lightbox data-pixel="false"
-                      data-src="assets/screenshots/bbs-vocoder.png"
-                      data-caption="BBS Playable Vocoder Deck — carrier waveforms, chord modes, formants, and interactive keys.">
-                <img src="assets/screenshots/bbs-vocoder.png" width="1360" height="820" alt="BBS web interface showing the playable Channel 3 Vocoder deck and effect cards">
+                data-src="assets/screenshots/bbs-vocoder.png"
+                data-caption="BBS Playable Vocoder Deck — carrier waveforms, chord modes, formants, and interactive keys.">
+                <img src="assets/screenshots/bbs-vocoder.png" width="1360" height="820"
+                  alt="BBS web interface showing the playable Channel 3 Vocoder deck and effect cards">
               </button>
               <figcaption>
                 <strong>Playable Vocoder Deck</strong>
@@ -490,50 +658,73 @@
           <h3>Why the special power/data splitter?</h3>
           <p>
             Unlike a laptop, the FM-1&rsquo;s USB-C port cannot send 5 V power out to wake up a USB hub.
-            At the same time, many power banks put a &ldquo;fast-charge&rdquo; signal on their data wires that confuses hubs.
-            A simple splitter keeps <strong>power from your power bank</strong> and <strong>data from the FM-1</strong> cleanly separated.
+            At the same time, many power banks put a &ldquo;fast-charge&rdquo; signal on their data wires that confuses
+            hubs.
+            A simple splitter keeps <strong>power from your power bank</strong> and <strong>data from the FM-1</strong>
+            cleanly separated.
           </p>
           <div class="wiring-svg-wrap">
-            <svg class="wiring-svg" viewBox="0 0 820 220" role="img" aria-label="Wiring diagram showing power bank and FM-1 connecting through a splitter to a USB hub with four audio channels, and FM-1 3.5 mm output to speakers or headphones">
-              <rect x="14" y="18" width="184" height="58" rx="10" fill="#0d1720" stroke="#2d4a52" stroke-width="1.5"/>
-              <text x="106" y="43" fill="#e6f2ef" font-size="14" font-weight="700" text-anchor="middle" font-family="sans-serif">5 V Power Bank</text>
-              <text x="106" y="62" fill="#8aa8a2" font-size="12" text-anchor="middle" font-family="monospace">5 V power only</text>
+            <svg class="wiring-svg" viewBox="0 0 820 220" role="img"
+              aria-label="Wiring diagram showing power bank and FM-1 connecting through a splitter to a USB hub with four audio channels, and FM-1 3.5 mm output to speakers or headphones">
+              <rect x="14" y="18" width="184" height="58" rx="10" fill="#0d1720" stroke="#2d4a52" stroke-width="1.5" />
+              <text x="106" y="43" fill="#e6f2ef" font-size="14" font-weight="700" text-anchor="middle"
+                font-family="sans-serif">5 V Power Bank</text>
+              <text x="106" y="62" fill="#8aa8a2" font-size="12" text-anchor="middle" font-family="monospace">5 V power
+                only</text>
 
-              <rect x="14" y="128" width="184" height="68" rx="10" fill="#121c22" stroke="#ffb400" stroke-width="1.6"/>
-              <text x="106" y="154" fill="#ffb400" font-size="14" font-weight="700" text-anchor="middle" font-family="sans-serif">FM-1 + SUM-1</text>
-              <text x="106" y="173" fill="#8aa8a2" font-size="12" text-anchor="middle" font-family="monospace">USB data only</text>
+              <rect x="14" y="128" width="184" height="68" rx="10" fill="#121c22" stroke="#ffb400" stroke-width="1.6" />
+              <text x="106" y="154" fill="#ffb400" font-size="14" font-weight="700" text-anchor="middle"
+                font-family="sans-serif">FM-1 + SUM-1</text>
+              <text x="106" y="173" fill="#8aa8a2" font-size="12" text-anchor="middle" font-family="monospace">USB data
+                only</text>
 
-              <path d="M 198 47 H 254 V 88 H 282" fill="none" stroke="#38e8b8" stroke-width="2.2"/>
-              <path d="M 198 156 H 254 V 114 H 282" fill="none" stroke="#ffb400" stroke-width="2.2"/>
+              <path d="M 198 47 H 254 V 88 H 282" fill="none" stroke="#38e8b8" stroke-width="2.2" />
+              <path d="M 198 156 H 254 V 114 H 282" fill="none" stroke="#ffb400" stroke-width="2.2" />
 
-              <rect x="282" y="68" width="130" height="66" rx="10" fill="#101a22" stroke="#38e8b8" stroke-width="1.5"/>
-              <text x="347" y="96" fill="#38e8b8" font-size="14" font-weight="700" text-anchor="middle" font-family="sans-serif">Splitter</text>
-              <text x="347" y="116" fill="#8aa8a2" font-size="11.5" text-anchor="middle" font-family="monospace">PWR + DATA &rarr; OUT</text>
+              <rect x="282" y="68" width="130" height="66" rx="10" fill="#101a22" stroke="#38e8b8" stroke-width="1.5" />
+              <text x="347" y="96" fill="#38e8b8" font-size="14" font-weight="700" text-anchor="middle"
+                font-family="sans-serif">Splitter</text>
+              <text x="347" y="116" fill="#8aa8a2" font-size="11.5" text-anchor="middle" font-family="monospace">PWR +
+                DATA &rarr; OUT</text>
 
-              <line x1="412" y1="101" x2="466" y2="101" stroke="#38bdf8" stroke-width="2.2"/>
+              <line x1="412" y1="101" x2="466" y2="101" stroke="#38bdf8" stroke-width="2.2" />
 
-              <rect x="466" y="68" width="124" height="66" rx="10" fill="#101a22" stroke="#38bdf8" stroke-width="1.5"/>
-              <text x="528" y="96" fill="#38bdf8" font-size="14" font-weight="700" text-anchor="middle" font-family="sans-serif">USB Hub</text>
-              <text x="528" y="116" fill="#8aa8a2" font-size="11.5" text-anchor="middle" font-family="monospace">4 ports (no PD)</text>
+              <rect x="466" y="68" width="124" height="66" rx="10" fill="#101a22" stroke="#38bdf8" stroke-width="1.5" />
+              <text x="528" y="96" fill="#38bdf8" font-size="14" font-weight="700" text-anchor="middle"
+                font-family="sans-serif">USB Hub</text>
+              <text x="528" y="116" fill="#8aa8a2" font-size="11.5" text-anchor="middle" font-family="monospace">4 ports
+                (no PD)</text>
 
-              <path d="M 590 82 H 646 V 32 H 668" fill="none" stroke="#8aa8a2" stroke-width="1.6"/>
-              <path d="M 590 95 H 646 V 76 H 668" fill="none" stroke="#8aa8a2" stroke-width="1.6"/>
-              <path d="M 590 107 H 646 V 120 H 668" fill="none" stroke="#8aa8a2" stroke-width="1.6"/>
-              <path d="M 590 119 H 646 V 164 H 668" fill="none" stroke="#8aa8a2" stroke-width="1.6"/>
+              <path d="M 590 82 H 646 V 32 H 668" fill="none" stroke="#8aa8a2" stroke-width="1.6" />
+              <path d="M 590 95 H 646 V 76 H 668" fill="none" stroke="#8aa8a2" stroke-width="1.6" />
+              <path d="M 590 107 H 646 V 120 H 668" fill="none" stroke="#8aa8a2" stroke-width="1.6" />
+              <path d="M 590 119 H 646 V 164 H 668" fill="none" stroke="#8aa8a2" stroke-width="1.6" />
 
-              <rect x="668" y="16" width="138" height="32" rx="7" fill="#0d1720" stroke="#263f47"/>
-              <text x="737" y="37" fill="#e6f2ef" font-size="12.5" text-anchor="middle" font-family="sans-serif">CH1 &middot; Mic / FM-1</text>
-              <rect x="668" y="60" width="138" height="32" rx="7" fill="#0d1720" stroke="#263f47"/>
-              <text x="737" y="81" fill="#e6f2ef" font-size="12.5" text-anchor="middle" font-family="sans-serif">CH2 &middot; Headset</text>
-              <rect x="668" y="104" width="138" height="32" rx="7" fill="#0d1720" stroke="#263f47"/>
-              <text x="737" y="125" fill="#e6f2ef" font-size="12.5" text-anchor="middle" font-family="sans-serif">CH3 &middot; Webcam</text>
-              <rect x="668" y="148" width="138" height="32" rx="7" fill="#0d1720" stroke="#263f47"/>
-              <text x="737" y="169" fill="#e6f2ef" font-size="12.5" text-anchor="middle" font-family="sans-serif">CH4 &middot; Sound card</text>
+              <rect x="668" y="16" width="138" height="32" rx="7" fill="#0d1720" stroke="#263f47" />
+              <text x="737" y="37" fill="#e6f2ef" font-size="12.5" text-anchor="middle" font-family="sans-serif">CH1
+                &middot; Device 1</text>
+              <rect x="668" y="60" width="138" height="32" rx="7" fill="#0d1720" stroke="#263f47" />
+              <text x="737" y="81" fill="#e6f2ef" font-size="12.5" text-anchor="middle" font-family="sans-serif">CH2
+                &middot; Device 2</text>
+              <rect x="668" y="104" width="138" height="32" rx="7" fill="#0d1720" stroke="#263f47" />
+              <text x="737" y="125" fill="#e6f2ef" font-size="12.5" text-anchor="middle" font-family="sans-serif">CH3
+                &middot; Device 3</text>
+              <rect x="668" y="148" width="138" height="32" rx="7" fill="#0d1720" stroke="#263f47" />
+              <text x="737" y="169" fill="#e6f2ef" font-size="12.5" text-anchor="middle" font-family="sans-serif">CH4
+                &middot; Device 4</text>
 
-              <path d="M 106 196 V 208 H 282" fill="none" stroke="#9d4edd" stroke-width="2"/>
-              <rect x="282" y="186" width="236" height="30" rx="8" fill="#160f24" stroke="#9d4edd" stroke-width="1.4"/>
-              <text x="400" y="206" fill="#e4caff" font-size="12.5" text-anchor="middle" font-family="sans-serif">3.5 mm Out &rarr; Headphones / Speakers</text>
+              <path d="M 106 196 V 208 H 282" fill="none" stroke="#9d4edd" stroke-width="2" />
+              <rect x="282" y="186" width="236" height="30" rx="8" fill="#160f24" stroke="#9d4edd" stroke-width="1.4" />
+              <text x="400" y="206" fill="#e4caff" font-size="12.5" text-anchor="middle" font-family="sans-serif">3.5 mm
+                Out &rarr; Headphones / Speakers</text>
             </svg>
+          </div>
+          <div class="wiring-note">
+            <span>Any compatible USB audio device works on any port (<code>CH1&ndash;CH4</code>).</span>
+            <button class="info-trigger" type="button" aria-label="Details: Compatible USB audio devices" aria-expanded="false" data-title="Compatible USB Devices (UAC1)">i</button>
+            <div class="info-content">
+              <p>Requires a <strong>USB Audio Class 1 (UAC1)</strong> full-speed device &mdash; the plug-and-play kind that works without custom drivers. Examples include another <strong>FM-1</strong>, a <strong>USB microphone</strong>, the <strong>mic from a webcam</strong>, a <strong>USB headset</strong>, and many other simple USB audio devices.</p>
+            </div>
           </div>
 
           <details class="drawer" style="margin-top:16px;">
@@ -559,9 +750,13 @@
           <div class="compat-card">
             <h4>
               <span>&#9989; Usually works</span>
-              <button class="info-trigger" type="button" aria-label="Technical details: Compatible USB audio devices" aria-expanded="false" data-title="USB Audio Class 1">i</button>
+              <button class="info-trigger" type="button" aria-label="Technical details: Compatible USB audio devices"
+                aria-expanded="false" data-title="USB Audio Class 1">i</button>
               <div class="info-content">
-                <p>SUM-1 supports <strong>USB Audio Class 1 (UAC1)</strong> full-speed (12 Mbps) devices: 16- or 24-bit PCM, mono or stereo (up to 8 channels decoded), 8&ndash;48 kHz sample rates. Four 16-bit 48 kHz stereo streams fit comfortably within the 12 Mbps bus budget (four 24-bit stereo streams exceed it); incompatible devices are skipped safely.</p>
+                <p>SUM-1 supports <strong>USB Audio Class 1 (UAC1)</strong> full-speed (12 Mbps) devices: 16- or 24-bit
+                  PCM, mono or stereo (up to 8 channels decoded), 8&ndash;48 kHz sample rates. Four 16-bit 48 kHz stereo
+                  streams fit comfortably within the 12 Mbps bus budget (four 24-bit stereo streams exceed it);
+                  incompatible devices are skipped safely.</p>
               </div>
             </h4>
             <ul>
@@ -592,7 +787,8 @@
             <p>
               Plug the FM-1 directly into your computer with a USB-C data cable. Use the browser flasher in
               <a href="#flash">Flash &amp; Download</a> below, or download <code>sum1-&lt;version&gt;.fwsc</code>
-              to flash offline with <code>fm1_flash.py</code> / <code>fm1_install.py</code>. Unplug from the computer when done.
+              to flash offline with <code>fm1_flash.py</code> / <code>fm1_install.py</code>. Unplug from the computer
+              when done.
             </p>
           </article>
 
@@ -621,7 +817,8 @@
             <h3>Try your first mix</h3>
             <ul>
               <li>Turn <kbd>K1</kbd>&ndash;<kbd>K4</kbd> to set volumes for channels 1&ndash;4.</li>
-              <li>Hold one of the first 4 black keys and turn <kbd>SELECT</kbd> (volume) or <kbd>ALGORITHM</kbd> (left/right pan).</li>
+              <li>Hold one of the first 4 black keys and turn <kbd>SELECT</kbd> (volume) or <kbd>ALGORITHM</kbd>
+                (left/right pan).</li>
               <li>Hold a black key, tap a white key (try <kbd>G4</kbd> for echo), then turn <kbd>K1</kbd>.</li>
               <li>Press <kbd>SAVE</kbd> to remember your levels, effects, and connected devices.</li>
             </ul>
@@ -632,15 +829,18 @@
         <div class="fixes-grid">
           <div class="fix-card">
             <strong>Screen shows <code>0/4</code> &amp; amber USB</strong>
-            <span>Hub isn&rsquo;t getting 5 V. Check the power bank is on and plugged into the splitter&rsquo;s power input.</span>
+            <span>Hub isn&rsquo;t getting 5 V. Check the power bank is on and plugged into the splitter&rsquo;s power
+              input.</span>
           </div>
           <div class="fix-card">
             <strong>No sound out</strong>
-            <span>Turn up the physical <kbd>MASTER</kbd> knob and make sure the channel isn&rsquo;t muted (<kbd>PLAY</kbd>).</span>
+            <span>Turn up the physical <kbd>MASTER</kbd> knob and make sure the channel isn&rsquo;t muted
+              (<kbd>PLAY</kbd>).</span>
           </div>
           <div class="fix-card">
             <strong>Mic squealing</strong>
-            <span>Move the mic away from speakers, select its black key, tap <kbd>G5</kbd> (Anti-FB), and turn <kbd>K1</kbd> up.</span>
+            <span>Move the mic away from speakers, select its black key, tap <kbd>G5</kbd> (Anti-FB), and turn
+              <kbd>K1</kbd> up.</span>
           </div>
           <div class="fix-card">
             <strong>Need to update or revert</strong>
@@ -653,40 +853,52 @@
           <div class="limit-item">
             <div>
               <strong>Output is the 3.5 mm jack only</strong>
-              <p>While mixing USB inputs, the FM-1 cannot also act as a USB sound card plugged into your computer (and BBS sends controls and meters only).</p>
+              <p>While mixing USB inputs, the FM-1 cannot also act as a USB sound card plugged into your computer (and
+                BBS sends controls and meters only).</p>
             </div>
-            <button class="info-trigger" type="button" aria-label="Technical details: Single USB controller" aria-expanded="false" data-title="Host vs Device Mode">i</button>
+            <button class="info-trigger" type="button" aria-label="Technical details: Single USB controller"
+              aria-expanded="false" data-title="Host vs Device Mode">i</button>
             <div class="info-content">
-              <p>The FM-1 has a single USB0 controller that runs in either Host mode or Device mode. The BBS web companion transfers controls and level meters only &mdash; never audio.</p>
+              <p>The FM-1 has a single USB0 controller that runs in either Host mode or Device mode. The BBS web
+                companion transfers controls and level meters only &mdash; never audio.</p>
             </div>
           </div>
 
           <div class="limit-item">
             <div>
               <strong>Brief ~0.1 s pause when plugging in a new device</strong>
-              <p>Existing channels pause once for roughly a tenth of a second while the hub powers the new port; unplugging is seamless.</p>
+              <p>Existing channels pause once for roughly a tenth of a second while the hub powers the new port;
+                unplugging is seamless.</p>
             </div>
-            <button class="info-trigger" type="button" aria-label="Technical details: Hot-plug pause" aria-expanded="false" data-title="Hot-Plug Enumeration">i</button>
+            <button class="info-trigger" type="button" aria-label="Technical details: Hot-plug pause"
+              aria-expanded="false" data-title="Hot-Plug Enumeration">i</button>
             <div class="info-content">
-              <p>Enumerating a newly connected USB device briefly suspends round-robin audio polling during port reset and descriptor reads, then resumes gap-free.</p>
+              <p>Enumerating a newly connected USB device briefly suspends round-robin audio polling during port reset
+                and descriptor reads, then resumes gap-free.</p>
             </div>
           </div>
 
           <div class="limit-item">
             <div>
               <strong>Remembers up to 16 USB devices</strong>
-              <p>Saved when you press <kbd>SAVE</kbd>; after 16 distinct devices, the oldest device profile rotates out.</p>
+              <p>Saved when you press <kbd>SAVE</kbd>; after 16 distinct devices, the oldest device profile rotates out.
+              </p>
             </div>
-            <button class="info-trigger" type="button" aria-label="Technical details: Device memory" aria-expanded="false" data-title="Flash Device Profiles">i</button>
+            <button class="info-trigger" type="button" aria-label="Technical details: Device memory"
+              aria-expanded="false" data-title="Flash Device Profiles">i</button>
             <div class="info-content">
-              <p>Devices are matched by a 64-bit USB fingerprint (with hub port as a tie-breaker for identical devices without unique serial numbers). Pressing <kbd>SAVE</kbd> stores BPM, Master, Quick Mix Scenes, BLE toggle, and 16 channel profiles without interrupting audio.</p>
+              <p>Devices are matched by a 64-bit USB fingerprint (with hub port as a tie-breaker for identical devices
+                without unique serial numbers). Pressing <kbd>SAVE</kbd> stores BPM, Master, Quick Mix Scenes, BLE
+                toggle, and 16 channel profiles without interrupting audio.</p>
             </div>
           </div>
 
           <div class="limit-item">
             <div>
               <strong>Tempo sync is one-way</strong>
-              <p>SUM-1 sends the USB-MIDI clock; other gear must be set to follow external USB sync (for Sloop: <code>GLO &rarr; SYSTEM &rarr; SYNC = USB</code>).</p>
+              <p>SUM-1 sends the USB-MIDI clock; other gear must be set to follow external USB sync (for Sloop:
+                <code>GLO &rarr; SYSTEM &rarr; SYNC = USB</code>).
+              </p>
             </div>
           </div>
         </div>
@@ -716,7 +928,8 @@
             </p>
 
             <div id="flash-unsupported" class="flash-warn" hidden>
-              This browser does not support WebMIDI. Open this page in Chrome, Edge, or Opera to flash in the browser, or download the <code>.fwsc</code> file on the right.
+              This browser does not support WebMIDI. Open this page in Chrome, Edge, or Opera to flash in the browser,
+              or download the <code>.fwsc</code> file on the right.
             </div>
 
             <div class="flash-pkg-row">
@@ -746,9 +959,13 @@
               <label class="flash-check">
                 <input id="flash-classic" type="checkbox">
                 <span>Classic mode</span>
-                <button class="info-trigger" type="button" aria-label="Details about Classic mode" aria-expanded="false" data-title="Fast vs. Classic Install">i</button>
+                <button class="info-trigger" type="button" aria-label="Details about Classic mode" aria-expanded="false"
+                  data-title="Fast vs. Classic Install">i</button>
                 <div class="info-content">
-                  <p>By default SUM-1 uses fast sector-diff flashing (only rewriting changed 4 KiB sectors). Enable <strong>Classic mode</strong> to rewrite the entire image sequentially, or when flashing an older loader.</p>
+                  <p>By default SUM-1 uses fast sector-diff flashing (only rewriting changed 4 KiB sectors). Enable
+                    <strong>Classic mode</strong> to rewrite the entire image sequentially, or when flashing an older
+                    loader.
+                  </p>
                 </div>
               </label>
             </div>
@@ -777,16 +994,19 @@
             </p>
 
             <div class="dl-box">
-              <a id="btn-download-fwsc" class="btn btn-primary" href="firmware/sum1-latest.fwsc" download="sum1-v0.8.10.fwsc">
+              <a id="btn-download-fwsc" class="btn btn-primary" href="firmware/sum1-latest.fwsc"
+                download="sum1-v0.8.10.fwsc">
                 Download sum1-v0.8.10.fwsc
               </a>
               <div class="dl-meta">
                 <span id="dl-size">602.3 KiB</span>
                 <span aria-hidden="true">&middot;</span>
                 <span>SHA-256: <code id="dl-sha">082a8828&hellip;8bb68630</code></span>
-                <button id="btn-copy-sha" class="link-btn" type="button" data-sha="082a8828fcaf601daa36f01527238dad229586ad7a9c303ba188d7ea8bb68630">Copy</button>
+                <button id="btn-copy-sha" class="link-btn" type="button"
+                  data-sha="082a8828fcaf601daa36f01527238dad229586ad7a9c303ba188d7ea8bb68630">Copy</button>
               </div>
-              <a class="dl-gh-link" href="https://github.com/grownseed/sum-1/releases/latest" target="_blank" rel="noopener">
+              <a class="dl-gh-link" href="https://github.com/grownseed/sum-1/releases/latest" target="_blank"
+                rel="noopener">
                 All releases &amp; CLI scripts on GitHub &rarr;
               </a>
             </div>
@@ -794,16 +1014,211 @@
             <div class="flash-alt">
               <h4>Other ways to install</h4>
               <ul class="flash-alt-list">
-                <li><strong>Command line:</strong> <code>python3 fm1_install.py sum1-v0.8.10.fwsc</code> (or <code>scripts/fm1_flash.py</code> on Linux)</li>
-                <li><strong>Wi-Fi OTA:</strong> once installed, update wirelessly with <code>scripts/s1_debug.py ota sum1.fwsc</code></li>
-                <li><strong>The Firmware Hub:</strong> also listed on <a href="https://thefirmwarehub.com" target="_blank" rel="noopener">thefirmwarehub.com</a></li>
+                <li><strong>Command line:</strong> <code>python3 fm1_install.py sum1-v0.8.10.fwsc</code> (or
+                  <code>scripts/fm1_flash.py</code> on Linux)
+                </li>
+                <li><strong>Wi-Fi OTA:</strong> once installed, update wirelessly with
+                  <code>scripts/s1_debug.py ota sum1.fwsc</code>
+                </li>
+                <li><strong>The Firmware Hub:</strong> also listed on <a href="https://thefirmwarehub.com"
+                    target="_blank" rel="noopener">thefirmwarehub.com</a></li>
               </ul>
             </div>
 
             <p class="flash-safety">
-              <strong>Reversible &amp; safe:</strong> SUM-1 never touches the FM-1 boot sector. Plugging into a computer anytime switches SUM-1 back to USB-device mode so you can update or restore stock <code>FM-1.fwsc</code>.
+              <strong>Reversible &amp; safe:</strong> SUM-1 never touches the FM-1 boot sector. Plugging into a computer
+              anytime switches SUM-1 back to USB-device mode so you can update or restore stock <code>FM-1.fwsc</code>.
             </p>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Full Specifications -->
+    <section id="specs" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>Full Specifications</h2>
+          <p>
+            Every feature, effect, control mapping, and connectivity transport built into SUM-1.
+            Looking for step-by-step instructions? Read the <a href="docs.html">User Documentation</a>.
+          </p>
+        </div>
+
+        <div class="specs-grid">
+          <article class="card spec-group">
+            <h3>Audio &amp; USB Host</h3>
+            <dl class="spec-list">
+              <div>
+                <dt>Inputs</dt>
+                <dd>Up to 4 simultaneous USB Audio Class 1 (UAC1) devices behind a 4-port USB hub
+                  (<code>port 1 &rarr; CH1 &hellip; port 4 &rarr; CH4</code>)</dd>
+              </div>
+              <div>
+                <dt>Input formats</dt>
+                <dd>Full-speed USB (12 Mbps), 16- or 24-bit PCM, mono or stereo (up to 8 channels decoded), 8&ndash;48
+                  kHz; independent drift-locked resampler per channel</dd>
+              </div>
+              <div>
+                <dt>Audio output</dt>
+                <dd>44.1 kHz stereo via CS4344 3.5 mm headphone/line DAC</dd>
+              </div>
+              <div>
+                <dt>Hot-plug</dt>
+                <dd>Plug or unplug devices live without stopping remaining inputs (~0.1 s one-time pause on connect;
+                  seamless disconnect)</dd>
+              </div>
+            </dl>
+          </article>
+
+          <article class="card spec-group">
+            <h3>Mixer, EQ &amp; Dynamics</h3>
+            <dl class="spec-list">
+              <div>
+                <dt>Bus architecture</dt>
+                <dd>4 input channels (<code>CH1&ndash;CH4</code>) + merged <code>Master</code> bus with stereo L/R
+                  meters, peak-hold markers, and clip badges</dd>
+              </div>
+              <div>
+                <dt>Input Strip</dt>
+                <dd>Pre-FX gain (<code>&minus;12</code> to <code>+18 dB</code>), routing (<code>ST</code>,
+                  <code>L</code>, <code>R</code>, <code>L+R</code>), polarity invert
+                  (<code>NRM</code>/<code>INV</code>), low-cut filter (<code>OFF</code>, <code>80</code>,
+                  <code>120</code>, <code>180 Hz</code>)
+                </dd>
+              </div>
+              <div>
+                <dt>3-Band EQ</dt>
+                <dd>Per-channel &amp; Master: Low shelf (<code>&plusmn;12 dB</code>), sweepable Mid bell
+                  (<code>&plusmn;12 dB</code>, <code>250 Hz&ndash;4.0 kHz</code>), High shelf
+                  (<code>&plusmn;12 dB</code>)</dd>
+              </div>
+              <div>
+                <dt>Master bus</dt>
+                <dd>Trim, balance, soft-limiter (<code>0&ndash;100%</code>), stereo/mono fold, smooth fade-out/in
+                  (<code>OCT+</code>), Talkover Ducker (<code>CH1&ndash;CH4</code> trigger, <code>0</code> to
+                  <code>&minus;24 dB</code>, <code>50 ms&ndash;1.5 s</code> release)
+                </dd>
+              </div>
+            </dl>
+          </article>
+
+          <article class="card spec-group">
+            <h3>16 Built-in Audio Effects</h3>
+            <dl class="spec-list">
+              <div>
+                <dt>Channel &amp; Master (13)</dt>
+                <dd><code>F3&ndash;D5</code> stackable: Low-Pass (<code>LP</code>), High-Pass (<code>HP</code>),
+                  Bitcrush (<code>CR</code>), Overdrive (<code>DR</code>), BPM Gate (<code>GT</code>), BPM
+                  Tremolo/Auto-Pan (<code>TR</code>), Mono/Width (<code>MN</code>), DJ Band Kill (<code>KL</code>), BPM
+                  Dub Echo (<code>EC</code>), Stereo Reverb (<code>RV</code>), Compressor &amp; Beat Pump
+                  (<code>CP</code>), 4-Stage Phaser (<code>PH</code>), BPM Beat Stutter (<code>ST</code>,
+                  <code>1/4&ndash;1/32</code>, <code>0.5&times;&ndash;2.0&times;</code> pitch)
+                </dd>
+              </div>
+              <div>
+                <dt>Channel-only vocal/mic (3)</dt>
+                <dd><code>E5&ndash;G5</code>: Auto-Tune &amp; Dry Chromatic Tuner (<code>TN</code>), 4-Voice Choir
+                  (<code>CH</code>), Pre-FX Anti-Feedback (<code>FB</code> &mdash; noise gate +
+                  <code>0&ndash;12 Hz</code> pitch shift + <code>60&ndash;300 Hz</code> HPF)
+                </dd>
+              </div>
+              <div>
+                <dt>FX Bypass</dt>
+                <dd><code>OCT&minus;</code> tap-to-latch or hold (<code>&ge;350 ms</code>) momentary A/B peek</dd>
+              </div>
+            </dl>
+          </article>
+
+          <article class="card spec-group">
+            <h3>Vocals, Harmony &amp; Vocoder</h3>
+            <dl class="spec-list">
+              <div>
+                <dt>Key &amp; Scale</dt>
+                <dd>Global Song Root (<code>C&ndash;B</code>) and 8 scales (<code>CHR</code>, <code>MAJ</code>,
+                  <code>MIN</code>, <code>DOR</code>, <code>MIX</code>, <code>PMJ</code>, <code>PMN</code>,
+                  <code>BLU</code>) with per-channel override &amp; range (<code>BAS</code>, <code>ALT</code>,
+                  <code>SOP</code>)
+                </dd>
+              </div>
+              <div>
+                <dt>Auto-Tune (<code>E5</code>)</dt>
+                <dd>Retune speed (<code>0&ndash;100 ms</code>), Humanize, Flex-Tune; runs as a silent dry chromatic
+                  tuner at <code>0%</code> mix even when muted</dd>
+              </div>
+              <div>
+                <dt>4-Voice Choir (<code>F5</code>)</dt>
+                <dd>8 voicings (<code>UNI</code>, <code>OCT</code>, <code>3RD</code>, <code>5TH</code>,
+                  <code>TRI</code>, <code>7TH</code>, <code>OPN</code>, <code>SUB</code>), stereo spread, human
+                  modulation; single granular pass when stacked with Auto-Tune
+                </dd>
+              </div>
+              <div>
+                <dt>Polyphonic Vocoder (<code>LFO</code>)</dt>
+                <dd>12-band vocoder, 4-voice polyphony or 6 chord modes (<code>OCT</code>, <code>5TH</code>,
+                  <code>TRI</code>, <code>7TH</code>, <code>SS2</code>, <code>SS4</code>), 7 carriers (<code>SAW</code>,
+                  <code>SUB</code>, <code>SUP</code>, <code>PLS</code>, <code>SQR</code>, <code>SYN</code>,
+                  <code>WHS</code>), formant (<code>&minus;3..+3</code>), octave (<code>&minus;1..+1</code>), hands-free
+                  <code>HOLD</code>
+                </dd>
+              </div>
+            </dl>
+          </article>
+
+          <article class="card spec-group">
+            <h3>Performance Controls &amp; Memory</h3>
+            <dl class="spec-list">
+              <div>
+                <dt>Hybrid scopes</dt>
+                <dd>Hold black keys 1&ndash;4 (<code>F&#9839;3&ndash;C&#9839;4</code>) for momentary peek or tap to lock
+                  <code>CH1&ndash;CH4</code>; <code>HOME</code> returns to Master
+                </dd>
+              </div>
+              <div>
+                <dt>Direct mutes &amp; scenes</dt>
+                <dd>Black keys 5&ndash;8 (<code>D&#9839;4&ndash;A&#9839;4</code>) mute <code>CH1&ndash;CH4</code>
+                  directly; black keys 9&ndash;10 (<code>C&#9839;5&ndash;D&#9839;5</code>) save/recall 2 click-free
+                  Quick Mix Scenes</dd>
+              </div>
+              <div>
+                <dt>Encoders &amp; LEDs</dt>
+                <dd><code>K1&ndash;K4</code> adapt to <code>ENV</code> (4-ch levels), <code>FX</code>,
+                  <code>EDIT</code>, or <code>LFO</code>; endless <code>SELECT</code>/<code>ALGORITHM</code> encoders
+                  avoid jumps; backlit key status indicators
+                </dd>
+              </div>
+              <div>
+                <dt>Flash memory (<code>SAVE</code>)</dt>
+                <dd>Saves BPM, Master, 2 Quick Mix Scenes, BLE toggle, and up to 16 remembered USB device profiles
+                  (64-bit USB ID + hub-port tie-breaker) without audio dropouts</dd>
+              </div>
+            </dl>
+          </article>
+
+          <article class="card spec-group">
+            <h3>Tempo, Connectivity &amp; Firmware</h3>
+            <dl class="spec-list">
+              <div>
+                <dt>Tempo &amp; MIDI clock</dt>
+                <dd><code>40&ndash;240 BPM</code> (<code>PRESETS</code> knob or <code>ARP</code> tap tempo);
+                  <code>SEQ</code> starts/stops 24 PPQN USB-MIDI clock out to connected MIDI gear
+                </dd>
+              </div>
+              <div>
+                <dt>Browser-Based &ldquo;Sister&rdquo;</dt>
+                <dd>Self-hosted web mixer (controls &amp; meters only) over Wi-Fi WebSocket (SoftAP
+                  <code>192.168.4.1</code> or STA <code>sum1.local</code>), USB-C CDC-NCM (<code>192.168.8.1</code>),
+                  USB WebMIDI, or BLE-MIDI (<code>SUM-1 XXXX</code>)
+                </dd>
+              </div>
+              <div>
+                <dt>Platform &amp; safety</dt>
+                <dd>M-VAVE FM-1 (AC7911B / <code>pi32v2</code>, <code>felucca-bsp</code>, <code>FM-1_8915</code>),
+                  240&times;240 TFT (<code>Home</code>, <code>GLO</code>, <code>USB Tech</code>), never modifies boot
+                  sector, auto PC-device fallback, WebMIDI/CLI/Wi-Fi OTA updates, MPL-2.0 license</dd>
+              </div>
+            </dl>
+          </article>
         </div>
       </div>
     </section>
@@ -816,10 +1231,11 @@
         <span>SUM-1 &middot; v0.8.10 &middot; MPL-2.0</span>
       </div>
       <div class="footer-links">
+        <a href="docs.html">User Documentation</a>
         <a href="https://github.com/grownseed/sum-1" target="_blank" rel="noopener">GitHub</a>
         <a href="https://github.com/grownseed/sum-1/releases" target="_blank" rel="noopener">Releases</a>
-        <a href="https://github.com/grownseed/sum-1/blob/main/docs/USER_GUIDE.md" target="_blank" rel="noopener">User Guide</a>
-        <a href="https://github.com/grownseed/sum-1/blob/main/docs/SETUP.md" target="_blank" rel="noopener">Setup Guide</a>
+        <a href="https://github.com/grownseed/sum-1/blob/main/docs/SETUP.md" target="_blank" rel="noopener">Setup
+          Guide</a>
         <a href="https://thefirmwarehub.com" target="_blank" rel="noopener">The Firmware Hub</a>
         <a href="https://github.com/grownseed/sum-1/blob/main/LICENSE" target="_blank" rel="noopener">License</a>
       </div>
@@ -852,4 +1268,5 @@
   <script src="flasher.js"></script>
   <script src="app.js"></script>
 </body>
+
 </html>

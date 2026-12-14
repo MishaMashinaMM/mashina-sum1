@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>User Documentation — SUM-1</title>
+  <meta name="description" content="Complete SUM-1 user documentation: big-picture overview, scopes, keys and knobs, 16 effects, Vocoder, Auto-Tune, BBS connectivity, hardware setup, and troubleshooting.">
+  <link rel="canonical" href="https://sum-1.io/docs.html">
+  <link rel="icon" type="image/svg+xml" href="assets/sum1-icon.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body id="top">
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="index.html" aria-label="SUM-1 Home">
+        <img class="brand-logo" src="assets/sum1-logo.svg" alt="SUM-1">
+      </a>
+
+      <button id="nav-toggle" class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links">Menu</button>
+
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="index.html#features">Features</a>
+        <a href="index.html#screenshots">Screenshots</a>
+        <a href="index.html#quick-start">Quick Start</a>
+        <a href="index.html#specs">Specs</a>
+        <a class="nav-active" href="docs.html" aria-current="page">Docs</a>
+        <a class="nav-cta" href="index.html#flash">Flash &amp; Download</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="docs-main">
+    <div class="container docs-layout">
+      <aside class="docs-toc" aria-label="Documentation contents">
+        <div class="docs-toc-card">
+          <div class="docs-toc-group">
+            <span class="docs-toc-label">Start here</span>
+            <a href="#overview">Overview</a>
+            <a href="#scopes">The big idea: 5 scopes</a>
+            <a href="#layout">Controls at a glance</a>
+          </div>
+          <div class="docs-toc-group">
+            <span class="docs-toc-label">Reference</span>
+            <a href="#screens">Screens</a>
+            <a href="#keys-knobs">Keys &amp; knobs</a>
+            <a href="#scenes">Direct mutes &amp; scenes</a>
+            <a href="#effects">Effects (16 white keys)</a>
+            <a href="#edit">Multi-page EDIT</a>
+            <a href="#vocoder">Vocoder (LFO)</a>
+            <a href="#tempo">Tempo &amp; MIDI clock</a>
+            <a href="#devices-memory">Hot-plug &amp; memory</a>
+            <a href="#bbs">Browser-Based &ldquo;Sister&rdquo;</a>
+            <a href="#glo">Settings (GLO)</a>
+            <a href="#setup-flashing">Wiring &amp; flashing</a>
+            <a href="#troubleshooting">Troubleshooting</a>
+          </div>
+        </div>
+      </aside>
+
+      <article class="docs-article">
+        <header class="docs-hero">
+          <div class="eyebrow">SUM-1 User Documentation &middot; v0.8.10</div>
+          <h1>Everything you need to use SUM-1</h1>
+          <p>
+            Start with the short overview below to see how SUM-1 thinks about channels, keys, and knobs.
+            Then jump straight to whichever section you need.
+          </p>
+        </header>
+
+        <!-- Part 1: Overview -->
+        <section id="overview" class="docs-sec">
+          <h2>Overview</h2>
+          <p>
+            <strong>SUM-1</strong> is standalone 4-channel USB audio mixer firmware for the M-VAVE FM-1.
+            Plug up to four USB Audio Class 1 sources (other FM-1s, USB microphones, headsets, webcams,
+            or simple sound cards) into a powered USB hub, and SUM-1 resamples, shapes, and mixes them live
+            out of the FM-1&rsquo;s <strong>3.5 mm headphone/line jack</strong>.
+          </p>
+          <div class="docs-overview-grid">
+            <div class="card">
+              <h3>Standalone hardware</h3>
+              <p>Everything is reachable directly from the FM-1&rsquo;s keys, knobs, and 240&times;240 screen with minimal menu diving.</p>
+            </div>
+            <div class="card">
+              <h3>Optional browser screen</h3>
+              <p>Need wider faders and sliders? Open the built-in <strong>Browser-Based &ldquo;Sister&rdquo; (BBS)</strong> over Wi-Fi, USB-C, WebMIDI, or Bluetooth MIDI.</p>
+            </div>
+          </div>
+        </section>
+
+        <section id="scopes" class="docs-sec">
+          <h2>The big idea: Master or one input (5 scopes)</h2>
+          <p>
+            SUM-1 has <strong>five buses you can adjust</strong>: the four USB inputs (<code>CH1&ndash;CH4</code>)
+            and the merged <strong>Master</strong> mix (<code>MST</code>). Every control &mdash; volume, pan, EQ, and
+            effects &mdash; acts on whichever <strong>scope</strong> is currently active (shown as a pill in the top bar).
+          </p>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Scope</th><th>How to select it</th><th>What you adjust</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>Master (<code>MST</code>)</strong> &mdash; default</td><td>Nothing selected, or press <kbd>HOME</kbd> on the Home screen</td><td>The merged output</td></tr>
+                <tr><td><strong>One input (<code>CH1&ndash;CH4</code>)</strong></td><td>Use the first four black keys (<code>F&#9839;3, G&#9839;3, A&#9839;3, C&#9839;4</code>)</td><td>Only that input</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <ul>
+            <li><strong>Hold</strong> one of the first 4 black keys while turning a knob or tapping an effect to make a quick &ldquo;peek&rdquo; edit. Let go and you snap right back to Master.</li>
+            <li><strong>Tap</strong> a black key to <strong>lock</strong> that input as the scope for longer sessions; tap it again (or press <kbd>HOME</kbd>) to return to Master.</li>
+            <li><strong>Key lights:</strong> <em>Off</em> = port empty; <em>faint glow</em> = device connected; <em>full glow</em> = channel selected or key held.</li>
+          </ul>
+        </section>
+
+        <section id="layout" class="docs-sec">
+          <h2>Controls at a glance</h2>
+          <p>Before reading the full button table, here is the 4-zone mental map of the FM-1 surface:</p>
+          <div class="docs-zones">
+            <div class="docs-zone">
+              <strong>Black keys 1&ndash;4 (<code>F&#9839;3&ndash;C&#9839;4</code>)</strong>
+              <span>Select <code>CH1&ndash;CH4</code> (hold = peek, tap = lock).</span>
+            </div>
+            <div class="docs-zone">
+              <strong>Black keys 5&ndash;8 (<code>D&#9839;4&ndash;A&#9839;4</code>)</strong>
+              <span>Instant mute toggle for <code>CH1&ndash;CH4</code> without leaving your current scope.</span>
+            </div>
+            <div class="docs-zone">
+              <strong>Black keys 9&ndash;10 (<code>C&#9839;5&ndash;D&#9839;5</code>)</strong>
+              <span>Quick Mix Scenes 1 &amp; 2 (hold to save, tap to recall).</span>
+            </div>
+            <div class="docs-zone">
+              <strong>White keys 1&ndash;16 (<code>F3&ndash;G5</code>)</strong>
+              <span>16 audio effects (13 shared on Master &amp; channels, plus 3 vocal/mic FX on channels) &mdash; or playable notes in Vocoder mode.</span>
+            </div>
+            <div class="docs-zone">
+              <strong>Knobs <kbd>K1</kbd>&ndash;<kbd>K4</kbd></strong>
+              <span>Context-aware: <code>CH1&ndash;CH4</code> volumes by default (<kbd>ENV</kbd>), focused effect parameters (<kbd>FX</kbd>), setup pages (<kbd>EDIT</kbd>), or Vocoder controls (<kbd>LFO</kbd>).</span>
+            </div>
+            <div class="docs-zone">
+              <strong><kbd>SELECT</kbd>, <kbd>ALGORITHM</kbd>, <kbd>MASTER</kbd>, <kbd>PRESETS</kbd></strong>
+              <span>Endless encoders for scope volume/trim (<kbd>SELECT</kbd>) &amp; pan/balance (<kbd>ALGORITHM</kbd>), physical <kbd>MASTER</kbd> output level, and BPM (<kbd>PRESETS</kbd>).</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Part 2: Detailed Reference -->
+        <section id="screens" class="docs-sec">
+          <h2>Screens</h2>
+          <div class="docs-screens-pair">
+            <figure class="shot-card">
+              <button class="shot-btn" type="button" data-lightbox data-pixel="true"
+                      data-src="assets/screenshots/sim-mixer.png"
+                      data-caption="Home screen — top bar, Master &amp; CH1–CH4 L/R meters, active FX tags, and K1–K4 strip.">
+                <img src="assets/screenshots/sim-mixer.png" width="720" height="720" alt="SUM-1 Home screen">
+              </button>
+              <figcaption>
+                <strong>Home screen (default)</strong>
+                Top bar shows scope (<code>MST</code>/<code>CHn</code>), tempo with beat blink, USB/Wi-Fi/BT/battery icons, and active inputs (<code>3/4</code>). Each strip displays L/R meters with peak-hold &amp; clip badges plus all 16 effect tags.
+              </figcaption>
+            </figure>
+
+            <figure class="shot-card">
+              <button class="shot-btn" type="button" data-lightbox data-pixel="true"
+                      data-src="assets/screenshots/sim-glo.png"
+                      data-caption="GLO Settings — live USB, Wi-Fi (sum1.local), and BLE endpoints plus 7 settings rows.">
+                <img src="assets/screenshots/sim-glo.png" width="720" height="720" alt="SUM-1 GLO settings screen">
+              </button>
+              <figcaption>
+                <strong>GLO Settings &amp; USB Tech</strong>
+                Press <kbd>GLO</kbd> once for Settings (live endpoints + 7 options), a second time for the <strong>USB Tech</strong> packet/error monitor, and a third time (or <kbd>HOME</kbd>) to return.
+              </figcaption>
+            </figure>
+          </div>
+        </section>
+
+        <section id="keys-knobs" class="docs-sec">
+          <h2>Keys &amp; knobs</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Control</th><th>In Master scope (<code>MST</code>)</th><th>In input scope (<code>CH1&ndash;CH4</code>)</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>Black keys 1&ndash;4</strong> (<code>F&#9839;3&ndash;C&#9839;4</code>)</td><td>Select an input (hold = peek, tap = lock)</td><td>Switch / toggle input scope</td></tr>
+                <tr><td><strong>Black keys 5&ndash;8</strong> (<code>D&#9839;4&ndash;A&#9839;4</code>)</td><td>Direct mute toggle for <code>CH1&ndash;CH4</code> without changing scope</td><td>Same</td></tr>
+                <tr><td><strong>Black keys 9&ndash;10</strong> (<code>C&#9839;5&ndash;D&#9839;5</code>)</td><td>Quick Mix Scenes 1&ndash;2: hold (~&frac12; s) save, tap recall, <kbd>REC</kbd>+tap clear</td><td>Same</td></tr>
+                <tr><td><strong>White keys 1&ndash;16</strong> (<code>F3&ndash;G5</code>)</td><td>Focus one of 13 Master FX (<code>F3&ndash;D5</code>; <code>E5/F5/G5</code> jump to first input) &amp; enter FX mode</td><td>Focus any of the 16 FX on that input only</td></tr>
+                <tr><td><kbd>K1</kbd>&ndash;<kbd>K4</kbd></td><td><code>ENV</code>: <code>CH1&ndash;CH4</code> volumes; <code>FX</code>: focused effect; <code>EDIT</code>: setup pages</td><td>Same (<code>EDIT</code> = Key/Scale, Input Strip, or 3-Band EQ)</td></tr>
+                <tr><td><kbd>ENV</kbd></td><td>Tap to toggle/latch <code>K1&ndash;K4</code> between Mix Levels &amp; FX; hold to peek levels</td><td>Same</td></tr>
+                <tr><td><kbd>FX</kbd></td><td>Return <code>K1&ndash;K4</code> directly to the last focused effect</td><td>Same</td></tr>
+                <tr><td><kbd>LFO</kbd></td><td>Toggle Vocoder mode on the first active input</td><td>Toggle Vocoder mode on this input</td></tr>
+                <tr><td><kbd>SELECT</kbd> knob</td><td>Master trim (or Vocoder mix in Vocoder mode)</td><td>Input volume (or Vocoder mix)</td></tr>
+                <tr><td><kbd>ALGORITHM</kbd> knob</td><td>Master balance (L &harr; R)</td><td>Input pan (L &harr; R)</td></tr>
+                <tr><td><kbd>MASTER</kbd> knob</td><td>Overall 3.5 mm output volume (always main output)</td><td>Same</td></tr>
+                <tr><td><kbd>PLAY</kbd></td><td>Mute / unmute Master</td><td>Mute / unmute this input</td></tr>
+                <tr><td><kbd>SEL</kbd></td><td>Clear all solos</td><td>Tap: solo input; hold (~&frac12; s): clear all solos</td></tr>
+                <tr><td><kbd>REC</kbd></td><td>Hold (~&frac12; s): reset Master FX, trim, balance, limiter &amp; mono</td><td>Hold (~&frac12; s): reset that input completely</td></tr>
+                <tr><td><kbd>EDIT</kbd></td><td>Cycle <code>1/3 KEY</code> &rarr; <code>2/3 EQ</code> &rarr; <code>3/3 DUCK</code> &rarr; exit (hold resets page)</td><td>Cycle <code>1/3 KEY</code> &rarr; <code>2/3 IN</code> &rarr; <code>3/3 EQ</code> &rarr; exit (hold resets page)</td></tr>
+                <tr><td><kbd>PRESETS</kbd> knob</td><td>Tempo (40&ndash;240 BPM)</td><td>Same</td></tr>
+                <tr><td><kbd>SEQ</kbd> / <kbd>ARP</kbd></td><td><kbd>SEQ</kbd>: start/stop tempo clock; <kbd>ARP</kbd>: tap tempo</td><td>Same</td></tr>
+                <tr><td><kbd>SAVE</kbd></td><td>Save BPM, Master, Quick Mix Scenes &amp; up to 16 USB device profiles to flash</td><td>Same</td></tr>
+                <tr><td><kbd>OCT&minus;</kbd> / <kbd>OCT+</kbd></td><td><kbd>OCT&minus;</kbd>: FX Bypass (tap latch / hold A-B peek); <kbd>OCT+</kbd>: smooth Master fade</td><td>Same (or Vocoder octave <code>&minus;1..+1</code> in <code>LFO</code> mode)</td></tr>
+                <tr><td><kbd>GLO</kbd> / <kbd>HOME</kbd></td><td><kbd>GLO</kbd>: Settings &rarr; USB Tech &rarr; Home; <kbd>HOME</kbd>: Master &amp; Mix Levels</td><td>Same</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="scenes" class="docs-sec">
+          <h2>Direct mutes &amp; Quick Mix Scenes</h2>
+          <ul>
+            <li><strong>Direct mutes (<code>D&#9839;4, F&#9839;4, G&#9839;4, A&#9839;4</code>):</strong> Tap to mute/unmute <code>CH1&ndash;CH4</code> from any scope. Off = unplugged, faint = active &amp; unmuted, bright = muted.</li>
+            <li><strong>Quick Mix Scenes 1 &amp; 2 (<code>C&#9839;5, D&#9839;5</code>):</strong> Hold (~&frac12; s) to save, tap to recall smoothly with click-free gain slew, <kbd>REC</kbd>+tap to clear. Off = empty, faint = saved, bright = matching current mix.</li>
+            <li><strong>What scenes capture:</strong> Channel level, pan, mute, solo, 3-band EQ, the 15 creative FX (<code>LP&ndash;CH</code>), Master trim, balance, mute, limiter, mono, Master EQ, Master FX (<code>LP&ndash;ST</code>), and Song Key/Scale. Anti-Feedback (<code>G5</code>), Input Strip (<code>PRE/IN/PHS/LC</code>), Talkover Ducker, BPM, and the physical <kbd>MASTER</kbd> pot stay untouched so mic safety and clock sync remain intact.</li>
+          </ul>
+        </section>
+
+        <section id="effects" class="docs-sec">
+          <h2>Effects (all 16 white keys)</h2>
+          <p>
+            Every effect starts at <code>0%</code> (off). Tap a white key to focus it and turn <kbd>K1</kbd> above <code>0%</code>
+            to turn it on; <kbd>K2&ndash;K4</kbd> shape the sound. Long-press a white key (~&frac12; s) to reset that effect.
+            The first 13 (<code>F3&ndash;D5</code>) are stackable on both channels and Master; the last three (<code>E5&ndash;G5</code>)
+            are per-channel only.
+          </p>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Key</th><th>Tag</th><th>Effect</th><th>K1</th><th>K2</th><th>K3</th><th>K4</th><th>What it does</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>F3</code></td><td><code>LP</code></td><td><strong>LPF</strong></td><td>AMT</td><td>RES</td><td>DRV</td><td>MIX</td><td>Low-pass filter (muffle / sweep)</td></tr>
+                <tr><td><code>G3</code></td><td><code>HP</code></td><td><strong>HPF</strong></td><td>AMT</td><td>SLP</td><td>AIR</td><td>MIX</td><td>High-pass filter (thin out)</td></tr>
+                <tr><td><code>A3</code></td><td><code>CR</code></td><td><strong>CRUSH</strong></td><td>AMT</td><td>BIT</td><td>DEC</td><td>TON</td><td>Bit-crush and sample-rate reduction</td></tr>
+                <tr><td><code>B3</code></td><td><code>DR</code></td><td><strong>DRIVE</strong></td><td>AMT</td><td>TON</td><td>ASY</td><td>MIX</td><td>Warm overdrive</td></tr>
+                <tr><td><code>C4</code></td><td><code>GT</code></td><td><strong>GATE</strong></td><td>AMT</td><td>DIV</td><td>DTY</td><td>SMH</td><td>Rhythmic gate locked to tempo</td></tr>
+                <tr><td><code>D4</code></td><td><code>TR</code></td><td><strong>TREM</strong></td><td>AMT</td><td>DIV</td><td>PAN</td><td>SHP</td><td>Tempo-synced tremolo / auto-pan</td></tr>
+                <tr><td><code>E4</code></td><td><code>MN</code></td><td><strong>MONO</strong></td><td>AMT</td><td>BAS</td><td>BAL</td><td>SID</td><td>Mono / stereo width</td></tr>
+                <tr><td><code>F4</code></td><td><code>KL</code></td><td><strong>KILL</strong></td><td>AMT</td><td>MOD</td><td>FRQ</td><td>MIX</td><td>DJ-style band kill / cut</td></tr>
+                <tr><td><code>G4</code></td><td><code>EC</code></td><td><strong>ECHO</strong></td><td>SND</td><td>DIV</td><td>FBK</td><td>TON</td><td>Tempo-synced dub echo send</td></tr>
+                <tr><td><code>A4</code></td><td><code>RV</code></td><td><strong>REVERB</strong></td><td>SND</td><td>DEC</td><td>DMP</td><td>PRE</td><td>Stereo reverb send (0&ndash;45 ms pre-delay)</td></tr>
+                <tr><td><code>B4</code></td><td><code>CP</code></td><td><strong>COMP</strong></td><td>AMT</td><td>THR</td><td>PMP</td><td>MUP</td><td>4:1 compressor + BPM sidechain pump</td></tr>
+                <tr><td><code>C5</code></td><td><code>PH</code></td><td><strong>PHASER</strong></td><td>AMT</td><td>RAT</td><td>FBK</td><td>CLR</td><td>4-stage stereo all-pass phaser</td></tr>
+                <tr><td><code>D5</code></td><td><code>ST</code></td><td><strong>STUT</strong></td><td>AMT</td><td>DIV</td><td>PIT</td><td>DEC</td><td>BPM beat stutter / freeze (0.5&times;&ndash;2.0&times;)</td></tr>
+                <tr><td><code>E5</code></td><td><code>TN</code></td><td><strong>TUNE</strong></td><td>MIX</td><td>SPD</td><td>HUM</td><td>FLX</td><td>Per-input Auto-Tune + dry tuner at 0%</td></tr>
+                <tr><td><code>F5</code></td><td><code>CH</code></td><td><strong>CHOIR</strong></td><td>MIX</td><td>VOI</td><td>SPR</td><td>MOD</td><td>Per-input 4-voice Choir harmonizer</td></tr>
+                <tr><td><code>G5</code></td><td><code>FB</code></td><td><strong>ANTI-FB</strong></td><td>AMT</td><td>GAT</td><td>SHF</td><td>HPF</td><td>Per-input gate + 0&ndash;12 Hz shift + rumble cut</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3>Vocal &amp; mic details (<code>E5 / TN</code>, <code>F5 / CH</code>, <code>G5 / FB</code>)</h3>
+          <ul>
+            <li><strong>Dry Chromatic Tuner (<code>E5</code> at <code>0%</code> mix):</strong> Focus <code>E5</code> with <code>MIX = 0%</code> to view live note &amp; cents (<code>TUNER A4 +0c</code>) without altering dry audio &mdash; works even when the channel is muted for silent tuning.</li>
+            <li><strong>Auto-Tune (<code>E5</code> &gt; <code>0%</code>):</strong> Uses the effective Key, Scale, and Range (<code>BAS</code> 70&ndash;420 Hz, <code>ALT</code> 90&ndash;700 Hz, <code>SOP</code> 160&ndash;1100 Hz) from <kbd>EDIT</kbd>. <code>SPD</code> sets retune speed, <code>HUM</code> humanizes sustained notes, and <code>FLX</code> preserves vibrato.</li>
+            <li><strong>4-Voice Choir (<code>F5</code>):</strong> Eight voicings (<code>UNI</code>, <code>OCT</code>, <code>3RD</code>, <code>5TH</code>, <code>TRI</code>, <code>7TH</code>, <code>OPN</code>, <code>SUB</code>), stereo spread (<code>SPR</code>), and ensemble detune (<code>MOD</code>). When stacked with <code>TN</code>, harmonies track the tuned note in one granular pass.</li>
+            <li><strong>Anti-Feedback (<code>G5</code>):</strong> Runs pre-FX per input. Raise <code>AMT</code>, set <code>GAT</code> to silence the mic between words, add a few Hz of <code>SHF</code> (0&ndash;12 Hz) to break howl loops, and dial <code>HPF</code> (60&ndash;300 Hz) to trim rumble.</li>
+          </ul>
+        </section>
+
+        <section id="edit" class="docs-sec">
+          <h2>Multi-page EDIT (Key/Scale, Input Strip, EQ &amp; Ducker)</h2>
+          <p>Press <kbd>EDIT</kbd> to step through setup pages for the current scope (long-press <kbd>EDIT</kbd> resets the active page):</p>
+          <div class="two-col">
+            <div class="card">
+              <h3>Master scope (<code>MST EDIT</code>)</h3>
+              <ul>
+                <li><strong>1/3 <code>KEY</code>:</strong> Global Root (<code>C&ndash;B</code>), Global Scale (<code>CHR..BLU</code>), Master Soft-Limiter (<code>0&ndash;100%</code>), Stereo/Mono fold (<code>ST</code>/<code>MNO</code>).</li>
+                <li><strong>2/3 <code>EQ</code>:</strong> Low shelf (<code>&plusmn;12 dB</code>), Mid bell (<code>&plusmn;12 dB</code>), Mid sweep (<code>250 Hz&ndash;4.0 kHz</code>), High shelf (<code>&plusmn;12 dB</code>).</li>
+                <li><strong>3/3 <code>DUCK</code>:</strong> Talkover Ducker trigger (<code>OFF</code>, <code>CH1&ndash;CH4</code>), Depth (<code>0</code> to <code>&minus;24 dB</code>), Threshold (<code>0&ndash;100%</code>), Release (<code>50 ms&ndash;1.5 s</code>).</li>
+              </ul>
+            </div>
+            <div class="card">
+              <h3>Channel scope (<code>CH1&ndash;CH4</code>)</h3>
+              <ul>
+                <li><strong>1/3 <code>KEY</code>:</strong> Key source (<code>GLB</code> or <code>CH</code> override), Root, Scale, Vocal pitch range (<code>BAS</code>, <code>ALT</code>, <code>SOP</code>).</li>
+                <li><strong>2/3 <code>IN</code> (pre-FX):</strong> Pre-gain (<code>&minus;12</code> to <code>+18 dB</code>), Routing (<code>ST</code>, <code>L</code>, <code>R</code>, <code>L+R</code>), Polarity (<code>NRM</code>/<code>INV</code>), Low-cut (<code>OFF</code>, <code>80H</code>, <code>120H</code>, <code>180H</code>).</li>
+                <li><strong>3/3 <code>EQ</code>:</strong> Low shelf (<code>&plusmn;12 dB</code>), Mid bell (<code>&plusmn;12 dB</code>), Mid sweep (<code>250 Hz&ndash;4.0 kHz</code>), High shelf (<code>&plusmn;12 dB</code>).</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <section id="vocoder" class="docs-sec">
+          <h2>Polyphonic Vocoder (<code>LFO</code>)</h2>
+          <p>
+            Press <kbd>LFO</kbd> to turn the selected input (or first active input) into a 12-band polyphonic vocoder.
+            Normal channel FX remain active after the vocoder, and its scale comes from <kbd>EDIT</kbd>.
+          </p>
+          <ul>
+            <li><strong>All 16 white keys:</strong> Play scale-quantized melodies (up to 4-voice polyphony) or single-finger chords. Root keys glow faintly.</li>
+            <li><strong>Rightmost black key (<code>HOLD</code>):</strong> Latches active notes/chords hands-free; press again to release.</li>
+            <li><strong>Controls:</strong> <kbd>OCT&minus;</kbd>/<kbd>OCT+</kbd> shifts octave (<code>&minus;1..+1</code>), <kbd>SELECT</kbd> sets Vocoder mix (default <code>100%</code>), <kbd>K1</kbd> <code>CAR</code> (<code>SAW</code>, <code>SUB</code>, <code>SUP</code>, <code>PLS</code>, <code>SQR</code>, <code>SYN</code>, <code>WHS</code>), <kbd>K2</kbd> <code>FMT</code> (<code>&minus;3..+3</code>), <kbd>K3</kbd> <code>REL</code> (<code>0&ndash;100%</code>), <kbd>K4</kbd> <code>CH</code> chord mode (<code>OFF</code>, <code>OCT</code>, <code>5TH</code>, <code>TRI</code>, <code>7TH</code>, <code>SS2</code>, <code>SS4</code>).</li>
+          </ul>
+        </section>
+
+        <section id="tempo" class="docs-sec">
+          <h2>Tempo (BPM) &amp; USB-MIDI clock</h2>
+          <p>
+            The tempo in the top bar drives <code>GT</code>, <code>TR</code>, <code>EC</code>, <code>CP</code> (<code>PMP</code>), and <code>ST</code>.
+            Turn <kbd>PRESETS</kbd> (40&ndash;240 BPM) or tap <kbd>ARP</kbd> for tap tempo. Press <kbd>SEQ</kbd> to start/stop the clock;
+            while <code>MIDI CLK</code> is on in <kbd>GLO</kbd>, SUM-1 sends 24 PPQN USB-MIDI clock to connected MIDI devices (for a second FM-1 running Sloop:
+            set <code>GLO &rarr; SYSTEM &rarr; SYNC = USB</code>). Non-MIDI devices such as mics and webcams are ignored automatically.
+          </p>
+        </section>
+
+        <section id="devices-memory" class="docs-sec">
+          <h2>Plugging devices, saving &amp; device memory</h2>
+          <ul>
+            <li><strong>Port mapping:</strong> Hub port 1 &rarr; <code>CH1</code> &hellip; port 4 &rarr; <code>CH4</code>. Unplugging mutes only that channel; plugging in resumes automatically after a ~0.1 s one-time hub port reset.</li>
+            <li><strong>Manual save (<kbd>SAVE</kbd>):</strong> Settings persist only when you press <kbd>SAVE</kbd> (bright amber LED when unsaved changes exist), so flash writes never interrupt audio.</li>
+            <li><strong>What is saved:</strong> BPM, Master controls/EQ/Ducker/FX, Quick Mix Scenes 1 &amp; 2, BLE-MIDI toggle, and up to <strong>16 remembered USB device profiles</strong> (volume, pan, mute, solo, Input Strip, 3-band EQ, channel key override, 16 FX, and vocoder settings), recognized by USB ID even across different ports.</li>
+          </ul>
+        </section>
+
+        <section id="bbs" class="docs-sec">
+          <h2>Browser-Based &ldquo;Sister&rdquo; (BBS) &amp; Connectivity</h2>
+          <p>SUM-1 serves a self-hosted full-screen web mixer directly from flash (controls and live meters only &mdash; audio always exits the 3.5 mm jack) over four transports:</p>
+          <ul>
+            <li><strong>Wi-Fi (WebSocket):</strong> Join the <code>SUM1-DBG</code> SoftAP (password <code>SUM1DEBUG</code>, <code>http://192.168.4.1</code>) or connect to your router in STA mode (<code>http://sum1.local</code> or shown IP).</li>
+            <li><strong>USB-C Network (CDC-NCM):</strong> When connected to a computer in <code>DEVICE (PC)</code> or <code>AUTO</code> mode, open <code>http://192.168.8.1</code> directly over USB-C.</li>
+            <li><strong>USB WebMIDI:</strong> In <code>DEVICE (PC)</code> mode, click <strong>USB WebMIDI</strong> in BBS (Chrome/Edge) for standard 7-bit SysEx sync.</li>
+            <li><strong>BLE-MIDI (<code>SUM-1 XXXX</code>):</strong> Click <strong>BLE-MIDI</strong> in BBS (Chrome/Edge with Web Bluetooth) while keeping live USB Host audio active.</li>
+          </ul>
+        </section>
+
+        <section id="glo" class="docs-sec">
+          <h2>Settings (<code>GLO</code> screen)</h2>
+          <p>Navigate with <kbd>PRESETS</kbd> or <kbd>K1</kbd>; adjust values with <kbd>SELECT</kbd>, <kbd>OCT&minus;/OCT+</kbd>, or <kbd>K2</kbd>. Press <kbd>GLO</kbd> again for <strong>USB Tech</strong> diagnostics.</p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Item</th><th>Values</th><th>Meaning</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>USB ROLE</strong></td><td><code>AUTO (HOST)</code> / <code>HOST ONLY</code> / <code>DEVICE (PC)</code></td><td>AUTO acts as host on battery/hub and drops to PC Device mode when plugged into a computer.</td></tr>
+                <tr><td><strong>USB POLL</strong></td><td><code>BULK-EMU</code> / <code>ISO</code></td><td>Capture scheduling method &mdash; leave on <code>BULK-EMU</code>.</td></tr>
+                <tr><td><strong>USB RESCAN</strong></td><td>action</td><td>Manual fallback to restart USB device detection.</td></tr>
+                <tr><td><strong>WIFI</strong></td><td><code>OFF</code> / <code>SOFTAP</code> / <code>STA</code></td><td>Off, local hotspot, or join saved Wi-Fi network (<code>sum1.local</code>).</td></tr>
+                <tr><td><strong>BLE MIDI</strong></td><td><code>OFF</code> / <code>ADV</code> / <code>CONNECTED</code></td><td>Bluetooth LE MIDI radio (<code>SUM-1 XXXX</code>). Persisted with <kbd>SAVE</kbd>.</td></tr>
+                <tr><td><strong>DAC OUT</strong></td><td><code>ON (3.5MM)</code> / <code>MUTED</code></td><td>Master switch for the 3.5 mm headphone/line output.</td></tr>
+                <tr><td><strong>MIDI CLK</strong></td><td><code>ON (24PPQN)</code> / <code>OFF</code></td><td>Send tempo clock to connected USB-MIDI devices.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="setup-flashing" class="docs-sec">
+          <h2>Wiring, compatible devices &amp; flashing</h2>
+          <ul>
+            <li><strong>Power/data splitter:</strong> The FM-1&rsquo;s USB-C port outputs 0 V on VBUS and uses passive <code>Rd</code> pull-downs, so hubs require external 5 V injected cleanly without charger fast-charge data pins (<code>D+/D&minus;</code>) touching the hub. Use either a 3-port USB-C power/data splitter (<code>PWR</code>, <code>DATA</code>, <code>OUT</code>) or an OTG Y-cable with a passive A&rarr;C adapter and tape/data-blocker on the power-bank plug&rsquo;s two middle pins. Leave any hub PD charging port unplugged.</li>
+            <li><strong>Compatible inputs:</strong> USB Audio Class 1 (UAC1), full-speed (12 Mbps), 16/24-bit PCM, mono or stereo (up to 8 ch decoded), 8&ndash;48 kHz. Most phones/tablets and UAC2-only studio interfaces will not enumerate.</li>
+            <li><strong>Flashing &amp; updates:</strong> Flash directly in Chrome/Edge on the <a href="index.html#flash">Flash &amp; Download</a> section, via CLI (<code>fm1_install.py</code> or Linux <code>scripts/fm1_flash.py</code>), or wirelessly over Wi-Fi OTA (<code>python3 scripts/s1_debug.py ota sum1.fwsc</code>).</li>
+            <li><strong>Reverting to stock:</strong> Plug into a computer (SUM-1 auto-switches to USB-device mode) and flash the official M-VAVE <code>FM-1.fwsc</code>. The FM-1 boot sector is never modified.</li>
+          </ul>
+        </section>
+
+        <section id="troubleshooting" class="docs-sec">
+          <h2>Troubleshooting</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Symptom</th><th>Try this</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Channel count stays <code>0/4</code> and USB icon is amber</td><td>The hub is not receiving 5 V &mdash; verify the power bank is switched on and plugged into the splitter&rsquo;s power input.</td></tr>
+                <tr><td>Hub powers up but a port stays greyed out</td><td>Device may not be UAC1 full-speed; check the <strong>USB Tech</strong> screen (<kbd>GLO</kbd> twice).</td></tr>
+                <tr><td>No sound out</td><td>Check the physical <kbd>MASTER</kbd> pot, <code>DAC OUT</code> in <kbd>GLO</kbd>, Master mute (<kbd>PLAY</kbd>), and channel mute/solo.</td></tr>
+                <tr><td>Everything is quiet except one channel</td><td>A channel is soloed &mdash; press <kbd>SEL</kbd> in Master scope (or hold <kbd>SEL</kbd> ~&frac12; s anywhere) to clear all solos.</td></tr>
+                <tr><td>Howling / feedback</td><td>Move the mic away from speakers and enable Anti-Feedback (<code>G5</code> / <code>FB</code>) with gate + a few Hz of <code>SHF</code>.</td></tr>
+                <tr><td>Another FM-1 doesn&rsquo;t follow tempo</td><td>Set its sync to USB (<code>GLO &rarr; SYSTEM &rarr; SYNC = USB</code>) and ensure <code>MIDI CLK</code> is <code>ON</code>.</td></tr>
+                <tr><td>Computer won&rsquo;t see FM-1 for flashing</td><td>Set <code>USB ROLE</code> to <code>DEVICE (PC)</code> in <kbd>GLO</kbd>, or power-cycle the FM-1 while connected to the PC.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/sum1-icon.svg" alt="" width="24" height="24">
+        <span>SUM-1 &middot; v0.8.10 &middot; MPL-2.0</span>
+      </div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="index.html#flash">Flash &amp; Download</a>
+        <a href="https://github.com/grownseed/sum-1" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/grownseed/sum-1/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://thefirmwarehub.com" target="_blank" rel="noopener">The Firmware Hub</a>
+        <a href="https://github.com/grownseed/sum-1/blob/main/LICENSE" target="_blank" rel="noopener">License</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Screenshot lightbox -->
+  <div id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot viewer" hidden>
+    <div class="lb-dialog">
+      <div class="lb-bar">
+        <span id="lb-caption" class="lb-caption"></span>
+        <div class="lb-actions">
+          <button id="lb-prev" class="lb-btn" type="button" aria-label="Previous screenshot">&larr; Prev</button>
+          <button id="lb-next" class="lb-btn" type="button" aria-label="Next screenshot">Next &rarr;</button>
+          <button id="lb-close" class="lb-btn" type="button" aria-label="Close viewer">Close</button>
+        </div>
+      </div>
+      <div class="lb-frame">
+        <img id="lb-img" src="" alt="">
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
