@@ -1,0 +1,9 @@
+{
+  "version": "0.8.10",
+  "tag": "v0.8.10",
+  "product": "FM-1_8915",
+  "fwsc": "firmware/sum1-latest.fwsc",
+  "filename": "sum1-v0.8.10.fwsc",
+  "size": 616708,
+  "sha256": "082a8828fcaf601daa36f01527238dad229586ad7a9c303ba188d7ea8bb68630"
+}

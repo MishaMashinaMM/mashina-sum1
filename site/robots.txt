@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://sum-1.io/sitemap.xml

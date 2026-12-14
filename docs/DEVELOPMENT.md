@@ -123,8 +123,31 @@ git tag v1.0.0
 git push origin v1.0.0       # triggers release.yml
 ```
 
-> [!NOTE]
-> Unlike `vizardfm`, SUM-1's release workflow does not deploy a website, and GitHub mirroring is skipped automatically unless both `GH_MIRROR_REPO` and `GH_MIRROR_TOKEN` are configured.
+## Website (`site/` & Cloudflare Pages)
+
+The static project homepage for `https://sum-1.io` lives in [`site/`](../site/)
+with zero build step required for hosting.
+
+To regenerate the FM-1 screen renders (`sim-*.png`), BBS screenshots
+(`bbs-*.png`), Open Graph card (`og-card.png`), and staged firmware artifact
+(`site/firmware/sum1-latest.fwsc` + `latest.json`):
+
+```sh
+python3 scripts/gen_site_assets.py
+```
+
+Two deployment options are supported for Cloudflare Pages:
+
+- **Cloudflare Pages Git integration (GitHub mirror):** connect the repository
+  with **Build command** left empty, **Build output directory** set to `site`,
+  and custom domain `sum-1.io`.
+- **Gitea Actions (`.gitea/workflows/pages.yml` and `release.yml`):** automatically
+  deploys `site/` via Wrangler on pushes to `main` (and stages the tagged
+  `.fwsc` release in `release.yml`) when `CLOUDFLARE_API_TOKEN` and
+  `CLOUDFLARE_ACCOUNT_ID` are set (plus optional `CF_PAGES_PROJECT`, defaulting
+  to `sum-1`); otherwise the deploy step skips cleanly. GitHub release
+  mirroring in `release.yml` likewise skips automatically unless both
+  `GH_MIRROR_REPO` and `GH_MIRROR_TOKEN` are configured.
 
 ## Repository conventions
 
