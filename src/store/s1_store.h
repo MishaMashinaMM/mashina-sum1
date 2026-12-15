@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "../mix/s1_mixer.h"
+#include "../midi/s1_midi_ctrl.h"
 
 #define S1_STORE_MAGIC          0x46433153u  /* "S1CF" LE */
 #define S1_STORE_VERSION_V1     1u
@@ -33,6 +34,44 @@
 #define S1_SCENE_SEC            0x0FC000u
 #define S1_SCENE_SLOT_SIZE      1024u
 #define S1_SCENE_SLOTS_PER_SEC  (S1_STORE_SECTOR_SIZE / S1_SCENE_SLOT_SIZE)
+
+/* Dedicated ping-pong USB-MIDI device profile store in FL_AUTO (0x0E5000..0x0E7000) */
+#define S1_MIDI_STORE_MAGIC     0x444D3153u  /* "S1MD" LE */
+#define S1_MIDI_STORE_VERSION   1u
+#define S1_MIDI_STORE_SEC0      0x0E5000u
+#define S1_MIDI_STORE_SEC1      0x0E6000u
+#define S1_MIDI_STORE_SLOT_SIZE 2048u
+#define S1_MIDI_STORE_SLOTS_SEC (S1_STORE_SECTOR_SIZE / S1_MIDI_STORE_SLOT_SIZE)
+
+/* 104-byte per-USB-MIDI-device profile record (zero padding, 8-byte aligned) */
+typedef struct {
+    uint64_t dev_id;
+    uint32_t seq;
+    uint8_t  ch;
+    uint8_t  cable;
+    uint8_t  vel;
+    uint8_t  flags;        /* bit 0: key_mode (1=SCL), bit 1: clk_en, bit 7: valid */
+    int8_t   oct;
+    uint8_t  pgm;
+    uint8_t  multi_cc_idx;
+    uint8_t  pad0;
+    uint8_t  cc_num[S1_MIDI_TOTAL_CCS];
+    uint8_t  cc_lbl[S1_MIDI_TOTAL_CCS][4];
+    uint8_t  pad1[24];
+} s1_midi_store_profile_t;
+
+/* 2048-byte flash commit slot (fits 2 per 4 KiB sector in FL_AUTO) */
+typedef struct {
+    uint32_t                magic;
+    uint16_t                version;
+    uint16_t                size;
+    uint32_t                seq;
+    uint32_t                reserved_hdr;
+    s1_midi_store_profile_t profiles[S1_STORE_MAX_PROFILES];
+    uint8_t                 reserved[S1_MIDI_STORE_SLOT_SIZE - 20u -
+                                     S1_STORE_MAX_PROFILES * sizeof(s1_midi_store_profile_t)];
+    uint32_t                crc32;
+} s1_midi_store_blob_t;
 
 /* 1024-byte append-only flash slot for S1_SCENE_COUNT Quick Mix/FX scenes */
 typedef struct {
@@ -114,9 +153,16 @@ typedef struct {
     uint32_t        save_count;        /* commits performed in this boot */
     uint32_t        last_save_ms;      /* timestamp of last save */
     uint32_t        scene_seq;         /* monotonic scene flash sequence number */
-    uint8_t         scene_valid;       /* 1 if S1_SCENE_SEC holds valid saved scenes */
-    uint8_t         scene_slot;        /* 0..3 slot index in S1_SCENE_SEC */
-    uint8_t         scene_dirty;       /* 1 if live UI scenes differ from flash */
+    uint8_t              scene_valid;       /* 1 if S1_SCENE_SEC holds valid saved scenes */
+    uint8_t              scene_slot;        /* 0..3 slot index in S1_SCENE_SEC */
+    uint8_t              scene_dirty;       /* 1 if live UI scenes differ from flash */
+    s1_midi_store_blob_t midi_blob;
+    uint8_t              midi_valid;        /* 1 if FL_AUTO holds valid MIDI profiles */
+    uint8_t              midi_active_sec;   /* 0 or 1 */
+    uint8_t              midi_active_slot;  /* 0 or 1 */
+    uint32_t             midi_lru_clock;
+    uint8_t              midi_dirty;        /* 1 if live MIDI ctrl config changed */
+    uint8_t              midi_profile_dirty;/* 1 if unplugged MIDI profile changed in RAM */
 } s1_store_t;
 
 /* Compute a stable 64-bit FNV-1a fingerprint (never returns 0) from USB descriptors
@@ -152,5 +198,14 @@ int      s1_store_save(s1_store_t *st);
 /* Load / append-save Quick Mix/FX scenes in dedicated FL_GLOB sector 0x0FC000 */
 bool     s1_store_load_scenes(s1_store_t *st, s1_scene_t out[S1_SCENE_COUNT]);
 int      s1_store_save_scenes(s1_store_t *st, const s1_scene_t scenes[S1_SCENE_COUNT]);
+
+/* Load / apply / capture / save USB-MIDI device profiles in FL_AUTO (0x0E5000..0x0E7000) */
+bool     s1_store_load_midi(s1_store_t *st);
+bool     s1_store_apply_midi(s1_store_t *st, s1_midi_ctrl_t *mc, uint8_t port, uint64_t dev_id);
+void     s1_store_capture_midi(s1_store_t *st, const s1_midi_ctrl_t *mc, uint8_t port, uint64_t dev_id);
+bool     s1_store_capture_midi_if_changed(s1_store_t *st, const s1_midi_ctrl_t *mc, uint8_t port, uint64_t dev_id);
+void     s1_store_capture_midi_all(s1_store_t *st, const s1_midi_ctrl_t *mc,
+                                   const s1_midi_port_info_t infos[S1_MIDI_PORTS]);
+int      s1_store_save_midi(s1_store_t *st);
 
 #endif /* S1_STORE_H */

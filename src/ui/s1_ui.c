@@ -247,6 +247,7 @@ void s1_ui_init(s1_ui_t *ui) {
     ui->env_prev_mode  = S1_KMODE_LEVELS;
     ui->edit_prev_mode = S1_KMODE_LEVELS;
     ui->voc_prev_mode  = S1_KMODE_LEVELS;
+    s1_midi_ctrl_init(&ui->midi);
 }
 
 int8_t s1_ui_active_scope(const s1_ui_t *ui) {
@@ -267,7 +268,7 @@ void s1_ui_hud(s1_ui_t *ui, const char *msg, uint32_t now_ms) {
 
 void s1_ui_tap_tempo(s1_ui_t *ui, s1_mixer_t *mix, uint32_t now_ms) {
     if (!ui || !mix) return;
-    uint32_t dt = now_ms - ui->last_tap_ms;
+    uint32_t dt = ui->last_tap_ms ? (now_ms - ui->last_tap_ms) : 0u;
     ui->last_tap_ms = now_ms;
     if (dt >= 250u && dt <= 1500u) {
         ui->tap_dt[ui->tap_idx] = (uint16_t)dt;
@@ -368,9 +369,14 @@ void s1_ui_process_input(s1_ui_t *ui,
 
     uint16_t pressed = (uint16_t)(in->buttons & ~ui->prev_buttons);
     uint32_t k_down  = in->keys & 0x07FFFFFFu;
-    uint32_t k_press = k_down & ~ui->prev_keys;
+    uint32_t prev_k  = ui->prev_keys & 0x07FFFFFFu;
+    uint32_t k_press = k_down & ~prev_k;
     ui->prev_buttons = in->buttons;
     ui->prev_keys    = k_down;
+
+    ui->midi_conn_mask = s1_midi_connected_mask(sys->midi_ports);
+    s1_midi_ctrl_sync_ports(&ui->midi, sys->midi_ports);
+    s1_midi_ctrl_tick(&ui->midi, now_ms, &act->midi_out);
 
     /* Dedicated physical Master Volume potentiometer (always true hardware position) */
     if (in->master_pot_valid) {
@@ -395,7 +401,16 @@ void s1_ui_process_input(s1_ui_t *ui,
 
     /* Screen navigation */
     if (pressed & (1u << S1_BTN_HOME)) {
-        if (ui->screen != S1_SCR_MIXER) {
+        if (ui->screen == S1_SCR_MIDI) {
+            s1_midi_ctrl_release_live(&ui->midi, &act->midi_out);
+            ui->midi.edit_open = 0u;
+            ui->midi_sel_held  = 0u;
+            ui->env_held       = 0u;
+            ui->rec_held       = 0u;
+            ui->edit_held      = 0u;
+            ui->screen         = S1_SCR_MIXER;
+            s1_ui_hud(ui, "MIXER", now_ms);
+        } else if (ui->screen != S1_SCR_MIXER) {
             ui->screen = S1_SCR_MIXER;
         } else {
             /* Pressing HOME on Mixer returns scope cleanly to Master and K1-4 to Mix Levels */
@@ -410,7 +425,12 @@ void s1_ui_process_input(s1_ui_t *ui,
             s1_ui_hud(ui, "SCOPE: MASTER", now_ms);
         }
     } else if (pressed & (1u << S1_BTN_GLO)) {
-        if (ui->screen == S1_SCR_MIXER) {
+        if (ui->screen == S1_SCR_MIDI) {
+            s1_midi_ctrl_release_live(&ui->midi, &act->midi_out);
+            ui->midi.edit_open = 0u;
+            ui->midi_sel_held  = 0u;
+        }
+        if (ui->screen == S1_SCR_MIXER || ui->screen == S1_SCR_MIDI) {
             ui->screen = S1_SCR_GLO;
         } else if (ui->screen == S1_SCR_GLO) {
             ui->screen = S1_SCR_USB_TECH;
@@ -425,6 +445,36 @@ void s1_ui_process_input(s1_ui_t *ui,
         ui->octm_held         = 0u;
         ui->sc_held           = -1;
         ui->sc_store_fired    = 0u;
+    } else if (pressed & (1u << S1_BTN_SEQ)) {
+        ui->env_held          = 0u;
+        ui->edit_held         = 0u;
+        ui->edit_just_entered = 0u;
+        ui->rec_held          = 0u;
+        ui->sel_held          = 0u;
+        ui->octm_held         = 0u;
+        ui->sc_held           = -1;
+        ui->sc_store_fired    = 0u;
+        ui->midi_sel_held     = 0u;
+        if (ui->screen == S1_SCR_MIDI) {
+            s1_midi_ctrl_release_live(&ui->midi, &act->midi_out);
+            ui->midi.edit_open = 0u;
+            ui->screen         = S1_SCR_MIXER;
+            s1_ui_hud(ui, "MIXER", now_ms);
+        } else {
+            if (ui->k_mode == S1_KMODE_VOC) voc_exit(ui, mix, S1_KMODE_LEVELS);
+            ui->screen         = S1_SCR_MIDI;
+            ui->midi.edit_open = 0u;
+            if (ui->midi_conn_mask == 0u) {
+                s1_ui_hud(ui, "MIDI: NO DEVS", now_ms);
+            } else {
+                uint8_t ap = ui->midi.active_port & 3u;
+                const char *nm = sys->midi_ports[ap].name[0] ? sys->midi_ports[ap].name : "READY";
+                char msg[40];
+                snprintf(msg, sizeof(msg), "MIDI P%u: %s", (unsigned)(ap + 1u), nm);
+                s1_ui_hud(ui, msg, now_ms);
+            }
+            return;
+        }
     }
 
     if (pressed & (1u << S1_BTN_SAVE)) {
@@ -448,6 +498,243 @@ void s1_ui_process_input(s1_ui_t *ui,
         if (in->enc[S1_ENC_K2] != 0)        set_dir = (in->enc[S1_ENC_K2] > 0) ? +1 : -1;
         if (set_dir != 0) {
             glo_activate_item(ui, mix, sched, sys, set_dir, now_ms, act);
+        }
+        return;
+    }
+
+    /* ---- Global Tempo Clock & Tap Tempo (ARP tap = Tap Tempo, ARP hold >= 350ms = Start/Stop) ---- */
+    if (pressed & (1u << S1_BTN_ARP)) {
+        ui->arp_held      = 1u;
+        ui->arp_down_ms   = now_ms;
+        ui->arp_clk_fired = 0u;
+    } else if (ui->arp_held && (in->buttons & (1u << S1_BTN_ARP))) {
+        if (!ui->arp_clk_fired && (uint32_t)(now_ms - ui->arp_down_ms) >= S1_BK_HOLD_MS) {
+            ui->arp_clk_fired   = 1u;
+            ui->tap_cnt         = 0u;
+            ui->tap_idx         = 0u;
+            mix->bpm_running    = mix->bpm_running ? 0u : 1u;
+            act->midi_transport = mix->bpm_running ? 1u : 2u;
+            char msg[40];
+            snprintf(msg, sizeof(msg), "CLK %s %uBPM",
+                     mix->bpm_running ? "PLAY" : "STOP", (unsigned)mix->bpm);
+            s1_ui_hud(ui, msg, now_ms);
+        }
+    } else if (ui->arp_held && !(in->buttons & (1u << S1_BTN_ARP))) {
+        ui->arp_held = 0u;
+        if (!ui->arp_clk_fired) {
+            s1_ui_tap_tempo(ui, mix, ui->arp_down_ms);
+            ui->hud_until_ms = now_ms + 1500u;
+        }
+    }
+
+    /* ---- Dedicated USB-MIDI Controller Screen (S1_SCR_MIDI) ---- */
+    if (ui->screen == S1_SCR_MIDI) {
+        ui->env_held = (in->buttons & (1u << S1_BTN_ENV)) ? 1u : 0u;
+
+        if (pressed & (1u << S1_BTN_FX)) {
+            if (ui->midi.edit_open) {
+                ui->midi.edit_open = 0u;
+                char msg[40];
+                snprintf(msg, sizeof(msg), "BANK %u/4 %s",
+                         (unsigned)(ui->midi.bank + 1u), s1_midi_bank_name(ui->midi.bank));
+                s1_ui_hud(ui, msg, now_ms);
+            } else {
+                ui->midi.bank = (uint8_t)((ui->midi.bank + 1u) % S1_MIDI_BANK_COUNT);
+                char msg[40];
+                snprintf(msg, sizeof(msg), "BANK %u/4 %s",
+                         (unsigned)(ui->midi.bank + 1u), s1_midi_bank_name(ui->midi.bank));
+                s1_ui_hud(ui, msg, now_ms);
+            }
+        }
+
+        if (pressed & (1u << S1_BTN_EDIT)) {
+            ui->edit_held        = 1u;
+            ui->edit_down_ms     = now_ms;
+            ui->edit_reset_fired = 0u;
+            if (!ui->midi.edit_open) {
+                ui->midi.edit_open    = 1u;
+                ui->midi.edit_page    = 0u;
+                ui->edit_just_entered = 1u;
+                s1_ui_hud(ui, "MIDI EDIT 1/2 ROUT", now_ms);
+            } else {
+                ui->edit_just_entered = 0u;
+            }
+        } else if (ui->edit_held && (in->buttons & (1u << S1_BTN_EDIT))) {
+            if (!ui->edit_reset_fired && (uint32_t)(now_ms - ui->edit_down_ms) >= S1_LONG_PRESS_MS) {
+                ui->edit_reset_fired = 1u;
+                uint8_t ap = ui->midi.active_port & 3u;
+                s1_midi_ctrl_release_port(&ui->midi, ap, &act->midi_out);
+                s1_midi_port_reset(&ui->midi.port[ap]);
+                ui->midi.dirty         = 1u;
+                act->set_midi_clk_mask = 1u;
+                act->midi_clk_mask     = s1_midi_ctrl_clk_mask(&ui->midi);
+                char msg[40];
+                snprintf(msg, sizeof(msg), "P%u MIDI RESET", (unsigned)(ap + 1u));
+                s1_ui_hud(ui, msg, now_ms);
+            }
+        } else if (ui->edit_held && !(in->buttons & (1u << S1_BTN_EDIT))) {
+            ui->edit_held = 0u;
+            if (!ui->edit_reset_fired && !ui->edit_just_entered) {
+                if (ui->midi.edit_page == 0u) {
+                    ui->midi.edit_page = 1u;
+                    s1_ui_hud(ui, "MIDI EDIT 2/2 MAP", now_ms);
+                } else {
+                    ui->midi.edit_open = 0u;
+                    ui->midi.edit_page = 0u;
+                    s1_ui_hud(ui, "MIDI EDIT EXIT", now_ms);
+                }
+            }
+            ui->edit_just_entered = 0u;
+        }
+
+        if (pressed & (1u << S1_BTN_SEL)) {
+            ui->midi_sel_held      = 1u;
+            ui->midi_sel_down_ms   = now_ms;
+            ui->midi_sel_lyr_fired = 0u;
+        } else if (ui->midi_sel_held && (in->buttons & (1u << S1_BTN_SEL))) {
+            if (!ui->midi_sel_lyr_fired && (uint32_t)(now_ms - ui->midi_sel_down_ms) >= 450u) {
+                ui->midi_sel_lyr_fired = 1u;
+                s1_midi_ctrl_toggle_layer_all(&ui->midi, ui->midi_conn_mask);
+                s1_ui_hud(ui, ui->midi.layer_all ? "LAYER: ALL PORTS" : "LAYER: SINGLE", now_ms);
+            }
+        } else if (ui->midi_sel_held && !(in->buttons & (1u << S1_BTN_SEL))) {
+            ui->midi_sel_held = 0u;
+            if (!ui->midi_sel_lyr_fired) {
+                if (ui->midi_conn_mask != 0u) {
+                    s1_midi_ctrl_cycle_port(&ui->midi, ui->midi_conn_mask, &act->midi_out);
+                } else {
+                    uint8_t nxt = (uint8_t)((ui->midi.active_port + 1u) & 3u);
+                    s1_midi_ctrl_select_port(&ui->midi, nxt, &act->midi_out);
+                }
+                uint8_t ap = ui->midi.active_port & 3u;
+                const char *nm = sys->midi_ports[ap].name[0] ? sys->midi_ports[ap].name : "EMPTY";
+                char msg[40];
+                snprintf(msg, sizeof(msg), "TARGET P%u: %s", (unsigned)(ap + 1u), nm);
+                s1_ui_hud(ui, msg, now_ms);
+            }
+        }
+
+        if (pressed & (1u << S1_BTN_PLAY)) {
+            s1_midi_ctrl_toggle_hold(&ui->midi, &act->midi_out);
+            uint8_t ap = ui->midi.active_port & 3u;
+            s1_ui_hud(ui, ui->midi.port[ap].hold_on ? "MIDI HOLD ON" : "MIDI HOLD OFF", now_ms);
+        }
+
+        if (pressed & (1u << S1_BTN_REC)) {
+            ui->rec_held        = 1u;
+            ui->rec_down_ms     = now_ms;
+            ui->rec_reset_fired = 0u;
+            s1_ui_hud(ui, "HOLD REC: PANIC...", now_ms);
+        } else if (ui->rec_held && (in->buttons & (1u << S1_BTN_REC))) {
+            if (!ui->rec_reset_fired && (uint32_t)(now_ms - ui->rec_down_ms) >= S1_LONG_PRESS_MS) {
+                ui->rec_reset_fired = 1u;
+                s1_midi_ctrl_panic(&ui->midi, &act->midi_out);
+                s1_ui_hud(ui, "MIDI PANIC SENT", now_ms);
+            }
+        } else if (ui->rec_held && !(in->buttons & (1u << S1_BTN_REC))) {
+            ui->rec_held = 0u;
+            if (!ui->rec_reset_fired) {
+                s1_ui_hud(ui, "HOLD REC FOR PANIC", now_ms);
+            }
+        }
+
+        if (pressed & ((1u << S1_BTN_OCT_M) | (1u << S1_BTN_OCT_P))) {
+            int8_t d = (pressed & (1u << S1_BTN_OCT_P)) ? 1 : -1;
+            char msg[40];
+            s1_midi_ctrl_turn_oct(&ui->midi, d, &act->midi_out, msg, sizeof(msg));
+            s1_ui_hud(ui, msg, now_ms);
+        }
+
+        /* 27-Key Keyboard input: CHR (full 27 keys) or SCL (white keys + BK1..4 port + F#5 hold) */
+        uint8_t ap = ui->midi.active_port & 3u;
+        if (ui->midi.port[ap].cfg.key_mode == S1_MIDI_KEY_SCL) {
+            if (k_press & (1u << S1_VOC_HOLD_KEY)) {
+                s1_midi_ctrl_toggle_hold(&ui->midi, &act->midi_out);
+                s1_ui_hud(ui, ui->midi.port[ap].hold_on ? "MIDI HOLD ON" : "MIDI HOLD OFF", now_ms);
+            }
+            uint8_t held_bk_cnt = 0u;
+            for (uint8_t p = 0u; p < S1_MAX_CH; p++) {
+                if (k_down & (1u << s1_ch_black_keys[p])) held_bk_cnt++;
+            }
+            if (held_bk_cnt == 0u) ui->midi_bk_used = 0u;
+            for (uint8_t p = 0u; p < S1_MAX_CH; p++) {
+                if (k_press & (1u << s1_ch_black_keys[p])) {
+                    if (held_bk_cnt > 1u) {
+                        s1_midi_ctrl_toggle_port_layer(&ui->midi, p, &act->midi_out);
+                        ui->midi_bk_used = 1u;
+                        char msg[40];
+                        snprintf(msg, sizeof(msg), "P%u LAYER %s", (unsigned)(p + 1u),
+                                 (ui->midi.target_mask & (1u << p)) ? "ON" : "OFF");
+                        s1_ui_hud(ui, msg, now_ms);
+                    } else if (!ui->midi_bk_used) {
+                        s1_midi_ctrl_select_port(&ui->midi, p, &act->midi_out);
+                        const char *nm = sys->midi_ports[p].name[0] ? sys->midi_ports[p].name : "EMPTY";
+                        char msg[40];
+                        snprintf(msg, sizeof(msg), "TARGET P%u: %s", (unsigned)(p + 1u), nm);
+                        s1_ui_hud(ui, msg, now_ms);
+                    }
+                    break;
+                }
+            }
+            s1_midi_ctrl_handle_keys(&ui->midi, k_down & 0x05AD5AD5u, prev_k & 0x05AD5AD5u,
+                                     mix->song_root, mix->song_scale, &act->midi_out);
+        } else {
+            s1_midi_ctrl_handle_keys(&ui->midi, k_down, prev_k,
+                                     mix->song_root, mix->song_scale, &act->midi_out);
+        }
+
+        /* Encoders in MIDI Mode: PRESETS=BPM, SELECT=Port Audio Vol, ALGO=Program Change, K1..4=CC/EDIT/ENV */
+        if (in->enc[S1_ENC_PRESETS] != 0) {
+            int d = (int)in->enc[S1_ENC_PRESETS];
+            int step = (d >= 2 || d <= -2) ? (d * 2) : d;
+            int nb = clamp_i((int)mix->bpm + step, (int)S1_BPM_MIN, (int)S1_BPM_MAX);
+            mix->bpm = (uint16_t)nb;
+            char msg[40];
+            snprintf(msg, sizeof(msg), "BPM: %d", nb);
+            s1_ui_hud(ui, msg, now_ms);
+        }
+        if (in->enc[S1_ENC_SELECT] != 0) {
+            ap = ui->midi.active_port & 3u;
+            if (mix->ch[ap].active) {
+                int v = clamp_i((int)mix->ch[ap].level + s1_fader_delta(in->enc[S1_ENC_SELECT]), 0, 255);
+                mix->ch[ap].level = (uint8_t)v;
+                char msg[40];
+                snprintf(msg, sizeof(msg), "CH%u LVL %u%%", (unsigned)(ap + 1u), (unsigned)((v * 100 + 100) / 200));
+                s1_ui_hud(ui, msg, now_ms);
+            } else {
+                int v = clamp_i((int)mix->master_trim + s1_fader_delta(in->enc[S1_ENC_SELECT]), 0, 255);
+                mix->master_trim = (uint8_t)v;
+                char msg[40];
+                snprintf(msg, sizeof(msg), "MST TRIM %u%%", (unsigned)((v * 100 + 100) / 200));
+                s1_ui_hud(ui, msg, now_ms);
+            }
+        }
+        if (in->enc[S1_ENC_ALGO] != 0) {
+            char msg[40];
+            s1_midi_ctrl_turn_pgm(&ui->midi, in->enc[S1_ENC_ALGO], now_ms, msg, sizeof(msg));
+            s1_ui_hud(ui, msg, now_ms);
+        }
+        const uint8_t k_enc[S1_FX_PARAMS] = { S1_ENC_K1, S1_ENC_K2, S1_ENC_K3, S1_ENC_K4 };
+        for (uint8_t p = 0u; p < S1_FX_PARAMS; p++) {
+            int8_t d = in->enc[k_enc[p]];
+            if (d == 0) continue;
+            char msg[40];
+            msg[0] = '\0';
+            if (ui->env_held) {
+                int v = clamp_i((int)mix->ch[p].level + s1_fader_delta(d), 0, 255);
+                mix->ch[p].level = (uint8_t)v;
+                snprintf(msg, sizeof(msg), "CH%u LVL %u%%", (unsigned)(p + 1u), (unsigned)((v * 100 + 100) / 200));
+            } else if (ui->midi.edit_open) {
+                uint8_t clk_chg = 0u;
+                s1_midi_ctrl_turn_edit(&ui->midi, p, d, &act->midi_out, &clk_chg, msg, sizeof(msg));
+                if (clk_chg) {
+                    act->set_midi_clk_mask = 1u;
+                    act->midi_clk_mask     = s1_midi_ctrl_clk_mask(&ui->midi);
+                }
+            } else {
+                s1_midi_ctrl_turn_cc(&ui->midi, p, d, ui->midi_conn_mask, &act->midi_out, msg, sizeof(msg));
+            }
+            if (msg[0]) s1_ui_hud(ui, msg, now_ms);
         }
         return;
     }
@@ -857,18 +1144,7 @@ void s1_ui_process_input(s1_ui_t *ui,
         }
     }
 
-    /* ---- BPM Transport (SEQ = MIDI Clock Start/Stop; ARP = Tap Tempo) ---- */
-    if (pressed & (1u << S1_BTN_SEQ)) {
-        mix->bpm_running = mix->bpm_running ? 0u : 1u;
-        act->midi_transport = mix->bpm_running ? 1u : 2u;
-        char msg[40];
-        snprintf(msg, sizeof(msg), "CLK %s %uBPM",
-                 mix->bpm_running ? "PLAY" : "STOP", (unsigned)mix->bpm);
-        s1_ui_hud(ui, msg, now_ms);
-    }
-    if (pressed & (1u << S1_BTN_ARP)) {
-        s1_ui_tap_tempo(ui, mix, now_ms);
-    }
+    /* BPM Transport moved to global ARP hold above */
 
     /* ---- PLAY = Mute, SEL = Solo, REC = Reset active scope ---- */
     if (pressed & (1u << S1_BTN_PLAY)) {
@@ -1171,7 +1447,7 @@ void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, uint32_t now_m
     int8_t scope = s1_ui_active_scope(ui);
 
     /* Screen indicator buttons */
-    leds->btn[S1_BTN_HOME]  = (ui->screen == S1_SCR_MIXER)    ? 2u : 1u;
+    leds->btn[S1_BTN_HOME] = (ui->screen == S1_SCR_MIXER) ? 2u : 1u;
     if (ui->screen == S1_SCR_GLO) {
         leds->btn[S1_BTN_GLO] = 2u;
     } else if (ui->screen == S1_SCR_USB_TECH) {
@@ -1179,6 +1455,65 @@ void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, uint32_t now_m
     } else {
         leds->btn[S1_BTN_GLO] = 1u;
     }
+
+    /* SEQ = MIDI Control screen toggle (0=no MIDI devs, 1=ready, 2=active);
+     * ARP = Tap Tempo / Hold Clock Start-Stop (pulses on beat while running) */
+    if (ui->screen == S1_SCR_MIDI) {
+        leds->btn[S1_BTN_SEQ] = 2u;
+    } else {
+        leds->btn[S1_BTN_SEQ] = ui->midi_conn_mask ? 1u : 0u;
+    }
+    if (mix->bpm_running) {
+        leds->btn[S1_BTN_ARP] = ((mix->beat_phase >> 22) == 0u) ? 2u : 1u;
+    } else {
+        leds->btn[S1_BTN_ARP] = 1u;
+    }
+    leds->btn[S1_BTN_SAVE] = ui->save_dirty ? 2u : 1u;
+
+    if (ui->screen == S1_SCR_MIDI) {
+        uint8_t ap = ui->midi.active_port & 3u;
+        const s1_midi_port_t *mp = &ui->midi.port[ap];
+        leds->btn[S1_BTN_OCT_M] = (mp->cfg.oct < 0) ? 2u : 1u;
+        leds->btn[S1_BTN_OCT_P] = (mp->cfg.oct > 0) ? 2u : 1u;
+        leds->btn[S1_BTN_ENV]   = ui->env_held ? 2u : 1u;
+        leds->btn[S1_BTN_EDIT]  = ui->midi.edit_open ? 2u : 1u;
+        leds->btn[S1_BTN_FX]    = (!ui->midi.edit_open && !ui->env_held) ? 2u : 1u;
+        leds->btn[S1_BTN_LFO]   = 0u;
+        leds->btn[S1_BTN_PLAY]  = 0u;
+        leds->play_green        = mp->hold_on ? 2u : 1u;
+        leds->btn[S1_BTN_SEL]   = ui->midi.layer_all ? 2u : 1u;
+        leds->btn[S1_BTN_REC]   = (ui->rec_held && !ui->rec_reset_fired) ? 2u : 1u;
+
+        uint32_t act_k = s1_midi_ctrl_active_key_mask(&ui->midi, ui->prev_keys,
+                                                      mix->song_root, mix->song_scale);
+        if (mp->cfg.key_mode == S1_MIDI_KEY_SCL) {
+            for (uint8_t p = 0u; p < S1_MAX_CH; p++) {
+                uint8_t k = s1_ch_black_keys[p];
+                if (ui->midi.target_mask & (1u << p))      leds->key[k] = 2u;
+                else if (ui->midi_conn_mask & (1u << p))   leds->key[k] = 1u;
+                else                                       leds->key[k] = 0u;
+            }
+            leds->key[S1_VOC_HOLD_KEY] = mp->hold_on ? 2u : 1u;
+            s1_voc_cfg_t tmp_v;
+            s1_voc_cfg_default(&tmp_v);
+            tmp_v.root  = mix->song_root;
+            tmp_v.scale = mix->song_scale;
+            for (uint8_t w = 0u; w < S1_VOC_WHITE_KEYS; w++) {
+                uint8_t k = s1_voc_white_keys[w];
+                if (act_k & (1u << k))              leds->key[k] = 2u;
+                else if (s1_voc_is_root_wkey(&tmp_v, w)) leds->key[k] = 1u;
+                else                                leds->key[k] = 0u;
+            }
+        } else {
+            leds->key[7]  = 1u; /* C4 landmark */
+            leds->key[19] = 1u; /* C5 landmark */
+            for (uint8_t k = 0u; k < S1_KEY_COUNT; k++) {
+                if (act_k & (1u << k)) leds->key[k] = 2u;
+            }
+        }
+        return;
+    }
+
     if (ui->screen == S1_SCR_GLO) {
         leds->btn[S1_BTN_OCT_M] = 1u;
         leds->btn[S1_BTN_OCT_P] = 1u;
@@ -1205,14 +1540,6 @@ void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, uint32_t now_m
     leds->btn[S1_BTN_EDIT] = (km == S1_KMODE_EDIT)   ? 2u : 1u;
     leds->btn[S1_BTN_LFO]  = (ui->k_mode == S1_KMODE_VOC) ? 2u : 1u;
 
-    /* SEQ = MIDI Clock run indicator (pulses bright on each beat while running) */
-    if (mix->bpm_running) {
-        leds->btn[S1_BTN_SEQ] = ((mix->beat_phase >> 22) == 0u) ? 2u : 1u;
-    } else {
-        leds->btn[S1_BTN_SEQ] = 0u;
-    }
-    leds->btn[S1_BTN_ARP] = 1u; /* Tap tempo */
-
     /* Mute (PLAY: green=active, red=muted) and Solo (SEL) reflect active scope */
     bool scope_muted = (scope >= 0)
                            ? (mix->ch[scope].mute != 0u)
@@ -1233,9 +1560,8 @@ void s1_ui_compute_leds(const s1_ui_t *ui, const s1_mixer_t *mix, uint32_t now_m
             if (mix->ch[ch].solo) solo_lit = true;
         }
     }
-    leds->btn[S1_BTN_SEL]  = solo_lit ? 2u : 1u;
-    leds->btn[S1_BTN_REC]  = (ui->rec_held && !ui->rec_reset_fired) ? 2u : 1u;
-    leds->btn[S1_BTN_SAVE] = ui->save_dirty ? 2u : 1u;
+    leds->btn[S1_BTN_SEL] = solo_lit ? 2u : 1u;
+    leds->btn[S1_BTN_REC] = (ui->rec_held && !ui->rec_reset_fired) ? 2u : 1u;
 
     /* First 4 Black Keys = Inputs CH1..CH4:
      * - unplugged: 0 (no glow)
@@ -1386,9 +1712,12 @@ static void render_top_status_bar(const s1_ui_t *ui, uint16_t *fb, const s1_mixe
         s1_fill(fb, 35, 6, 2, 2, col_amber);
     }
 
-    /* Active scope pill (MST or CH1..4) */
+    /* Active scope pill (MID, MST, or CH1..4) */
     int8_t scope = s1_ui_active_scope(ui);
-    if (scope >= 0) {
+    if (ui->screen == S1_SCR_MIDI) {
+        s1_fill(fb, 38, 4, 24, 13, col_cyan);
+        s1_text(fb, 41, 7, "MID", s1_rgb(10, 14, 16), 1);
+    } else if (scope >= 0) {
         char pill[8];
         snprintf(pill, sizeof(pill), "CH%d", (int)scope + 1);
         s1_fill(fb, 38, 4, 24, 13, col_amber);
@@ -1631,7 +1960,15 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
         s1_text(fb, 13, cy + 3, cnum, badge_fg, 1);
 
         if (!active) {
-            s1_text(fb, 26, cy + 3, "UNPLUGGED", grey, 1);
+            if (sys->midi_ports[ch].connected) {
+                char mhdr[24];
+                const char *nm = sys->midi_ports[ch].name[0] ? sys->midi_ports[ch].name : "DEV";
+                snprintf(mhdr, sizeof(mhdr), "MIDI: %.10s", nm);
+                s1_text(fb, 26, cy + 3, mhdr, cyan, 1);
+                s1_text(fb, 168, cy + 3, "SEQ:CTRL", dim, 1);
+            } else {
+                s1_text(fb, 26, cy + 3, "UNPLUGGED", grey, 1);
+            }
             s1_fill(fb, 22, cy + 13, 206, 3, s1_rgb(20, 24, 28));
             s1_fill(fb, 22, cy + 17, 206, 3, s1_rgb(20, 24, 28));
             render_fx_tag_row(fb, cy + 22, fxm, false, sel, ui->focused_fx, hide_fx_focus,
@@ -2123,6 +2460,271 @@ static void render_glo_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t 
     }
 }
 
+static void render_midi_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t *mix,
+                               const s1_sched_t *sched, const s1_sys_status_t *sys,
+                               uint32_t now_ms) {
+    uint16_t bg     = s1_rgb(8, 12, 16);
+    uint16_t card   = s1_rgb(13, 22, 28);
+    uint16_t brd    = s1_rgb(34, 78, 86);
+    uint16_t fg     = s1_rgb(235, 248, 244);
+    uint16_t dim    = s1_rgb(104, 124, 134);
+    uint16_t grey   = s1_rgb(56, 68, 76);
+    uint16_t acc    = s1_rgb(40, 220, 175);
+    uint16_t cyan   = s1_rgb(70, 215, 255);
+    uint16_t amber  = s1_rgb(255, 184, 77);
+    uint16_t violet = s1_rgb(185, 120, 255);
+    uint16_t green  = s1_rgb(64, 245, 140);
+
+    s1_fill(fb, 0, 0, S1_FB_W, S1_FB_H, bg);
+    render_top_status_bar(ui, fb, mix, sched, sys, now_ms);
+
+    const s1_midi_ctrl_t *mc = &ui->midi;
+    uint8_t ap = mc->active_port & 3u;
+    const s1_midi_port_t *mp = &mc->port[ap];
+
+    /* ---- 1. 4 Hub Port Tabs (y=24..38) ---- */
+    for (uint8_t p = 0u; p < S1_MIDI_PORTS; p++) {
+        int tx = 6 + (int)p * 58;
+        bool conn = (sys->midi_ports[p].connected != 0u);
+        bool is_ap = (p == ap);
+        bool is_lyr = (!is_ap && (mc->target_mask & (1u << p)) != 0u);
+        uint16_t tbg = is_ap ? cyan : (is_lyr ? s1_rgb(46, 26, 72) : (conn ? s1_rgb(15, 36, 42) : s1_rgb(12, 16, 20)));
+        uint16_t tbd = is_ap ? cyan : (is_lyr ? violet : (conn ? brd : s1_rgb(28, 36, 42)));
+        uint16_t tfg = is_ap ? s1_rgb(10, 14, 16) : (is_lyr ? fg : (conn ? cyan : grey));
+        s1_fill(fb, tx, 24, 54, 14, tbg);
+        s1_rect(fb, tx, 24, 54, 14, tbd);
+
+        char tlbl[12];
+        if (conn) {
+            const char *nm = sys->midi_ports[p].name[0] ? sys->midi_ports[p].name : "MIDI";
+            snprintf(tlbl, sizeof(tlbl), "%u%c%.6s", (unsigned)(p + 1u), is_lyr ? '*' : ':', nm);
+        } else {
+            snprintf(tlbl, sizeof(tlbl), "%u:---", (unsigned)(p + 1u));
+        }
+        s1_text(fb, tx + 3, 28, tlbl, tfg, 1);
+    }
+
+    /* ---- 2. Target Summary Strip (y=40..53) ---- */
+    s1_fill(fb, 6, 40, 228, 13, card);
+    s1_rect(fb, 6, 40, 228, 13, s1_rgb(28, 56, 64));
+    {
+        char pgb[8], sum[36];
+        if (mp->cfg.pgm >= 128u) snprintf(pgb, sizeof(pgb), "---");
+        else snprintf(pgb, sizeof(pgb), "%03u%c", (unsigned)mp->cfg.pgm, mp->pgm_pending ? '*' : ' ');
+        snprintf(sum, sizeof(sum), "CH%02u P:%s O:%+d V:%u",
+                 (unsigned)(mp->cfg.ch + 1u), pgb, (int)mp->cfg.oct, (unsigned)mp->cfg.vel);
+        s1_text(fb, 10, 43, sum, fg, 1);
+
+        int bx = 231;
+        if (!mp->cfg.clk_en) {
+            bx -= 17;
+            s1_fill(fb, bx, 42, 15, 9, s1_rgb(76, 30, 30));
+            s1_text(fb, bx + 2, 43, "NC", amber, 1);
+        }
+        bx -= 23;
+        s1_fill(fb, bx, 42, 21, 9, mp->cfg.key_mode ? s1_rgb(56, 42, 16) : s1_rgb(20, 32, 38));
+        s1_text(fb, bx + 2, 43, mp->cfg.key_mode ? "SCL" : "CHR", mp->cfg.key_mode ? amber : dim, 1);
+        if (mc->layer_all || ((mc->target_mask & (uint8_t)~(1u << ap)) != 0u)) {
+            bx -= 23;
+            s1_fill(fb, bx, 42, 21, 9, violet);
+            s1_text(fb, bx + 2, 43, "LYR", s1_rgb(10, 14, 16), 1);
+        }
+        if (mp->hold_on) {
+            bx -= 23;
+            s1_fill(fb, bx, 42, 21, 9, green);
+            s1_text(fb, bx + 2, 43, "HLD", s1_rgb(10, 14, 16), 1);
+        }
+    }
+
+    /* ---- 3. 2x2 Control Cards (y=56..160) ---- */
+    for (uint8_t k = 0u; k < S1_MIDI_CC_PER_BANK; k++) {
+        int cx = 6 + (int)(k & 1u) * 116;
+        int cy = 56 + (int)(k >> 1) * 53;
+        uint16_t cbrd = ui->env_held ? acc : (mc->edit_open ? amber : brd);
+        s1_fill(fb, cx, cy, 112, 50, card);
+        s1_rect(fb, cx, cy, 112, 50, cbrd);
+
+        char top_l[14], top_r[10], big[12];
+        uint16_t bar_val = 0u;
+        uint16_t bar_col = cyan;
+
+        if (ui->env_held) {
+            snprintf(top_l, sizeof(top_l), "K%u CH%u", (unsigned)(k + 1u), (unsigned)(k + 1u));
+            snprintf(top_r, sizeof(top_r), mix->ch[k].active ? "LIVE" : "OFF");
+            unsigned pct = (unsigned)(((int)mix->ch[k].level * 100 + 100) / 200);
+            snprintf(big, sizeof(big), "%3u%%", pct);
+            bar_val = (uint16_t)(((uint32_t)mix->ch[k].level * 32767u) / 255u);
+            bar_col = mix->ch[k].mute ? s1_rgb(255, 76, 76) : acc;
+        } else if (mc->edit_open) {
+            bar_col = amber;
+            if (mc->edit_page == 0u) {
+                if (k == 0u) {
+                    snprintf(top_l, sizeof(top_l), "K1 CHANNEL");
+                    snprintf(top_r, sizeof(top_r), "1..16");
+                    snprintf(big, sizeof(big), "CH%02u", (unsigned)(mp->cfg.ch + 1u));
+                    bar_val = (uint16_t)(((uint32_t)mp->cfg.ch * 32767u) / 15u);
+                } else if (k == 1u) {
+                    snprintf(top_l, sizeof(top_l), "K2 VELOCITY");
+                    snprintf(top_r, sizeof(top_r), "1..127");
+                    snprintf(big, sizeof(big), "%3u", (unsigned)mp->cfg.vel);
+                    bar_val = (uint16_t)(((uint32_t)mp->cfg.vel * 32767u) / 127u);
+                } else if (k == 2u) {
+                    snprintf(top_l, sizeof(top_l), "K3 KEYMAP");
+                    snprintf(top_r, sizeof(top_r), "MODE");
+                    snprintf(big, sizeof(big), "%s", mp->cfg.key_mode ? "SCL" : "CHR");
+                    bar_val = mp->cfg.key_mode ? 32767u : 0u;
+                } else {
+                    snprintf(top_l, sizeof(top_l), "K4 MIDI CLK");
+                    snprintf(top_r, sizeof(top_r), "SYNC");
+                    snprintf(big, sizeof(big), "%s", mp->cfg.clk_en ? "ON" : "OFF");
+                    bar_val = mp->cfg.clk_en ? 32767u : 0u;
+                }
+            } else if (mc->bank == S1_MIDI_BANK_MULTI) {
+                uint8_t idx = (mc->port[k].cfg.multi_cc_idx < S1_MIDI_TOTAL_CCS) ? mc->port[k].cfg.multi_cc_idx : 0u;
+                uint8_t b = (uint8_t)(idx / S1_MIDI_CC_PER_BANK);
+                uint8_t s = (uint8_t)(idx % S1_MIDI_CC_PER_BANK);
+                snprintf(top_l, sizeof(top_l), "K%u P%u:%s", (unsigned)(k + 1u), (unsigned)(k + 1u), mc->port[k].cfg.cc_lbl[b][s]);
+                snprintf(top_r, sizeof(top_r), "MLT");
+                snprintf(big, sizeof(big), "C%03u", (unsigned)mc->port[k].cfg.cc_num[b][s]);
+                bar_val = (uint16_t)(((uint32_t)mc->port[k].cfg.cc_num[b][s] * 32767u) / 127u);
+            } else {
+                uint8_t b = mc->bank;
+                snprintf(top_l, sizeof(top_l), "K%u %s", (unsigned)(k + 1u), mp->cfg.cc_lbl[b][k]);
+                snprintf(top_r, sizeof(top_r), "MAP");
+                snprintf(big, sizeof(big), "C%03u", (unsigned)mp->cfg.cc_num[b][k]);
+                bar_val = (uint16_t)(((uint32_t)mp->cfg.cc_num[b][k] * 32767u) / 127u);
+            }
+        } else if (mc->bank == S1_MIDI_BANK_MULTI) {
+            const s1_midi_port_t *tp = &mc->port[k];
+            uint8_t idx = (tp->cfg.multi_cc_idx < S1_MIDI_TOTAL_CCS) ? tp->cfg.multi_cc_idx : 0u;
+            uint8_t b = (uint8_t)(idx / S1_MIDI_CC_PER_BANK);
+            uint8_t s = (uint8_t)(idx % S1_MIDI_CC_PER_BANK);
+            uint8_t val = tp->cc_val[b][s];
+            snprintf(top_l, sizeof(top_l), "P%u %s", (unsigned)(k + 1u), tp->cfg.cc_lbl[b][s]);
+            snprintf(top_r, sizeof(top_r), "C%03u", (unsigned)tp->cfg.cc_num[b][s]);
+            snprintf(big, sizeof(big), "%3u", (unsigned)val);
+            bar_val = (uint16_t)(((uint32_t)val * 32767u) / 127u);
+            bar_col = sys->midi_ports[k].connected ? violet : grey;
+        } else {
+            uint8_t b = mc->bank;
+            uint8_t val = mp->cc_val[b][k];
+            snprintf(top_l, sizeof(top_l), "K%u %s", (unsigned)(k + 1u), mp->cfg.cc_lbl[b][k]);
+            snprintf(top_r, sizeof(top_r), "C%03u", (unsigned)mp->cfg.cc_num[b][k]);
+            snprintf(big, sizeof(big), "%3u", (unsigned)val);
+            bar_val = (uint16_t)(((uint32_t)val * 32767u) / 127u);
+            bar_col = (k == 0u) ? cyan : acc;
+        }
+
+        s1_text(fb, cx + 5, cy + 4, top_l, ui->env_held ? acc : (mc->edit_open ? amber : cyan), 1);
+        int rx = cx + 107 - (int)strlen(top_r) * 6;
+        s1_text(fb, rx, cy + 4, top_r, dim, 1);
+        s1_text(fb, cx + 6, cy + 16, big, fg, 2);
+        s1_bar(fb, cx + 6, cy + 38, 100, 7, bar_val, bar_col, s1_rgb(20, 30, 36));
+    }
+
+    /* ---- 4. Mini 27-Key Strip + Active Notes + Master Mini Meter (y=163..206) ---- */
+    s1_fill(fb, 6, 163, 228, 43, card);
+    s1_rect(fb, 6, 163, 228, 43, s1_rgb(28, 56, 64));
+    {
+        uint32_t act_k = s1_midi_ctrl_active_key_mask(mc, ui->prev_keys, mix->song_root, mix->song_scale);
+        s1_voc_cfg_t tmp_v;
+        s1_voc_cfg_default(&tmp_v);
+        tmp_v.root  = mix->song_root;
+        tmp_v.scale = mix->song_scale;
+
+        /* 16 white keys (x=8..231, 14px pitch) */
+        for (uint8_t w = 0u; w < S1_VOC_WHITE_KEYS; w++) {
+            uint8_t k = s1_voc_white_keys[w];
+            int kx = 8 + (int)w * 14;
+            bool down = ((act_k & (1u << k)) != 0u);
+            bool mark = (mp->cfg.key_mode == S1_MIDI_KEY_SCL)
+                            ? s1_voc_is_root_wkey(&tmp_v, w)
+                            : (k == 7u || k == 19u);
+            uint16_t kwc = down ? cyan : (mark ? s1_rgb(46, 98, 106) : s1_rgb(168, 186, 190));
+            s1_fill(fb, kx, 165, 13, 22, kwc);
+        }
+        /* 11 black keys drawn over white key gaps */
+        static const uint8_t k_bk_idx[11]  = { 1u, 3u, 5u, 8u, 10u, 13u, 15u, 17u, 20u, 22u, 25u };
+        static const uint8_t k_bk_wpos[11] = { 0u, 1u, 2u, 4u,  5u,  7u,  8u,  9u, 11u, 12u, 14u };
+        for (uint8_t b = 0u; b < 11u; b++) {
+            uint8_t k = k_bk_idx[b];
+            int bx = 8 + (int)k_bk_wpos[b] * 14 + 10;
+            bool down = ((act_k & (1u << k)) != 0u);
+            uint16_t bkc = down ? amber : (mp->cfg.key_mode == S1_MIDI_KEY_SCL ? s1_rgb(26, 32, 36) : s1_rgb(12, 18, 22));
+            s1_fill(fb, bx, 165, 8, 13, bkc);
+            s1_rect(fb, bx, 165, 8, 13, down ? fg : s1_rgb(30, 44, 52));
+        }
+
+        /* Active note readout + compact Master L/R meter */
+        char notes_str[28];
+        notes_str[0] = '\0';
+        size_t pos = 0u;
+        uint8_t seen_notes[4];
+        uint8_t shown = 0u;
+        for (uint8_t pass = 0u; pass < 2u && shown < 4u; pass++) {
+            const uint8_t *src = (pass == 0u) ? mp->live_notes : mp->held_notes;
+            for (uint8_t i = 0u; i < S1_MIDI_MAX_HOLD && shown < 4u; i++) {
+                uint8_t n = src[i];
+                if (n == 0xFFu) continue;
+                bool dup = false;
+                for (uint8_t j = 0u; j < shown; j++) {
+                    if (seen_notes[j] == n) { dup = true; break; }
+                }
+                if (dup) continue;
+                seen_notes[shown] = n;
+                char nb[6];
+                s1_midi_note_name(n, nb);
+                int w = snprintf(notes_str + pos, sizeof(notes_str) - pos, "%s%s", shown ? " " : "", nb);
+                if (w > 0 && pos + (size_t)w < sizeof(notes_str)) {
+                    pos += (size_t)w;
+                    shown++;
+                }
+            }
+        }
+        s1_text(fb, 10, 193, shown ? notes_str : "READY", shown ? cyan : dim, 1);
+
+        s1_text(fb, 118, 193, "MST", dim, 1);
+        s1_meter(fb, 140, 192, 90, 3, mix->master_peak_l, s1_rgb(16, 26, 30));
+        s1_meter(fb, 140, 197, 90, 3, mix->master_peak_r, s1_rgb(16, 26, 30));
+    }
+
+    /* ---- 5. Bottom Status Strip (y=209..238) ---- */
+    {
+        int py = 209;
+        bool hud_on = (ui->hud_msg[0] != '\0' && (int32_t)(ui->hud_until_ms - now_ms) > 0);
+        uint16_t sbrd = ui->env_held ? acc : (mc->edit_open ? amber : cyan);
+        s1_fill(fb, 6, py, 228, 29, s1_rgb(13, 24, 28));
+        s1_rect(fb, 6, py, 228, 29, sbrd);
+
+        char title[24];
+        if (ui->env_held) {
+            snprintf(title, sizeof(title), "LEVELS (HOLD)");
+        } else if (mc->edit_open) {
+            snprintf(title, sizeof(title), "MIDI EDIT %u/2", (unsigned)(mc->edit_page + 1u));
+        } else {
+            snprintf(title, sizeof(title), "%u/4 %s", (unsigned)(mc->bank + 1u), s1_midi_bank_name(mc->bank));
+        }
+        s1_text(fb, 10, py + 4, title, sbrd, 1);
+
+        if (hud_on) {
+            int hx = 230 - (int)strlen(ui->hud_msg) * 6;
+            if (hx < 96) hx = 96;
+            s1_text(fb, hx, py + 4, ui->hud_msg, fg, 1);
+        } else {
+            s1_text(fb, 96, py + 4, "FX:BNK SEL:TGT EDT:MAP", dim, 1);
+        }
+
+        char foot[40];
+        if (mix->ch[ap].active) {
+            unsigned pct = (unsigned)(((int)mix->ch[ap].level * 100 + 100) / 200);
+            snprintf(foot, sizeof(foot), "SEL:CH%u %u%%  ALG:PGM  PLAY:HLD", (unsigned)(ap + 1u), pct);
+        } else {
+            snprintf(foot, sizeof(foot), "SEL:MST TRIM  ALG:PGM  PLAY:HLD");
+        }
+        s1_text(fb, 10, py + 17, foot, dim, 1);
+    }
+}
+
 void s1_ui_render(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t *mix,
                   const s1_sched_t *sched, const s1_sys_status_t *sys, uint32_t now_ms) {
     if (!ui || !fb || !mix || !sched || !sys) return;
@@ -2130,6 +2732,8 @@ void s1_ui_render(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t *mix,
         render_glo_screen(ui, fb, mix, sched, sys, now_ms);
     } else if (ui->screen == S1_SCR_USB_TECH) {
         render_usb_tech_screen(ui, fb, mix, sched, sys, now_ms);
+    } else if (ui->screen == S1_SCR_MIDI) {
+        render_midi_screen(ui, fb, mix, sched, sys, now_ms);
     } else {
         render_mixer_screen(ui, fb, mix, sched, sys, now_ms);
     }

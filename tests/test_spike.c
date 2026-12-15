@@ -1167,22 +1167,27 @@ static void test_ui_controls_leds_and_screens(void) {
     memset(&in, 0, sizeof(in));
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1399u, &act);
 
-    /* 5. BPM control via PRESETS encoder (+1 single step, accelerated on fast turns) + SEQ start/stop */
+    /* 5. BPM control via PRESETS encoder (+1 single step, accelerated on fast turns) + ARP hold start/stop */
     memset(&in, 0, sizeof(in));
     in.enc[S1_ENC_PRESETS] = +4; /* fast turn -> +8 BPM */
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1400u, &act);
     assert(mix.bpm == 128u);
     assert(mix.bpm_running == 0u);
     memset(&in, 0, sizeof(in));
-    in.buttons = (1u << S1_BTN_SEQ);
+    in.buttons = (1u << S1_BTN_ARP);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1450u, &act);
-    assert(mix.bpm_running == 1u && act.midi_transport == 1u); /* first press -> Start (0xFA) */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1450u + S1_BK_HOLD_MS, &act);
+    assert(mix.bpm_running == 1u && act.midi_transport == 1u); /* hold -> Start (0xFA) */
     memset(&in, 0, sizeof(in));
-    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1470u, &act); /* release SEQ */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1820u, &act); /* release ARP */
+    assert(mix.bpm_running == 1u);
     memset(&in, 0, sizeof(in));
-    in.buttons = (1u << S1_BTN_SEQ);
-    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1490u, &act);
-    assert(mix.bpm_running == 0u && act.midi_transport == 2u); /* second press -> Stop (0xFC) */
+    in.buttons = (1u << S1_BTN_ARP);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1840u, &act);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1840u + S1_BK_HOLD_MS, &act);
+    assert(mix.bpm_running == 0u && act.midi_transport == 2u); /* second hold -> Stop (0xFC) */
+    memset(&in, 0, sizeof(in));
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 2210u, &act); /* release ARP */
 
     /* 6. Multi-page EDIT mode: Master 3 pages (KEY/EQ/DUCK), Ch 3 pages (KEY/IN/EQ) */
     memset(&in, 0, sizeof(in));
@@ -1474,7 +1479,7 @@ static void test_ui_controls_leds_and_screens(void) {
 }
 
 typedef struct {
-    uint8_t  mem[2u * S1_STORE_SECTOR_SIZE];
+    uint8_t  mem[4u * S1_STORE_SECTOR_SIZE];
     uint32_t erase_calls;
     uint32_t write_calls;
     uint32_t before_erase_calls;
@@ -1488,6 +1493,14 @@ static int mock_fl_map(uint32_t off, uint32_t len, uint32_t *idx_out) {
     }
     if (off >= S1_STORE_SEC1 && (off - S1_STORE_SEC1) + len <= S1_STORE_SECTOR_SIZE) {
         *idx_out = S1_STORE_SECTOR_SIZE + (off - S1_STORE_SEC1);
+        return 0;
+    }
+    if (off >= S1_MIDI_STORE_SEC0 && (off - S1_MIDI_STORE_SEC0) + len <= S1_STORE_SECTOR_SIZE) {
+        *idx_out = 2u * S1_STORE_SECTOR_SIZE + (off - S1_MIDI_STORE_SEC0);
+        return 0;
+    }
+    if (off >= S1_MIDI_STORE_SEC1 && (off - S1_MIDI_STORE_SEC1) + len <= S1_STORE_SECTOR_SIZE) {
+        *idx_out = 3u * S1_STORE_SECTOR_SIZE + (off - S1_MIDI_STORE_SEC1);
         return 0;
     }
     return -1;
@@ -3482,9 +3495,9 @@ static void test_ui_mutes_scenes_rec_sel(void) {
     /* Gap > 1500 ms resets rolling history */
     in.buttons = (1u << S1_BTN_ARP);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 14000u, &act);
-    assert(ui.tap_cnt == 0u && strcmp(ui.hud_msg, "TAP AGAIN FOR BPM") == 0);
     in.buttons = 0u;
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 14010u, &act);
+    assert(ui.tap_cnt == 0u && strcmp(ui.hud_msg, "TAP AGAIN FOR BPM") == 0);
 
     /* 4. SEL short-tap solo in channel scope & long-press clear-all-solos from any scope */
     ui.selected_ch = 0;
@@ -4177,6 +4190,284 @@ static void test_autotune_choir_smoothness_and_resampler(void) {
     assert(st.voiced == 1u && st.last_target_midi == 64u && st.wet_env_q15 > 28000);
 }
 
+static void test_midi_ctrl_and_ui(void) {
+    /* 1. Engine: CHR vs SCL key mapping, octave, velocity */
+    s1_midi_ctrl_t mc;
+    s1_midi_ctrl_init(&mc);
+    s1_midi_port_info_t infos[S1_MIDI_PORTS];
+    memset(infos, 0, sizeof(infos));
+    infos[0].connected = 1u; infos[0].hub_port = 1u; infos[0].dev_id = 0x1111ULL;
+    memcpy(infos[0].name, "JUNO-D", 7u);
+    infos[2].connected = 1u; infos[2].hub_port = 3u; infos[2].dev_id = 0x3333ULL;
+    memcpy(infos[2].name, "DIGITA", 7u);
+    s1_midi_ctrl_sync_ports(&mc, infos);
+    assert(mc.active_port == 0u && mc.target_mask == 0x01u);
+
+    /* Key 7 is C4 (MIDI 60) in CHR; black key 1 in SCL returns -1; white key 0 in SCL is degree 0 = F3/root */
+    assert(s1_midi_ctrl_key_to_note(&mc, 0u, 7u, 0u, 0u) == 60);
+    assert(s1_midi_ctrl_key_to_note(&mc, 0u, 1u, 0u, 0u) == 54);
+    mc.port[0].cfg.key_mode = S1_MIDI_KEY_SCL;
+    assert(s1_midi_ctrl_key_to_note(&mc, 0u, 1u, 0u, 0u) == -1);
+    mc.port[0].cfg.key_mode = S1_MIDI_KEY_CHR;
+
+    /* 2. Hold/Latch persists across target switch and releases cleanly when turned off */
+    s1_midi_out_buf_t out;
+    memset(&out, 0, sizeof(out));
+    mc.port[0].cfg.vel = 110u;
+    mc.port[0].cfg.ch  = 2u; /* Ch 3 */
+    s1_midi_ctrl_toggle_hold(&mc, &out);
+    assert(mc.port[0].hold_on == 1u);
+    s1_midi_ctrl_handle_keys(&mc, (1u << 7), 0u, 0u, 0u, &out); /* C4 down */
+    assert(out.cnt == 1u && out.evts[0].port_mask == 0x01u);
+    assert(out.evts[0].ump == s1_midi_ump_note_on(0u, 2u, 60u, 110u));
+
+    /* Switch active target to P3 while P1 keeps its held note alive */
+    memset(&out, 0, sizeof(out));
+    s1_midi_ctrl_select_port(&mc, 2u, &out);
+    assert(mc.active_port == 2u && mc.target_mask == 0x04u);
+    assert(mc.port[0].held_notes[0] == 60u);
+    /* P3 receives E4 (key 11 -> 64) */
+    s1_midi_ctrl_handle_keys(&mc, (1u << 11), (1u << 7), 0u, 0u, &out);
+    assert(out.cnt == 1u && out.evts[0].port_mask == 0x04u);
+    assert(out.evts[0].ump == s1_midi_ump_note_on(0u, 0u, 64u, 100u));
+
+    /* Switch back to P1 and toggle Hold OFF -> Note Off for latched C4 */
+    s1_midi_ctrl_select_port(&mc, 0u, &out);
+    memset(&out, 0, sizeof(out));
+    s1_midi_ctrl_toggle_hold(&mc, &out);
+    assert(mc.port[0].hold_on == 0u && mc.port[0].held_notes[0] == 0xFFu);
+    assert(out.cnt == 1u && out.evts[0].ump == s1_midi_ump_note_off(0u, 2u, 60u));
+
+    /* 3. Layer All + MULTI bank + Program Change 120 ms debounce + Panic */
+    uint8_t cmask = s1_midi_connected_mask(infos);
+    assert(cmask == 0x05u);
+    s1_midi_ctrl_toggle_layer_all(&mc, cmask);
+    assert(mc.layer_all == 1u && mc.target_mask == 0x05u);
+    memset(&out, 0, sizeof(out));
+    s1_midi_ctrl_handle_keys(&mc, (1u << 7), 0u, 0u, 0u, &out); /* C4 -> P1 Ch3 + P3 Ch1 */
+    assert(out.cnt == 2u);
+    s1_midi_ctrl_toggle_layer_all(&mc, cmask); /* back to single active port (P1) */
+    assert(mc.layer_all == 0u && mc.target_mask == 0x01u);
+
+    mc.bank = S1_MIDI_BANK_MULTI;
+    mc.port[2].cfg.multi_cc_idx = 5u; /* Bank 2, knob 2 (K2 FX/MOD) */
+    memset(&out, 0, sizeof(out));
+    s1_midi_ctrl_turn_cc(&mc, 2u, 3, cmask, &out, NULL, 0u);
+    assert(out.cnt == 1u && out.evts[0].port_mask == 0x04u);
+
+    /* PGM debounce: nothing before 120 ms, emits 0xC0 | ch once due */
+    memset(&out, 0, sizeof(out));
+    s1_midi_ctrl_turn_pgm(&mc, 4, 1000u, NULL, 0u);
+    assert(mc.port[0].cfg.pgm == 4u && mc.port[0].pgm_pending == 1u);
+    s1_midi_ctrl_tick(&mc, 1110u, &out);
+    assert(out.cnt == 0u);
+    s1_midi_ctrl_tick(&mc, 1125u, &out);
+    assert(out.cnt == 1u && out.evts[0].port_mask == 0x01u);
+    assert(out.evts[0].ump == s1_midi_ump_pgm(0u, 2u, 4u));
+
+    memset(&out, 0, sizeof(out));
+    s1_midi_ctrl_panic(&mc, &out);
+    assert(out.cnt == 10u); /* 2 live Note-Offs + CC 123/120 across all 4 ports */
+    assert(mc.port[0].live_notes[0] == 0xFFu && mc.port[2].live_notes[0] == 0xFFu);
+
+    /* 4. UI integration: SEQ toggle + LEDs, ARP tap/hold + beat blink, SELECT vol + ALG PGM, Render */
+    static s1_mixer_t mix;
+    static s1_sched_t sched;
+    static s1_sys_status_t sys;
+    static s1_ui_t ui;
+    static uint16_t fb[S1_FB_W * S1_FB_H];
+    s1_mixer_init(&mix);
+    s1_sched_init(&sched, S1_POLL_BULK_EMU);
+    memset(&sys, 0, sizeof(sys));
+    s1_ui_init(&ui);
+    s1_mixer_set_channel_source(&mix, 0u, true, 48000u);
+    sys.midi_ports[0] = infos[0];
+    sys.midi_ports[2] = infos[2];
+
+    s1_input_t in;
+    s1_ui_actions_t act;
+    s1_leds_t leds;
+    memset(&in, 0, sizeof(in));
+
+    /* Before opening MIDI screen with connected devices: SEQ LED = 1 (ready) */
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 100u, &act);
+    s1_ui_compute_leds(&ui, &mix, 100u, &leds);
+    assert(leds.btn[S1_BTN_SEQ] == 1u);
+
+    /* Tap SEQ -> enters S1_SCR_MIDI (SEQ LED = 2) */
+    in.buttons = (1u << S1_BTN_SEQ);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 120u, &act);
+    s1_ui_compute_leds(&ui, &mix, 120u, &leds);
+    assert(ui.screen == S1_SCR_MIDI && leds.btn[S1_BTN_SEQ] == 2u);
+    in.buttons = 0u;
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 150u, &act);
+
+    /* SELECT adjusts active port P1 audio level; ALGORITHM adjusts PGM */
+    uint8_t prev_lvl = mix.ch[0].level;
+    in.enc[S1_ENC_SELECT] = 2;
+    in.enc[S1_ENC_ALGO]   = 1;
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 200u, &act);
+    assert(mix.ch[0].level > prev_lvl);
+    assert(ui.midi.port[0].cfg.pgm == 1u);
+    in.enc[S1_ENC_SELECT] = 0;
+    in.enc[S1_ENC_ALGO]   = 0;
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 330u, &act);
+    assert(act.midi_out.cnt == 1u && act.midi_out.evts[0].ump == s1_midi_ump_pgm(0u, 0u, 1u));
+
+    /* ENV held toggles Mix Levels peek; render both Mixer + MIDI screen cleanly */
+    in.buttons = (1u << S1_BTN_ENV);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 360u, &act);
+    assert(ui.env_held == 1u);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 360u);
+    in.buttons = 0u;
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 380u, &act);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 380u);
+
+    /* ARP tap (< 350 ms) runs tap tempo; ARP hold (>= 350 ms) starts BPM clock & pulses ARP LED */
+    in.buttons = (1u << S1_BTN_ARP);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 500u, &act);
+    in.buttons = 0u;
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 600u, &act);
+    assert(strcmp(ui.hud_msg, "TAP AGAIN FOR BPM") == 0);
+    assert(mix.bpm_running == 0u);
+
+    in.buttons = (1u << S1_BTN_ARP);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1000u, &act);
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1400u, &act);
+    s1_ui_compute_leds(&ui, &mix, 1400u, &leds);
+    assert(mix.bpm_running == 1u && act.midi_transport == 1u);
+    assert(leds.btn[S1_BTN_ARP] >= 1u);
+    in.buttons = 0u;
+    s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1450u, &act);
+}
+
+static void test_midi_store_fl_auto(void) {
+    mock_flash_t mf;
+    memset(mf.mem, 0xFF, sizeof(mf.mem));
+    mf.erase_calls = mf.write_calls = mf.before_erase_calls = mf.lock_depth = 0u;
+
+    s1_store_io_t io = {
+        .read         = mock_fl_read,
+        .erase4k      = mock_fl_erase4k,
+        .write        = mock_fl_write,
+        .before_write = mock_fl_before_write,
+        .after_write  = mock_fl_after_write,
+        .before_erase = mock_fl_before_erase,
+        .ctx          = &mf,
+    };
+
+    s1_store_t st;
+    s1_midi_ctrl_t mc;
+    s1_store_init(&st, &io);
+    s1_midi_ctrl_init(&mc);
+
+    /* 1. Empty FL_AUTO returns false */
+    assert(!s1_store_load_midi(&st));
+
+    /* 2. Customize port 0 & capture + save to slot 0 SEC0 */
+    uint64_t dev1 = 0xAABBCCDDEEFF0011ULL;
+    mc.port[0].cfg.ch = 5u;
+    mc.port[0].cfg.vel = 88u;
+    mc.port[0].cfg.oct = -1;
+    mc.port[0].cfg.key_mode = S1_MIDI_KEY_SCL;
+    mc.port[0].cfg.clk_en = 0u;
+    mc.port[0].cfg.pgm = 42u;
+    mc.port[0].cfg.multi_cc_idx = 7u;
+    mc.port[0].cfg.cc_num[1][2] = 91u;
+    memcpy(mc.port[0].cfg.cc_lbl[1][2], "RVB ", 5u);
+
+    s1_store_capture_midi(&st, &mc, 0u, dev1);
+    assert(s1_store_save_midi(&st) == 0);
+    assert(mf.write_calls > 0u && mf.erase_calls == 0u);
+
+    /* 3. Reload into fresh store + fresh ctrl -> exact match */
+    s1_store_t st2;
+    s1_midi_ctrl_t mc2;
+    s1_store_init(&st2, &io);
+    s1_midi_ctrl_init(&mc2);
+    assert(s1_store_load_midi(&st2));
+    assert(s1_store_apply_midi(&st2, &mc2, 2u, dev1));
+    assert(mc2.port[2].cfg.ch == 5u && mc2.port[2].cfg.vel == 88u && mc2.port[2].cfg.oct == -1);
+    assert(mc2.port[2].cfg.key_mode == S1_MIDI_KEY_SCL && mc2.port[2].cfg.clk_en == 0u);
+    assert(mc2.port[2].cfg.pgm == 42u && mc2.port[2].cfg.multi_cc_idx == 7u);
+    assert(mc2.port[2].cfg.cc_num[1][2] == 91u);
+    assert(memcmp(mc2.port[2].cfg.cc_lbl[1][2], "RVB ", 4u) == 0);
+
+    /* 4. Ping-pong save advances slots and triggers erase on rollover */
+    for (uint32_t k = 0u; k < 20u; k++) {
+        uint64_t dk = 0x1000000000000000ULL + (uint64_t)k;
+        mc.port[0].cfg.ch = (uint8_t)(k & 0x0Fu);
+        s1_store_capture_midi(&st2, &mc, 0u, dk);
+        assert(s1_store_save_midi(&st2) == 0);
+    }
+    assert(mf.erase_calls > 0u);
+    /* LRU capacity = 16: earliest dev1 was evicted, most recent 16 retained */
+    s1_store_t st3;
+    s1_midi_ctrl_t mc3;
+    s1_store_init(&st3, &io);
+    s1_midi_ctrl_init(&mc3);
+    assert(s1_store_load_midi(&st3));
+    assert(!s1_store_apply_midi(&st3, &mc3, 0u, dev1));
+    assert(s1_store_apply_midi(&st3, &mc3, 0u, 0x1000000000000013ULL));
+    assert(mc3.port[0].cfg.ch == (19u & 0x0Fu));
+}
+
+static void test_midi_proto(void) {
+    s1_mixer_t mix;
+    s1_ui_t ui;
+    s1_ui_actions_t act;
+    s1_mixer_init(&mix);
+    s1_ui_init(&ui);
+
+    s1_midi_port_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.connected = 1u; info.hub_port = 2u; info.dev_id = 0x42ULL;
+    memcpy(info.name, "PRO-800 ", 9u);
+
+    ui.midi.active_port = 1u;
+    ui.midi.bank = 2u;
+    ui.midi.layer_all = 1u;
+    ui.midi.target_mask = 0x07u;
+    ui.midi.port[1].hold_on = 1u;
+    ui.midi.port[1].cfg.ch = 9u;
+    ui.midi.port[1].cfg.cable = 2u;
+    ui.midi.port[1].cfg.vel = 120u;
+    ui.midi.port[1].cfg.oct = -2;
+    ui.midi.port[1].cfg.key_mode = S1_MIDI_KEY_SCL;
+    ui.midi.port[1].cfg.clk_en = 0u;
+    ui.midi.port[1].cfg.pgm = 77u;
+    ui.midi.port[1].cfg.multi_cc_idx = 9u;
+    ui.midi.port[1].cc_val[2][3] = 99u;
+
+    uint8_t snap[S1_PKT_MIDI_SNAP_LEN];
+    assert(s1_proto_pack_midi_snapshot(snap, 1u, &ui.midi, &info) == S1_PKT_MIDI_SNAP_LEN);
+    assert(s1_proto_verify_crc(snap, S1_PKT_MIDI_SNAP_LEN));
+    assert(snap[3] == S1_PKT_MIDI_SNAPSHOT && snap[4] == 1u);
+    assert((snap[5] & 0x3Fu) == (1u | 2u | 8u | 16u | 32u)); /* conn, scl, hold, lyr_all, armed; clk=0 */
+    assert(snap[6] == (1u | (2u << 4)));
+    assert(snap[7] == 9u && snap[8] == 2u && snap[9] == 120u && (int8_t)snap[10] == -2);
+    assert(snap[11] == 77u && snap[12] == 9u);
+    assert(memcmp(&snap[13], "PRO-800 ", 8u) == 0);
+    assert(snap[33u + 11u] == 99u);
+
+    /* MIDI label packet pack + apply */
+    uint8_t lpkt[S1_PKT_MIDI_LBL_LEN];
+    assert(s1_proto_pack_midi_label(lpkt, 1u, 5u, "FLT1") == S1_PKT_MIDI_LBL_LEN);
+    assert(s1_proto_verify_crc(lpkt, S1_PKT_MIDI_LBL_LEN));
+    uint8_t port_out = 99u;
+    assert(s1_proto_apply_midi_label(lpkt, S1_PKT_MIDI_LBL_LEN, &ui.midi, &port_out));
+    assert(port_out == 1u && strcmp(ui.midi.port[1].cfg.cc_lbl[1][1], "FLT1") == 0);
+
+    /* S1_PG_MIDI param apply */
+    s1_param_evt_t e = { .scope = 1, .group = S1_PG_MIDI, .slot = 6u, .param = S1_P_MIDI_CC_VAL, .val = 111 };
+    assert(s1_proto_apply_param(&mix, &ui, &e, 1000u, &act));
+    assert(ui.midi.port[1].cc_val[1][2] == 111u && act.midi_out.cnt == 1u);
+
+    s1_param_evt_t en = { .scope = 1, .group = S1_PG_MIDI, .slot = 60u, .param = S1_P_MIDI_NOTE, .val = 127 };
+    assert(s1_proto_apply_param(&mix, &ui, &en, 1010u, &act));
+    assert(act.midi_out.cnt == 1u && act.midi_out.evts[0].ump == s1_midi_ump_note_on(2u, 9u, 60u, 127u));
+}
+
 int main(void) {
     test_fm1_descriptor();
     test_scheduler_round_robin();
@@ -4202,6 +4493,9 @@ int main(void) {
     test_autotune_choir_smoothness_and_resampler();
     test_splash_animation();
     test_s1_proto();
+    test_midi_ctrl_and_ui();
+    test_midi_store_fl_auto();
+    test_midi_proto();
     test_mini_tcp();
     test_usb_ncm_net();
     printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX, UI/GLO/LEDs, flash persistence, vocoder, autotune, choir, boot splash, s1_proto, mini_tcp, usb_ncm)\n");

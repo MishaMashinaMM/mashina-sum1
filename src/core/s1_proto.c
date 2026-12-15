@@ -361,6 +361,90 @@ size_t s1_proto_pack_sys_diag(uint8_t out[S1_PKT_DIAG_LEN],
     return S1_PKT_DIAG_LEN;
 }
 
+size_t s1_proto_pack_midi_snapshot(uint8_t out[S1_PKT_MIDI_SNAP_LEN],
+                                   uint8_t port,
+                                   const s1_midi_ctrl_t *mc,
+                                   const s1_midi_port_info_t *info) {
+    if (!out || !mc || port >= S1_MIDI_PORTS) return 0u;
+    memset(out, 0, S1_PKT_MIDI_SNAP_LEN);
+    put_hdr(out, S1_PKT_MIDI_SNAPSHOT);
+    out[4] = port;
+
+    const s1_midi_port_t *mp = &mc->port[port];
+    uint8_t conn = (info && info->connected) ? 1u : 0u;
+    uint8_t armed = (mc->target_mask & (1u << port)) ? 1u : 0u;
+    out[5] = (uint8_t)(conn |
+                       ((mp->cfg.key_mode ? 1u : 0u) << 1) |
+                       ((mp->cfg.clk_en ? 1u : 0u) << 2) |
+                       ((mp->hold_on ? 1u : 0u) << 3) |
+                       ((mc->layer_all ? 1u : 0u) << 4) |
+                       (armed << 5));
+    out[6]  = (uint8_t)((mc->active_port & 0x03u) | ((mc->bank & 0x03u) << 4));
+    out[7]  = mp->cfg.ch & 0x0Fu;
+    out[8]  = mp->cfg.cable & 0x0Fu;
+    out[9]  = mp->cfg.vel;
+    out[10] = (uint8_t)mp->cfg.oct;
+    out[11] = mp->cfg.pgm;
+    out[12] = mp->cfg.multi_cc_idx;
+    if (info && info->name[0]) {
+        for (uint8_t i = 0u; i < 8u && info->name[i] != '\0'; i++) {
+            out[13u + i] = (uint8_t)info->name[i];
+        }
+    }
+    for (uint8_t i = 0u; i < S1_MIDI_TOTAL_CCS; i++) {
+        uint8_t b = (uint8_t)(i / S1_MIDI_CC_PER_BANK);
+        uint8_t k = (uint8_t)(i % S1_MIDI_CC_PER_BANK);
+        out[21u + i] = mp->cfg.cc_num[b][k] & 0x7Fu;
+        out[33u + i] = mp->cc_val[b][k] & 0x7Fu;
+        for (uint8_t j = 0u; j < 4u; j++) {
+            char c = mp->cfg.cc_lbl[b][k][j];
+            if (c == '\0') break;
+            out[45u + (size_t)i * 4u + j] = (uint8_t)c;
+        }
+    }
+    put_u16_le(out + 94, s1_crc16(out, 94u));
+    return S1_PKT_MIDI_SNAP_LEN;
+}
+
+size_t s1_proto_pack_midi_label(uint8_t out[S1_PKT_MIDI_LBL_LEN],
+                                uint8_t port,
+                                uint8_t cc_idx,
+                                const char lbl[5]) {
+    if (!out || port >= S1_MIDI_PORTS || cc_idx >= S1_MIDI_TOTAL_CCS) return 0u;
+    memset(out, 0, S1_PKT_MIDI_LBL_LEN);
+    put_hdr(out, S1_PKT_MIDI_LABEL);
+    out[4] = port;
+    out[5] = cc_idx;
+    if (lbl) {
+        for (uint8_t j = 0u; j < 4u && lbl[j] != '\0'; j++) {
+            out[6u + j] = (uint8_t)lbl[j];
+        }
+    }
+    put_u16_le(out + 10, s1_crc16(out, 10u));
+    return S1_PKT_MIDI_LBL_LEN;
+}
+
+bool s1_proto_apply_midi_label(const uint8_t *buf,
+                                 size_t len,
+                                 s1_midi_ctrl_t *mc,
+                                 uint8_t *port_out) {
+    if (!buf || !mc || len < S1_PKT_MIDI_LBL_LEN) return false;
+    if (buf[3] != S1_PKT_MIDI_LABEL || !s1_proto_verify_crc(buf, S1_PKT_MIDI_LBL_LEN)) return false;
+    uint8_t port   = buf[4];
+    uint8_t cc_idx = buf[5];
+    if (port >= S1_MIDI_PORTS || cc_idx >= S1_MIDI_TOTAL_CCS) return false;
+    uint8_t b = (uint8_t)(cc_idx / S1_MIDI_CC_PER_BANK);
+    uint8_t k = (uint8_t)(cc_idx % S1_MIDI_CC_PER_BANK);
+    for (uint8_t j = 0u; j < 4u; j++) {
+        uint8_t ch = buf[6u + j];
+        mc->port[port].cfg.cc_lbl[b][k][j] = (ch >= 0x20u && ch <= 0x7Eu) ? (char)ch : '\0';
+    }
+    mc->port[port].cfg.cc_lbl[b][k][4] = '\0';
+    mc->dirty = 1u;
+    if (port_out) *port_out = port;
+    return true;
+}
+
 size_t s1_proto_pack_simple(uint8_t out[S1_PKT_SIMPLE_LEN], uint8_t pkt_type) {
     if (!out) return 0u;
     put_hdr(out, pkt_type);
@@ -650,6 +734,134 @@ bool s1_proto_apply_param(s1_mixer_t *mix,
         case S1_P_DUCK_REL: mix->duck.rel    = (uint8_t)clamp_i(v, 0, 255); return true;
         default: return false;
         }
+
+    case S1_PG_MIDI: {
+        if (!ui) return false;
+        s1_midi_ctrl_t *mc = &ui->midi;
+        s1_midi_out_buf_t *mout = act ? &act->midi_out : NULL;
+        if (evt->param == S1_P_MIDI_LAYER_ALL) {
+            mc->layer_all = v ? 1u : 0u;
+            if (mc->layer_all && ui->midi_conn_mask != 0u) {
+                mc->target_mask = ui->midi_conn_mask;
+            } else {
+                mc->target_mask = (uint8_t)(1u << (mc->active_port & 3u));
+            }
+            return true;
+        }
+        if (evt->param == S1_P_MIDI_ACTIVE_PORT) {
+            uint8_t ap = (uint8_t)clamp_i(v, 0, (int)S1_MIDI_PORTS - 1);
+            s1_midi_ctrl_select_port(mc, ap, mout);
+            return true;
+        }
+        if (evt->param == S1_P_MIDI_BANK) {
+            mc->bank = (uint8_t)clamp_i(v, 0, (int)S1_MIDI_BANK_COUNT - 1);
+            return true;
+        }
+        if (evt->param == S1_P_MIDI_PANIC) {
+            s1_midi_ctrl_panic(mc, mout);
+            return true;
+        }
+        if (sc < 0 || sc >= (int8_t)S1_MIDI_PORTS) return false;
+        uint8_t p = (uint8_t)sc;
+        s1_midi_port_t *mp = &mc->port[p];
+        switch (evt->param) {
+        case S1_P_MIDI_CH:
+            s1_midi_ctrl_release_port(mc, p, mout);
+            mp->cfg.ch = (uint8_t)clamp_i(v, 0, 15);
+            mc->dirty  = 1u;
+            return true;
+        case S1_P_MIDI_CABLE:
+            s1_midi_ctrl_release_port(mc, p, mout);
+            mp->cfg.cable = (uint8_t)clamp_i(v, 0, 15);
+            mc->dirty     = 1u;
+            return true;
+        case S1_P_MIDI_VEL:
+            mp->cfg.vel = (uint8_t)clamp_i(v, 1, 127);
+            mc->dirty   = 1u;
+            return true;
+        case S1_P_MIDI_OCT:
+            s1_midi_ctrl_release_port(mc, p, mout);
+            mp->cfg.oct = (int8_t)clamp_i(v, -3, 3);
+            mc->dirty   = 1u;
+            return true;
+        case S1_P_MIDI_KEY_MODE:
+            s1_midi_ctrl_release_port(mc, p, mout);
+            mp->cfg.key_mode = v ? S1_MIDI_KEY_SCL : S1_MIDI_KEY_CHR;
+            mc->dirty        = 1u;
+            return true;
+        case S1_P_MIDI_CLK_EN:
+            mp->cfg.clk_en = v ? 1u : 0u;
+            mc->dirty      = 1u;
+            if (act) {
+                act->set_midi_clk_mask = 1u;
+                act->midi_clk_mask     = s1_midi_ctrl_clk_mask(mc);
+            }
+            return true;
+        case S1_P_MIDI_PGM: {
+            uint8_t pgm = (uint8_t)clamp_i(v, 0, 127);
+            mp->cfg.pgm     = pgm;
+            mp->pgm_pending = 0u;
+            mc->dirty       = 1u;
+            if (mout && mout->cnt < S1_MIDI_OUT_CAP) {
+                mout->evts[mout->cnt].port_mask = (uint8_t)(1u << p);
+                mout->evts[mout->cnt].coalesce  = 0u;
+                mout->evts[mout->cnt].ump       = s1_midi_ump_pgm(mp->cfg.cable, mp->cfg.ch, pgm);
+                mout->cnt++;
+            }
+            return true;
+        }
+        case S1_P_MIDI_HOLD:
+            if (v) {
+                mp->hold_on = 1u;
+            } else {
+                uint8_t prev_mask = mc->target_mask;
+                uint8_t prev_ap   = mc->active_port;
+                mc->active_port   = p;
+                mc->target_mask   = (uint8_t)(1u << p);
+                if (mp->hold_on) s1_midi_ctrl_toggle_hold(mc, mout);
+                mc->target_mask   = prev_mask;
+                mc->active_port   = prev_ap;
+            }
+            return true;
+        case S1_P_MIDI_LAYER_BIT:
+            if (v) {
+                mc->target_mask |= (uint8_t)(1u << p);
+            } else if (p != mc->active_port) {
+                mc->target_mask &= (uint8_t)~(1u << p);
+                mc->layer_all    = 0u;
+            }
+            return true;
+        case S1_P_MIDI_MULTI_IDX:
+            mp->cfg.multi_cc_idx = (uint8_t)clamp_i(v, 0, (int)S1_MIDI_TOTAL_CCS - 1);
+            mc->dirty            = 1u;
+            return true;
+        case S1_P_MIDI_CC_NUM:
+            if (evt->slot >= S1_MIDI_TOTAL_CCS) return false;
+            mp->cfg.cc_num[evt->slot / S1_MIDI_CC_PER_BANK][evt->slot % S1_MIDI_CC_PER_BANK] =
+                (uint8_t)clamp_i(v, 0, 127);
+            mc->dirty = 1u;
+            return true;
+        case S1_P_MIDI_CC_VAL:
+            if (evt->slot >= S1_MIDI_TOTAL_CCS) return false;
+            s1_midi_ctrl_set_cc_direct(mc, p, evt->slot, (uint8_t)clamp_i(v, 0, 127), mout);
+            return true;
+        case S1_P_MIDI_NOTE:
+            if (evt->slot > 127u) return false;
+            s1_midi_ctrl_send_note_direct(mc, p, evt->slot, (uint8_t)clamp_i(v, 0, 127), mout);
+            return true;
+        case S1_P_MIDI_RESET:
+            s1_midi_ctrl_release_port(mc, p, mout);
+            s1_midi_port_reset(mp);
+            mc->dirty = 1u;
+            if (act) {
+                act->set_midi_clk_mask = 1u;
+                act->midi_clk_mask     = s1_midi_ctrl_clk_mask(mc);
+            }
+            return true;
+        default:
+            return false;
+        }
+    }
 
     default:
         return false;

@@ -36,6 +36,7 @@ SIM_C_SRCS = [
     "src/mix/s1_autotune.c",
     "src/mix/s1_choir.c",
     "src/mix/s1_mixer.c",
+    "src/midi/s1_midi_ctrl.c",
     "src/store/s1_store.c",
     "src/ui/s1_text.c",
     "src/ui/s1_splash.c",

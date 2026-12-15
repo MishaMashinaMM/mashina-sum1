@@ -34,6 +34,8 @@ extern "C" {
 #define S1_PKT_PARAM_LEN        12u
 #define S1_PKT_CH_SNAP_LEN      96u
 #define S1_PKT_MST_SNAP_LEN     80u
+#define S1_PKT_MIDI_SNAP_LEN    96u
+#define S1_PKT_MIDI_LBL_LEN     12u
 #define S1_PKT_SIMPLE_LEN       6u
 #define S1_PKT_DIAG_LEN         64u
 
@@ -45,7 +47,9 @@ typedef enum {
     S1_PKT_SYS_DIAG       = 0x05u,
     S1_PKT_WIFI_PROVISION = 0x06u,
     S1_PKT_PING           = 0x07u,
-    S1_PKT_PONG           = 0x08u
+    S1_PKT_PONG           = 0x08u,
+    S1_PKT_MIDI_SNAPSHOT  = 0x09u,
+    S1_PKT_MIDI_LABEL     = 0x0Au
 } s1_pkt_type_t;
 
 typedef enum {
@@ -56,7 +60,8 @@ typedef enum {
     S1_PG_GLO    = 4u,
     S1_PG_ACTION = 5u,
     S1_PG_EQ     = 6u,
-    S1_PG_DUCK   = 7u
+    S1_PG_DUCK   = 7u,
+    S1_PG_MIDI   = 8u
 } s1_param_group_t;
 
 /* Strip parameter IDs */
@@ -137,6 +142,28 @@ enum {
     S1_P_ACT_FOCUS          = 6u
 };
 
+/* USB-MIDI Controller parameter IDs (S1_PG_MIDI) */
+enum {
+    S1_P_MIDI_CH          = 0u,
+    S1_P_MIDI_CABLE       = 1u,
+    S1_P_MIDI_VEL         = 2u,
+    S1_P_MIDI_OCT         = 3u,
+    S1_P_MIDI_KEY_MODE    = 4u,
+    S1_P_MIDI_CLK_EN      = 5u,
+    S1_P_MIDI_PGM         = 6u,
+    S1_P_MIDI_HOLD        = 7u,
+    S1_P_MIDI_LAYER_BIT   = 8u,
+    S1_P_MIDI_LAYER_ALL   = 9u,
+    S1_P_MIDI_ACTIVE_PORT = 10u,
+    S1_P_MIDI_BANK        = 11u,
+    S1_P_MIDI_MULTI_IDX   = 12u,
+    S1_P_MIDI_CC_NUM      = 13u,
+    S1_P_MIDI_CC_VAL      = 14u,
+    S1_P_MIDI_NOTE        = 15u,
+    S1_P_MIDI_PANIC       = 16u,
+    S1_P_MIDI_RESET       = 17u
+};
+
 typedef struct {
     int8_t  scope;  /* -2 = SYS, -1 = MASTER, 0..3 = CH1..CH4 */
     uint8_t group;  /* s1_param_group_t */
@@ -177,6 +204,21 @@ size_t   s1_proto_pack_sys_diag(uint8_t out[S1_PKT_DIAG_LEN],
                                 const s1_mixer_t *mix,
                                 const s1_sched_t *sched,
                                 const s1_sys_status_t *sys);
+
+size_t   s1_proto_pack_midi_snapshot(uint8_t out[S1_PKT_MIDI_SNAP_LEN],
+                                     uint8_t port,
+                                     const s1_midi_ctrl_t *mc,
+                                     const s1_midi_port_info_t *info);
+
+size_t   s1_proto_pack_midi_label(uint8_t out[S1_PKT_MIDI_LBL_LEN],
+                                  uint8_t port,
+                                  uint8_t cc_idx,
+                                  const char lbl[5]);
+
+bool     s1_proto_apply_midi_label(const uint8_t *buf,
+                                   size_t len,
+                                   s1_midi_ctrl_t *mc,
+                                   uint8_t *port_out);
 
 size_t   s1_proto_pack_simple(uint8_t out[S1_PKT_SIMPLE_LEN], uint8_t pkt_type);
 

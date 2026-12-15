@@ -9,6 +9,7 @@
 #include <stdbool.h>
 #include "mix/s1_mixer.h"
 #include "mix/s1_stream.h"
+#include "midi/s1_midi_ctrl.h"
 
 /* FM-1 physical button bit positions (matches felucca-bsp fm1_in.buttons) */
 typedef enum {
@@ -64,7 +65,8 @@ extern const uint8_t s1_voc_white_keys[S1_VOC_WHITE_KEYS];
 typedef enum {
     S1_SCR_MIXER    = 0,  /* Home: Master + 4-ch mixer + FX strips + K1-4 HUD */
     S1_SCR_USB_TECH = 1,  /* Phase 0 USB Host packet/delivery/ISR monitor */
-    S1_SCR_GLO      = 2   /* SUM-1 Settings & Connectivity screen */
+    S1_SCR_GLO      = 2,  /* SUM-1 Settings & Connectivity screen */
+    S1_SCR_MIDI     = 3   /* USB-MIDI Controller screen (SEQ button toggle) */
 } s1_screen_t;
 
 typedef enum {
@@ -109,9 +111,10 @@ typedef struct {
     uint8_t        hub_ports;
     uint8_t        probed;
     uint8_t        usb_run;
-    uint8_t        midi_clk_on;      /* 1 = USB-MIDI BPM clock enabled */
-    uint8_t        midi_out_cnt;     /* number of MIDI-clock-capable devices attached */
-    const char    *usb_err;
+    uint8_t             midi_clk_on;      /* 1 = USB-MIDI BPM clock enabled */
+    uint8_t             midi_out_cnt;     /* number of MIDI-clock-capable devices attached */
+    s1_midi_port_info_t midi_ports[S1_MAX_CH];
+    const char         *usb_err;
 
     s1_wifi_mode_t wifi_mode;
     s1_wifi_link_t wifi_link;
@@ -156,6 +159,9 @@ typedef struct {
     uint8_t        new_ble_enable;
     uint8_t        midi_transport;   /* 0=none, 1=START (0xFA), 2=STOP (0xFC) */
     uint8_t        trigger_save;     /* 1 = manual flash save requested (SAVE button) */
+    uint8_t        set_midi_clk_mask;
+    uint8_t        midi_clk_mask;
+    s1_midi_out_buf_t midi_out;
 } s1_ui_actions_t;
 
 /* LED brightness levels: 0=off, 1=faint dim, 2=full bright */
@@ -241,6 +247,17 @@ typedef struct {
     uint8_t     save_dirty;
     char        hud_msg[40];
     uint32_t    hud_until_ms;
+
+    /* USB-MIDI Controller state (S1_SCR_MIDI) + ARP tap/hold tracking */
+    s1_midi_ctrl_t midi;
+    uint8_t        midi_conn_mask;
+    uint8_t        arp_held;
+    uint32_t       arp_down_ms;
+    uint8_t        arp_clk_fired;
+    uint8_t        midi_sel_held;
+    uint32_t       midi_sel_down_ms;
+    uint8_t        midi_sel_lyr_fired;
+    uint8_t        midi_bk_used;
 } s1_ui_t;
 
 void       s1_ui_init(s1_ui_t *ui);

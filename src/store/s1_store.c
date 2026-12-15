@@ -72,6 +72,8 @@ _Static_assert(sizeof(s1_store_profile_t) == 88u, "profile size must be 88B");
 _Static_assert(sizeof(s1_store_voc_t) == 4u, "voc profile must be 4B");
 _Static_assert(sizeof(s1_store_blob_t) == S1_STORE_SLOT_SIZE, "store blob must be 2048B");
 _Static_assert(sizeof(s1_scene_blob_t) == S1_SCENE_SLOT_SIZE, "scene blob must be 1024B");
+_Static_assert(sizeof(s1_midi_store_profile_t) == 104u, "MIDI profile size must be 104B");
+_Static_assert(sizeof(s1_midi_store_blob_t) == S1_MIDI_STORE_SLOT_SIZE, "MIDI store blob must be 2048B");
 
 static uint32_t s1_store_crc32(const void *data, size_t len) {
     const uint8_t *p = (const uint8_t *)data;
@@ -329,6 +331,9 @@ void s1_store_init(s1_store_t *st, const s1_store_io_t *io) {
     st->blob.song_root_scale = (uint8_t)(0u | ((uint8_t)S1_VOC_SCL_MAJ << 4));
     st->blob.master_flags    = 0x80u;
     st->ble_enabled          = 1u;
+    st->midi_blob.magic      = S1_MIDI_STORE_MAGIC;
+    st->midi_blob.version    = S1_MIDI_STORE_VERSION;
+    st->midi_blob.size       = S1_MIDI_STORE_SLOT_SIZE;
 }
 
 bool s1_store_load(s1_store_t *st) {
@@ -865,9 +870,11 @@ static uint32_t s1_store_live_sig(const s1_store_t *st, const s1_mixer_t *m, con
 
 void s1_store_mark_clean(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched) {
     if (!st || !m) return;
-    st->profile_dirty = 0u;
-    st->clean_sig     = s1_store_live_sig(st, m, sched);
-    st->dirty         = 0u;
+    st->profile_dirty      = 0u;
+    st->midi_dirty         = 0u;
+    st->midi_profile_dirty = 0u;
+    st->clean_sig          = s1_store_live_sig(st, m, sched);
+    st->dirty              = 0u;
 }
 
 void s1_store_sync_clean(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched) {
@@ -878,7 +885,8 @@ void s1_store_sync_clean(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *
 bool s1_store_poll_dirty(s1_store_t *st, const s1_mixer_t *m, const s1_sched_t *sched) {
     if (!st || !m) return false;
     uint32_t sig = s1_store_live_sig(st, m, sched);
-    st->dirty = (st->profile_dirty || st->scene_dirty || sig != st->clean_sig) ? 1u : 0u;
+    st->dirty = (st->profile_dirty || st->scene_dirty || st->midi_dirty ||
+                 st->midi_profile_dirty || sig != st->clean_sig) ? 1u : 0u;
     return st->dirty != 0u;
 }
 
@@ -1088,5 +1096,260 @@ int s1_store_save_scenes(s1_store_t *st, const s1_scene_t scenes[S1_SCENE_COUNT]
     st->scene_seq   = blob.seq;
     st->scene_slot  = target_slot;
     st->scene_dirty = 0u;
+    return 0;
+}
+
+static uint32_t s1_midi_sec_addr(uint8_t sec) {
+    return (sec == 0u) ? S1_MIDI_STORE_SEC0 : S1_MIDI_STORE_SEC1;
+}
+
+static bool s1_midi_blob_valid(const s1_midi_store_blob_t *b) {
+    if (b->magic != S1_MIDI_STORE_MAGIC) return false;
+    if (b->version != S1_MIDI_STORE_VERSION) return false;
+    if (b->size != S1_MIDI_STORE_SLOT_SIZE) return false;
+    return b->crc32 == s1_store_crc32(b, offsetof(s1_midi_store_blob_t, crc32));
+}
+
+static int s1_store_find_midi_profile(const s1_store_t *st, uint64_t dev_id) {
+    if (!st || dev_id == 0ULL) return -1;
+    for (uint8_t i = 0u; i < S1_STORE_MAX_PROFILES; i++) {
+        if (st->midi_blob.profiles[i].dev_id == dev_id) return (int)i;
+    }
+    return -1;
+}
+
+static void pack_midi_profile(const s1_midi_dev_cfg_t *c, s1_midi_store_profile_t *pr) {
+    pr->ch    = c->ch & 0x0Fu;
+    pr->cable = c->cable & 0x0Fu;
+    pr->vel   = (c->vel < 1u) ? 1u : ((c->vel > 127u) ? 127u : c->vel);
+    pr->flags = (uint8_t)(0x80u |
+                          (c->key_mode ? 0x01u : 0x00u) |
+                          (c->clk_en ? 0x02u : 0x00u));
+    pr->oct   = clamp_i8(c->oct, -3, 3);
+    pr->pgm   = (c->pgm < 128u) ? c->pgm : S1_MIDI_PGM_UNSET;
+    pr->multi_cc_idx = (c->multi_cc_idx < S1_MIDI_TOTAL_CCS) ? c->multi_cc_idx : 0u;
+    pr->pad0  = 0u;
+    for (uint8_t i = 0u; i < S1_MIDI_TOTAL_CCS; i++) {
+        uint8_t b = (uint8_t)(i / S1_MIDI_CC_PER_BANK);
+        uint8_t k = (uint8_t)(i % S1_MIDI_CC_PER_BANK);
+        pr->cc_num[i] = c->cc_num[b][k] & 0x7Fu;
+        for (uint8_t j = 0u; j < 4u; j++) {
+            char ch = c->cc_lbl[b][k][j];
+            if (ch == '\0') {
+                while (j < 4u) pr->cc_lbl[i][j++] = 0u;
+                break;
+            }
+            pr->cc_lbl[i][j] = (uint8_t)ch;
+        }
+    }
+}
+
+static void unpack_midi_profile(const s1_midi_store_profile_t *pr, s1_midi_dev_cfg_t *c) {
+    s1_midi_dev_cfg_default(c);
+    if (!pr || !(pr->flags & 0x80u)) return;
+    c->ch           = pr->ch & 0x0Fu;
+    c->cable        = pr->cable & 0x0Fu;
+    c->vel          = (pr->vel < 1u) ? 1u : ((pr->vel > 127u) ? 127u : pr->vel);
+    c->key_mode     = (pr->flags & 0x01u) ? S1_MIDI_KEY_SCL : S1_MIDI_KEY_CHR;
+    c->clk_en       = (pr->flags & 0x02u) ? 1u : 0u;
+    c->oct          = clamp_i8(pr->oct, -3, 3);
+    c->pgm          = (pr->pgm < 128u) ? pr->pgm : S1_MIDI_PGM_UNSET;
+    c->multi_cc_idx = (pr->multi_cc_idx < S1_MIDI_TOTAL_CCS) ? pr->multi_cc_idx : 0u;
+    for (uint8_t i = 0u; i < S1_MIDI_TOTAL_CCS; i++) {
+        uint8_t b = (uint8_t)(i / S1_MIDI_CC_PER_BANK);
+        uint8_t k = (uint8_t)(i % S1_MIDI_CC_PER_BANK);
+        c->cc_num[b][k] = pr->cc_num[i] & 0x7Fu;
+        for (uint8_t j = 0u; j < 4u; j++) {
+            uint8_t ch = pr->cc_lbl[i][j];
+            c->cc_lbl[b][k][j] = (ch >= 0x20u && ch <= 0x7Eu) ? (char)ch : '\0';
+        }
+        c->cc_lbl[b][k][4] = '\0';
+    }
+}
+
+bool s1_store_load_midi(s1_store_t *st) {
+    if (!st || !st->io.read) return false;
+    s1_midi_store_blob_t cand;
+    bool found = false;
+    uint32_t best_seq = 0u;
+    uint8_t best_sec = 0u, best_slot = 0u;
+
+    for (uint8_t sec = 0u; sec < 2u; sec++) {
+        uint32_t base = s1_midi_sec_addr(sec);
+        for (uint8_t slot = 0u; slot < S1_MIDI_STORE_SLOTS_SEC; slot++) {
+            uint32_t off = base + (uint32_t)slot * S1_MIDI_STORE_SLOT_SIZE;
+            if (st->io.read(off, (uint8_t *)&cand, sizeof(cand), st->io.ctx) != 0) continue;
+            if (!s1_midi_blob_valid(&cand)) continue;
+            if (!found || cand.seq >= best_seq) {
+                st->midi_blob = cand;
+                best_seq      = cand.seq;
+                best_sec      = sec;
+                best_slot     = slot;
+                found         = true;
+            }
+        }
+    }
+
+    if (!found) {
+        memset(&st->midi_blob, 0, sizeof(st->midi_blob));
+        st->midi_blob.magic   = S1_MIDI_STORE_MAGIC;
+        st->midi_blob.version = S1_MIDI_STORE_VERSION;
+        st->midi_blob.size    = S1_MIDI_STORE_SLOT_SIZE;
+        st->midi_valid        = 0u;
+        st->midi_active_sec   = 0u;
+        st->midi_active_slot  = 0u;
+        st->midi_lru_clock    = 0u;
+        return false;
+    }
+
+    st->midi_valid       = 1u;
+    st->midi_active_sec  = best_sec;
+    st->midi_active_slot = best_slot;
+    uint32_t max_lru = 0u;
+    for (uint8_t i = 0u; i < S1_STORE_MAX_PROFILES; i++) {
+        if (st->midi_blob.profiles[i].dev_id != 0ULL &&
+            st->midi_blob.profiles[i].seq > max_lru) {
+            max_lru = st->midi_blob.profiles[i].seq;
+        }
+    }
+    st->midi_lru_clock = max_lru;
+    return true;
+}
+
+bool s1_store_apply_midi(s1_store_t *st, s1_midi_ctrl_t *mc, uint8_t port, uint64_t dev_id) {
+    if (!mc || port >= S1_MIDI_PORTS) return false;
+    s1_midi_port_reset(&mc->port[port]);
+    if (!st || dev_id == 0ULL) return false;
+    int idx = s1_store_find_midi_profile(st, dev_id);
+    if (idx < 0) return false;
+    s1_midi_store_profile_t *pr = &st->midi_blob.profiles[idx];
+    unpack_midi_profile(pr, &mc->port[port].cfg);
+    pr->seq = ++st->midi_lru_clock;
+    return true;
+}
+
+void s1_store_capture_midi(s1_store_t *st, const s1_midi_ctrl_t *mc, uint8_t port, uint64_t dev_id) {
+    if (!st || !mc || port >= S1_MIDI_PORTS || dev_id == 0ULL) return;
+    int target = s1_store_find_midi_profile(st, dev_id);
+    if (target < 0) {
+        for (uint8_t i = 0u; i < S1_STORE_MAX_PROFILES; i++) {
+            if (st->midi_blob.profiles[i].dev_id == 0ULL) {
+                target = (int)i;
+                break;
+            }
+        }
+    }
+    if (target < 0) {
+        uint32_t min_seq = st->midi_blob.profiles[0].seq;
+        target = 0;
+        for (uint8_t i = 1u; i < S1_STORE_MAX_PROFILES; i++) {
+            if (st->midi_blob.profiles[i].seq < min_seq) {
+                min_seq = st->midi_blob.profiles[i].seq;
+                target = (int)i;
+            }
+        }
+    }
+    s1_midi_store_profile_t *pr = &st->midi_blob.profiles[target];
+    memset(pr, 0, sizeof(*pr));
+    pr->dev_id = dev_id;
+    pr->seq    = ++st->midi_lru_clock;
+    pack_midi_profile(&mc->port[port].cfg, pr);
+}
+
+bool s1_store_capture_midi_if_changed(s1_store_t *st, const s1_midi_ctrl_t *mc, uint8_t port, uint64_t dev_id) {
+    if (!st || !mc || port >= S1_MIDI_PORTS || dev_id == 0ULL) return false;
+    s1_midi_store_profile_t exp, cur;
+    memset(&exp, 0, sizeof(exp));
+    memset(&cur, 0, sizeof(cur));
+    int idx = s1_store_find_midi_profile(st, dev_id);
+    if (idx >= 0) {
+        s1_midi_dev_cfg_t tmp;
+        unpack_midi_profile(&st->midi_blob.profiles[idx], &tmp);
+        pack_midi_profile(&tmp, &exp);
+    } else {
+        s1_midi_dev_cfg_t def;
+        s1_midi_dev_cfg_default(&def);
+        pack_midi_profile(&def, &exp);
+    }
+    pack_midi_profile(&mc->port[port].cfg, &cur);
+    if (memcmp(&exp.ch, &cur.ch, sizeof(s1_midi_store_profile_t) - offsetof(s1_midi_store_profile_t, ch)) == 0) {
+        return false;
+    }
+    s1_store_capture_midi(st, mc, port, dev_id);
+    return true;
+}
+
+void s1_store_capture_midi_all(s1_store_t *st, const s1_midi_ctrl_t *mc,
+                               const s1_midi_port_info_t infos[S1_MIDI_PORTS]) {
+    if (!st || !mc || !infos) return;
+    for (uint8_t p = 0u; p < S1_MIDI_PORTS; p++) {
+        if (infos[p].connected && infos[p].dev_id != 0ULL) {
+            s1_store_capture_midi(st, mc, p, infos[p].dev_id);
+        }
+    }
+}
+
+int s1_store_save_midi(s1_store_t *st) {
+    if (!st || !st->io.read || !st->io.write || !st->io.erase4k) return -1;
+
+    uint8_t target_sec  = 0u;
+    uint8_t target_slot = 0u;
+    bool    need_erase  = false;
+    if (!st->midi_valid) {
+        target_sec  = 0u;
+        target_slot = 0u;
+        need_erase  = !s1_store_range_is_erased(&st->io, S1_MIDI_STORE_SEC0, S1_STORE_SECTOR_SIZE);
+    } else {
+        uint8_t found_next = 0u;
+        for (uint8_t s = (uint8_t)(st->midi_active_slot + 1u); s < S1_MIDI_STORE_SLOTS_SEC; s++) {
+            uint32_t off = s1_midi_sec_addr(st->midi_active_sec) + (uint32_t)s * S1_MIDI_STORE_SLOT_SIZE;
+            if (s1_store_range_is_erased(&st->io, off, S1_MIDI_STORE_SLOT_SIZE)) {
+                target_sec  = st->midi_active_sec;
+                target_slot = s;
+                found_next  = 1u;
+                break;
+            }
+        }
+        if (!found_next) {
+            target_sec  = (uint8_t)(st->midi_active_sec ^ 1u);
+            target_slot = 0u;
+            need_erase  = !s1_store_range_is_erased(&st->io, s1_midi_sec_addr(target_sec), S1_STORE_SECTOR_SIZE);
+        }
+    }
+
+    st->midi_blob.magic   = S1_MIDI_STORE_MAGIC;
+    st->midi_blob.version = S1_MIDI_STORE_VERSION;
+    st->midi_blob.size    = S1_MIDI_STORE_SLOT_SIZE;
+    st->midi_blob.seq     = st->midi_valid ? (st->midi_blob.seq + 1u) : 1u;
+    memset(st->midi_blob.reserved, 0, sizeof(st->midi_blob.reserved));
+    st->midi_blob.crc32   = s1_store_crc32(&st->midi_blob, offsetof(s1_midi_store_blob_t, crc32));
+
+    uint32_t sec_off  = s1_midi_sec_addr(target_sec);
+    uint32_t slot_off = sec_off + (uint32_t)target_slot * S1_MIDI_STORE_SLOT_SIZE;
+
+    if (st->io.before_write) st->io.before_write(st->io.ctx);
+    int rc = 0;
+    if (need_erase) {
+        if (st->io.before_erase) st->io.before_erase(st->io.ctx);
+        rc = st->io.erase4k(sec_off, st->io.ctx);
+    }
+    if (rc == 0) {
+        rc = st->io.write(slot_off, (const uint8_t *)&st->midi_blob, sizeof(st->midi_blob), st->io.ctx);
+    }
+    if (st->io.after_write) st->io.after_write(st->io.ctx);
+    if (rc != 0) return -2;
+
+    const uint8_t *raw = (const uint8_t *)&st->midi_blob;
+    uint8_t vbuf[64];
+    for (uint32_t pos = 0u; pos < S1_MIDI_STORE_SLOT_SIZE; pos += sizeof(vbuf)) {
+        if (st->io.read(slot_off + pos, vbuf, sizeof(vbuf), st->io.ctx) != 0) return -3;
+        if (memcmp(vbuf, raw + pos, sizeof(vbuf)) != 0) return -4;
+    }
+
+    st->midi_valid         = 1u;
+    st->midi_active_sec    = target_sec;
+    st->midi_active_slot   = target_slot;
+    st->midi_dirty         = 0u;
+    st->midi_profile_dirty = 0u;
     return 0;
 }
