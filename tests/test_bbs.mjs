@@ -408,6 +408,13 @@ assert.ok(rawHtml.includes('SUM-1 User Guide'), 'User Guide modal missing');
 assert.ok(rawHtml.includes('Anti-Feedback'), 'SUM-1 User Guide content missing');
 assert.ok(rawHtml.includes('Low-Pass Filter'), 'Expanded FX names missing');
 assert.ok(rawHtml.includes('Resonance [RES]'), 'Expanded FX param acronyms missing');
+assert.ok(rawHtml.includes('btn-clear-solos'), 'Topbar Clear Solos button missing');
+assert.ok(rawHtml.includes('btn-toggle-all'), 'Topbar Expand/Collapse All button missing');
+assert.ok(rawHtml.includes('confirm-danger'), 'Inline reset confirmation guard missing');
+assert.ok(rawHtml.includes('fx-bypassed'), 'FX bypass dimming missing');
+assert.ok(rawHtml.includes('ch-rng-'), 'Channel vocal range select missing');
+assert.ok(rawHtml.includes('ch-root-'), 'Channel root key select missing');
+assert.ok(rawHtml.includes('collapsed-meter'), 'Collapsed mini-meter missing');
 assert.ok(!rawHtml.includes('id="inspector"'), 'Global inspector panel should be removed');
 for (const forbidden of ['mediabunny', 'viz-canvas', 'stage-pop', 'graphics-only', 'shader-open']) {
   assert.ok(!rawHtml.includes(forbidden), `Unexpected VizardFM artifact "${forbidden}" in packed BBS`);

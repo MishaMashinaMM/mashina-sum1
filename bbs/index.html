@@ -22,12 +22,12 @@ button.warn{background:#4d3409;border-color:var(--amber);color:#ffe49e}
 .muted{color:var(--muted);font-size:11px}
 
 /* Top Bar */
-#topbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:7px 14px;background:#0a1117;border-bottom:1px solid var(--brd);position:sticky;top:0;z-index:20}
-.brand{display:flex;align-items:center;gap:10px}
-.brand svg{height:22px;width:auto;display:block}
-.brand .sub{font-size:11px;color:var(--muted)}
-.top-groups{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.top-grp{display:flex;align-items:center;gap:5px;padding:4px 8px;background:var(--panel);border:1px solid var(--brd);border-radius:6px}
+#topbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;padding:5px 12px;background:#0a1117;border-bottom:1px solid var(--brd);position:sticky;top:0;z-index:20}
+.brand{display:flex;align-items:center;gap:8px}
+.brand svg{height:20px;width:auto;display:block}
+.brand .sub{font-size:10px;color:var(--muted)}
+.top-groups{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.top-grp{display:flex;align-items:center;gap:4px;padding:3px 6px;background:var(--panel);border:1px solid var(--brd);border-radius:6px}
 .grp-lbl{font-size:9px;text-transform:uppercase;letter-spacing:.09em;color:var(--muted);font-weight:700;margin-right:2px}
 .pill{padding:2px 6px;border-radius:4px;font-size:10px;font-weight:700;border:1px solid #30494f;background:#0d171f;color:#9bb6b1}
 .pill.ok{border-color:var(--mint);color:#6ef7d2;background:#102b26}
@@ -46,11 +46,14 @@ button.warn{background:#4d3409;border-color:var(--amber);color:#ffe49e}
 .master-strip.selected{border-color:var(--amber);background:#121b20;box-shadow:inset 3px 0 0 var(--amber)}
 .master-strip.selected .mst-name{color:var(--amber)}
 
-.bus-collapsed-bar{display:none;align-items:center;justify-content:space-between;gap:10px;padding:7px 12px;cursor:pointer;user-select:none}
+.bus-collapsed-bar{display:none;align-items:center;justify-content:space-between;gap:10px;padding:6px 12px;cursor:pointer;user-select:none}
 .bus-collapsed-bar:hover{background:#0f1922;border-radius:8px}
 .bus-strip.collapsed .bus-collapsed-bar{display:flex}
 .bus-strip.collapsed .bus-body{display:none}
-.bus-strip.collapsed{opacity:.82}
+.bus-strip.collapsed{opacity:.86}
+.collapsed-right{display:flex;align-items:center;gap:6px;margin-left:auto}
+.collapsed-meter{display:flex;flex-direction:column;gap:2px;width:110px}
+.collapsed-meter .meter-track{height:4px}
 
 .bus-body{display:flex;flex-direction:column;gap:8px;padding:10px 12px}
 .bus-main-row{display:grid;grid-template-columns:185px minmax(300px,1.35fr) minmax(270px,1fr);gap:12px;align-items:center}
@@ -104,7 +107,8 @@ button.warn{background:#4d3409;border-color:var(--amber);color:#ffe49e}
 .voc-controls label{display:flex;align-items:center;gap:4px;font-size:11px;color:#cbb5e6}
 .voc-keys{display:grid;grid-template-columns:repeat(16,minmax(28px,1fr));gap:4px}
 .voc-key{padding:9px 2px;text-align:center;font-size:10px;font-weight:700;background:#1a152a;border-color:#44316b;color:#d8c8f5}
-.voc-key.down{background:#662bb3;border-color:#dfafff;color:#fff}
+.voc-key.root{border-color:#7e4cc9;background:#23193b}
+.voc-key.down,.voc-key.remote-down{background:#662bb3;border-color:#dfafff;color:#fff}
 
 /* Per-Bus Effects Section (Below Main Channel Settings) */
 .bus-fx-section{display:flex;flex-direction:column;gap:8px;border-top:1px solid #182930;padding-top:8px}
@@ -179,17 +183,17 @@ button.warn{background:#4d3409;border-color:var(--amber);color:#ffe49e}
   <header id="topbar">
     <div class="brand">
       <svg viewBox="216 807 1585 354" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="SUM-1"><defs><linearGradient id="sum1-grad" x1="0" y1="827.312" x2="0" y2="1141.59" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#ffb400"/><stop offset="1" stop-color="#7800ff"/></linearGradient><mask id="sum-cut" maskUnits="userSpaceOnUse" x="215" y="807" width="1200" height="354"><rect x="215" y="807" width="1200" height="354" fill="#fff"/><rect x="215" y="964" width="1186.06" height="45.26" fill="#000"/></mask><mask id="one-halo" maskUnits="userSpaceOnUse" x="1470" y="807" width="320" height="354"><rect x="1470" y="807" width="320" height="354" fill="#fff"/><path d="M1580.75,1135.36h96.02V829.81H1504.72v78.933h76.03V1135.36Z" fill="#000" stroke="#000" stroke-width="22" stroke-linejoin="round"/></mask></defs><g fill="url(#sum1-grad)" mask="url(#sum-cut)"><path d="M240.7,926.988c0,85.482,86.935,87.662,150.59,91.662,40.012,2.55,70.93,5.82,70.93,28.01,0,16.73-17.823,25.1-55.653,25.1-47.65,0-72.021-13.1-72.021-38.92H236.7c0,69.84,55.653,108.76,163.685,108.76,102.939,0,158.592-35.29,158.592-106.94,0-80.755-96.028-78.936-166.231-84.392-30.191-2.183-55.653-5.82-55.653-24.371,0-17.1,19.642-28.736,55.653-28.736,37.466,0,63.655,12.367,63.655,37.466h97.484c0-69.476-55.653-107.3-156.774-107.3C297.812,827.322,240.7,863.7,240.7,926.988Z"/><path d="M753.225,1141.6c103.667,0,162.958-45.11,162.958-123.68V831.687H820.154V1015.74c0,29.1-23.643,45.11-66.929,45.11s-67.293-16.01-67.293-45.11V831.687H589.9V1017.92C589.9,1096.49,649.558,1141.6,753.225,1141.6Z"/><path d="M958.015,1137.23h93.845V930.262l85.12,162.6h67.65l80.76-159.325v203.7h93.84V831.687H1247.56l-77.12,144.77-80.75-144.77H958.015V1137.23Z"/></g><rect x="1475.01" y="964" width="306" height="45.26" fill="#7a02fc" mask="url(#one-halo)"/><path d="M1580.75,1135.36h96.02V829.81H1504.72v78.933h76.03V1135.36Z" fill="url(#sum1-grad)"/></svg>
-      <span class="sub">SUM-1 Browser-Based Sister · v0.4.0</span>
+      <span class="sub">BBS · v0.4.0</span>
     </div>
 
     <div class="top-groups">
       <div class="top-grp">
         <span class="grp-lbl">Link</span>
         <span id="conn-status" class="pill">Offline</span>
-        <button id="btn-connect-ws">Wi-Fi WS</button>
-        <button id="btn-connect-midi">USB WebMIDI</button>
-        <button id="btn-connect-ble">BLE-MIDI</button>
-        <button id="btn-wifi-open">Wi-Fi / MIDI Setup</button>
+        <button id="btn-connect-ws" title="Connect Wi-Fi / USB-NCM WebSocket">WS</button>
+        <button id="btn-connect-midi" title="Connect USB WebMIDI">USB MIDI</button>
+        <button id="btn-connect-ble" title="Connect BLE-MIDI">BLE</button>
+        <button id="btn-wifi-open" title="Wi-Fi STA Provisioning &amp; MIDI Ports">Setup</button>
         <span id="bat-pill" class="pill">BAT --%</span>
       </div>
 
@@ -199,23 +203,25 @@ button.warn{background:#4d3409;border-color:var(--amber);color:#ffe49e}
         <button id="btn-bpm-dec">&minus;</button>
         <input id="bpm-val" type="number" min="40" max="240" value="120">
         <button id="btn-bpm-inc">+</button>
-        <button id="btn-tap">TAP</button>
-        <button id="btn-clk-play">CLK: STOP</button>
+        <button id="btn-tap" title="Tap Tempo [T]">TAP</button>
+        <button id="btn-clk-play" title="Toggle Clock [Space]">CLK: STOP</button>
       </div>
 
       <div class="top-grp">
         <span class="grp-lbl">Key</span>
         <select id="song-root" title="Song Root"></select>
         <select id="song-scale" title="Song Scale"></select>
+        <button id="btn-clear-solos" class="mini-btn solo-btn active hidden" title="Clear all active channel solos">SOLO &times;</button>
       </div>
 
       <div class="top-grp">
-        <button id="btn-save" title="Save all settings to FM-1 flash">SAVE</button>
-        <button id="btn-glo-open" title="FM-1 GLO settings and USB Tech diagnostics">GLO / Diag</button>
+        <button id="btn-save" title="Save all settings to FM-1 flash [Ctrl+S]">SAVE</button>
+        <button id="btn-toggle-all" title="Collapse or expand all mixer strips">Collapse All</button>
+        <button id="btn-glo-open" title="FM-1 GLO settings and USB Tech diagnostics">GLO</button>
         <button id="btn-snap-export" title="Export mixer scene to JSON">Export</button>
         <button id="btn-snap-import" title="Import mixer scene from JSON">Import</button>
         <input id="file-snap-import" type="file" accept="application/json" class="hidden">
-        <button id="btn-docs-open" title="User Guide [?]">? Guide</button>
+        <button id="btn-docs-open" title="User Guide [?]">?</button>
       </div>
     </div>
   </header>

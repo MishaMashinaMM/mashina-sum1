@@ -35,6 +35,31 @@ const holdTimers = { chL: [0, 0, 0, 0], chR: [0, 0, 0, 0], mstL: 0, mstR: 0 };
 const clipUntil = { ch: [0, 0, 0, 0] };
 const lastNonZeroAmt = Array.from({ length: 5 }, () => new Uint8Array(16).fill(128));
 let heldWhiteKeyMask = 0;
+let vocKeysDom = [];
+let meterDom = null;
+
+const VOC_SCALE_IVS = [
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], // CHR
+  [0, 2, 4, 5, 7, 9, 11],                 // MAJ
+  [0, 2, 3, 5, 7, 8, 10],                 // MIN
+  [0, 2, 3, 5, 7, 9, 10],                 // DOR
+  [0, 2, 4, 5, 7, 9, 10],                 // MIX
+  [0, 2, 4, 7, 9],                        // PMJ
+  [0, 3, 5, 7, 10],                       // PMN
+  [0, 3, 5, 6, 7, 10],                    // BLU
+];
+const VOC_QWERTY = { a: 0, s: 1, d: 2, f: 3, g: 4, h: 5, j: 6, k: 7, l: 8, ';': 9, q: 10, w: 11, e: 12, r: 13, t: 14, y: 15 };
+
+function vocDegToMidi(root, scale, octave, deg) {
+  const iv = VOC_SCALE_IVS[scale] || VOC_SCALE_IVS[1];
+  const octs = Math.floor(deg / iv.length);
+  const step = deg % iv.length;
+  const oct = Math.max(-1, Math.min(1, octave | 0));
+  let midi = 48 + (root % 12) + oct * 12 + octs * 12 + iv[step];
+  while (midi < 24) midi += 12;
+  while (midi > 96) midi -= 12;
+  return midi;
+}
 
 function showToast(msg) {
   const el = $('toast');
@@ -87,11 +112,20 @@ function syncBusCollapseDom(scope) {
       sum.textContent = flags.length ? flags.join(' · ') : (c.active ? 'Ready' : 'No USB audio device');
     }
   }
+  syncToggleAllButton();
+}
+
+function syncToggleAllButton() {
+  const btn = $('btn-toggle-all');
+  if (!btn) return;
+  const anyOpen = !isBusCollapsed(SCOPE.MASTER) || [0, 1, 2, 3].some((i) => !isBusCollapsed(i));
+  btn.textContent = anyOpen ? 'Collapse All' : 'Expand All';
 }
 
 function syncAllBusCollapse() {
   for (let i = 0; i < 4; i++) syncBusCollapseDom(i);
   syncBusCollapseDom(SCOPE.MASTER);
+  syncToggleAllButton();
 }
 
 function handleTransportStatus(text, mode) {
@@ -455,7 +489,14 @@ function buildChannelStrips() {
         <span class="bus-name mst-name">MASTER</span>
         <span id="bus-sum-m" class="muted"></span>
       </div>
-      <button class="mini-btn">Expand</button>
+      <div class="collapsed-right">
+        <div class="collapsed-meter">
+          <div class="meter-track"><div id="cm-mst-l" class="meter-fill"></div></div>
+          <div class="meter-track"><div id="cm-mst-r" class="meter-fill"></div></div>
+        </div>
+        <button id="cm-mute-m" class="mini-btn mute-btn" title="Mute Master Output">M</button>
+        <button class="mini-btn">Expand</button>
+      </div>
     </div>
     <div class="bus-body">
       <div class="bus-main-row">
@@ -559,7 +600,15 @@ function buildChannelStrips() {
           <span id="ch-src-col-${i}" class="pill">EMPTY</span>
           <span id="bus-sum-${i}" class="muted"></span>
         </div>
-        <button class="mini-btn">Expand</button>
+        <div class="collapsed-right">
+          <div class="collapsed-meter">
+            <div class="meter-track"><div id="cm-ch-${i}-l" class="meter-fill"></div></div>
+            <div class="meter-track"><div id="cm-ch-${i}-r" class="meter-fill"></div></div>
+          </div>
+          <button id="cm-mute-${i}" class="mini-btn mute-btn" title="Mute CH${i + 1}">M</button>
+          <button id="cm-solo-${i}" class="mini-btn solo-btn" title="Solo CH${i + 1}">S</button>
+          <button class="mini-btn">Expand</button>
+        </div>
       </div>
       <div class="bus-body">
         <div class="bus-main-row">
@@ -651,11 +700,35 @@ function buildChannelStrips() {
     host.appendChild(el);
     $(`bus-cbar-${i}`).onclick = () => toggleBusCollapse(i);
     $(`bus-col-btn-${i}`).onclick = () => toggleBusCollapse(i);
+    $(`cm-mute-${i}`).onclick = (e) => { e.stopPropagation(); $(`ch-mute-${i}`)?.click(); };
+    $(`cm-solo-${i}`).onclick = (e) => { e.stopPropagation(); $(`ch-solo-${i}`)?.click(); };
     buildFxPills(i, 16);
     wireChannelControls(i);
     syncChannelStripDom(i);
     renderBusFxCards(i);
   }
+  $('cm-mute-m').onclick = (e) => { e.stopPropagation(); $('mst-mute')?.click(); };
+
+  meterDom = {
+    ch: Array.from({ length: 4 }, (_, i) => ({
+      fillL: $(`m-ch-${i}-l`),
+      fillR: $(`m-ch-${i}-r`),
+      holdL: $(`mh-ch-${i}-l`),
+      holdR: $(`mh-ch-${i}-r`),
+      cFillL: $(`cm-ch-${i}-l`),
+      cFillR: $(`cm-ch-${i}-r`),
+      clip: $(`ch-clip-${i}`),
+    })),
+    mst: {
+      fillL: $('m-mst-l'),
+      fillR: $('m-mst-r'),
+      holdL: $('mh-mst-l'),
+      holdR: $('mh-mst-r'),
+      cFillL: $('cm-mst-l'),
+      cFillR: $('cm-mst-r'),
+    },
+    modalGlo: $('modal-glo'),
+  };
 
   syncAllBusCollapse();
 }
@@ -1080,11 +1153,14 @@ function syncChannelBadgesOnly(ch) {
   if (srcCol) { srcCol.textContent = txt; srcCol.className = cls; }
 
   $(`ch-mute-${ch}`)?.classList.toggle('active', c.mute);
+  $(`cm-mute-${ch}`)?.classList.toggle('active', c.mute);
   $(`ch-solo-${ch}`)?.classList.toggle('active', c.solo);
+  $(`cm-solo-${ch}`)?.classList.toggle('active', c.solo);
   $(`ch-voc-${ch}`)?.classList.toggle('active', state.vocCh === ch);
   $(`ch-fxbyp-${ch}`)?.classList.toggle('active', c.fxBypass);
   $(`fx-sec-${ch}`)?.classList.toggle('fx-bypassed', c.fxBypass);
   $(`fx-byp-pill-${ch}`)?.classList.toggle('hidden', !c.fxBypass);
+  syncHeaderSoloButton();
 }
 
 function syncChannelStripDom(ch) {
@@ -1146,6 +1222,7 @@ function syncChannelStripDom(ch) {
 function syncMasterBadgesOnly() {
   const m = state.master;
   $('mst-mute')?.classList.toggle('active', m.mute);
+  $('cm-mute-m')?.classList.toggle('active', m.mute);
   $('mst-dac')?.classList.toggle('active', m.dacEnabled);
   $('mst-mono')?.classList.toggle('active', m.mono);
   $('mst-fxbyp')?.classList.toggle('active', m.fxBypass);
@@ -1330,6 +1407,27 @@ function renderBusFxCards(scope) {
   if (scope >= 0) updateTunerDisplay();
 }
 
+function setVocWhiteKeyHeld(ch, k, down) {
+  if (down) {
+    if (heldWhiteKeyMask & (1 << k)) return;
+    heldWhiteKeyMask |= (1 << k);
+    vocKeysDom[k]?.classList.add('down');
+  } else {
+    if (!(heldWhiteKeyMask & (1 << k))) return;
+    heldWhiteKeyMask &= ~(1 << k);
+    vocKeysDom[k]?.classList.remove('down');
+  }
+  transport.sendParam(ch, PARAM_GROUP.VOC, k, P_VOC.WKEYS, heldWhiteKeyMask);
+}
+
+function releaseAllVocKeys() {
+  if (!heldWhiteKeyMask) return;
+  const ch = state.vocCh;
+  heldWhiteKeyMask = 0;
+  for (const btn of vocKeysDom) btn?.classList.remove('down');
+  if (ch >= 0) transport.sendParam(ch, PARAM_GROUP.VOC, 0, P_VOC.WKEYS, 0);
+}
+
 function renderChannelVocoder(ch) {
   const slot = $(`voc-slot-${ch}`);
   if (!slot) return;
@@ -1337,6 +1435,10 @@ function renderChannelVocoder(ch) {
   slot.classList.toggle('hidden', !visible);
   if (!visible) {
     slot.innerHTML = '';
+    if (state.vocCh < 0) {
+      vocKeysDom = [];
+      heldWhiteKeyMask = 0;
+    }
     return;
   }
 
@@ -1377,10 +1479,10 @@ function renderChannelVocoder(ch) {
   };
   $(`voc-car-${ch}`).onchange = (e) => { voc.carrier = Number(e.target.value); sendVoc(P_VOC.CARRIER, voc.carrier); };
   $(`voc-chd-${ch}`).onchange = (e) => { voc.chord = Number(e.target.value); sendVoc(P_VOC.CHORD, voc.chord); };
-  $(`voc-oct-${ch}`).onchange = (e) => { voc.octave = Number(e.target.value); syncChannelStripDom(ch); sendVoc(P_VOC.OCTAVE, voc.octave); };
+  $(`voc-oct-${ch}`).onchange = (e) => { voc.octave = Number(e.target.value); syncChannelStripDom(ch); updateVocNotesDisplay(ch); sendVoc(P_VOC.OCTAVE, voc.octave); };
   $(`voc-fmt-${ch}`).onchange = (e) => { voc.formant = Number(e.target.value); sendVoc(P_VOC.FORMANT, voc.formant); };
-  $(`voc-rt-${ch}`).onchange = (e) => { voc.root = Number(e.target.value); syncChannelStripDom(ch); sendVoc(P_VOC.ROOT, voc.root); };
-  $(`voc-sc-${ch}`).onchange = (e) => { voc.scale = Number(e.target.value); syncChannelStripDom(ch); sendVoc(P_VOC.SCALE, voc.scale); };
+  $(`voc-rt-${ch}`).onchange = (e) => { voc.root = Number(e.target.value); syncChannelStripDom(ch); updateVocNotesDisplay(ch); sendVoc(P_VOC.ROOT, voc.root); };
+  $(`voc-sc-${ch}`).onchange = (e) => { voc.scale = Number(e.target.value); syncChannelStripDom(ch); renderChannelVocoder(ch); sendVoc(P_VOC.SCALE, voc.scale); };
   $(`voc-hld-${ch}`).onclick = () => {
     state.vocHold = !state.vocHold;
     $(`voc-hld-${ch}`).classList.toggle('active', state.vocHold);
@@ -1398,26 +1500,24 @@ function renderChannelVocoder(ch) {
   }, 64);
 
   const keysRow = $(`voc-keys-${ch}`);
+  const scaleLen = (VOC_SCALE_IVS[effScale] || VOC_SCALE_IVS[1]).length;
+  vocKeysDom = [];
   for (let k = 0; k < 16; k++) {
     const btn = document.createElement('button');
-    btn.className = 'voc-key';
+    const isRoot = (k % scaleLen) === 0;
+    btn.className = 'voc-key' + (isRoot ? ' root' : '') + ((heldWhiteKeyMask & (1 << k)) ? ' down' : '');
     btn.textContent = WHITE_KEY_LABELS[k];
     const press = (e) => {
       e.preventDefault();
-      heldWhiteKeyMask |= (1 << k);
-      btn.classList.add('down');
-      transport.sendParam(ch, PARAM_GROUP.VOC, k, P_VOC.WKEYS, heldWhiteKeyMask);
+      setVocWhiteKeyHeld(ch, k, true);
     };
-    const rel = () => {
-      if (!(heldWhiteKeyMask & (1 << k))) return;
-      heldWhiteKeyMask &= ~(1 << k);
-      btn.classList.remove('down');
-      transport.sendParam(ch, PARAM_GROUP.VOC, k, P_VOC.WKEYS, heldWhiteKeyMask);
-    };
+    const rel = () => setVocWhiteKeyHeld(ch, k, false);
     btn.addEventListener('pointerdown', press);
     btn.addEventListener('pointerup', rel);
     btn.addEventListener('pointerleave', rel);
+    btn.addEventListener('pointercancel', rel);
     keysRow.appendChild(btn);
+    vocKeysDom.push(btn);
   }
   updateVocNotesDisplay(ch);
 }
@@ -1425,8 +1525,20 @@ function renderChannelVocoder(ch) {
 function updateVocNotesDisplay(ch) {
   const el = $(`voc-notes-${ch}`);
   if (!el) return;
-  const active = state.vocNotes.filter((n) => n > 0).map((n) => `${VOC_ROOTS[n % 12]}${Math.floor(n / 12) - 1}`);
-  el.textContent = active.length ? active.join(' ') : 'NO NOTES';
+  const activeNotes = state.vocNotes.filter((n) => n > 0);
+  el.textContent = activeNotes.length
+    ? activeNotes.map((n) => `${VOC_ROOTS[n % 12]}${Math.floor(n / 12) - 1}`).join(' ')
+    : 'NO NOTES';
+  if (state.vocCh === ch && vocKeysDom.length === 16) {
+    const voc = state.ch[ch].voc;
+    const effRoot = voc.keyOvr ? voc.root : state.master.songRoot;
+    const effScale = voc.keyOvr ? voc.scale : state.master.songScale;
+    const noteSet = new Set(activeNotes);
+    for (let k = 0; k < 16; k++) {
+      const midi = vocDegToMidi(effRoot, effScale, voc.octave, k);
+      vocKeysDom[k]?.classList.toggle('remote-down', noteSet.has(midi));
+    }
+  }
 }
 
 function updateTunerDisplay() {
@@ -1451,6 +1563,14 @@ function updateTunerDisplay() {
   }
 }
 
+function syncHeaderSoloButton() {
+  const btn = $('btn-clear-solos');
+  if (!btn) return;
+  const cnt = state.ch.filter((c) => c.solo).length;
+  btn.classList.toggle('hidden', cnt === 0);
+  if (cnt > 0) btn.textContent = `SOLO (${cnt}) \u00d7`;
+}
+
 function renderHeaderState() {
   const m = state.master;
   $('bpm-val').value = String(m.bpm);
@@ -1467,6 +1587,7 @@ function renderHeaderState() {
   if (saveBtn) saveBtn.classList.toggle('warn', state.saveDirty);
   const batEl = $('bat-pill');
   if (batEl) batEl.textContent = `BAT ${state.sys.batteryPct}%`;
+  syncHeaderSoloButton();
 }
 
 function syncGloModalControls() {
@@ -1520,49 +1641,52 @@ function populateMidiPortSelectors() {
 
 function updateMetersLoop() {
   const decay = (cur, target) => (target >= cur ? target : Math.max(0, cur * 0.84));
-  const paint = (fillId, holdId, val, holdVal) => {
-    const f = $(fillId);
-    const h = $(holdId);
+  const paint = (fillEl, holdEl, cFillEl, val, holdVal) => {
     const pct = Math.min(100, (val * 100) / 255);
-    const hpct = Math.min(100, (holdVal * 100) / 255);
-    if (f) f.style.clipPath = `inset(0 ${(100 - pct).toFixed(1)}% 0 0)`;
-    if (h) h.style.left = `${hpct.toFixed(1)}%`;
+    const clip = `inset(0 ${(100 - pct).toFixed(1)}% 0 0)`;
+    if (fillEl) fillEl.style.clipPath = clip;
+    if (cFillEl) cFillEl.style.clipPath = clip;
+    if (holdEl) holdEl.style.left = `${Math.min(100, (holdVal * 100) / 255).toFixed(1)}%`;
   };
   const now = performance.now();
-  for (let i = 0; i < 4; i++) {
-    dispPeaks.chL[i] = decay(dispPeaks.chL[i], state.ch[i].peakL);
-    dispPeaks.chR[i] = decay(dispPeaks.chR[i], state.ch[i].peakR);
-    if (dispPeaks.chL[i] >= dispPeaks.chHoldL[i]) {
-      dispPeaks.chHoldL[i] = dispPeaks.chL[i];
-      holdTimers.chL[i] = now + 900;
-    } else if (now > holdTimers.chL[i]) {
-      dispPeaks.chHoldL[i] *= 0.9;
+  const md = meterDom;
+  if (md) {
+    for (let i = 0; i < 4; i++) {
+      dispPeaks.chL[i] = decay(dispPeaks.chL[i], state.ch[i].peakL);
+      dispPeaks.chR[i] = decay(dispPeaks.chR[i], state.ch[i].peakR);
+      if (dispPeaks.chL[i] >= dispPeaks.chHoldL[i]) {
+        dispPeaks.chHoldL[i] = dispPeaks.chL[i];
+        holdTimers.chL[i] = now + 900;
+      } else if (now > holdTimers.chL[i]) {
+        dispPeaks.chHoldL[i] *= 0.9;
+      }
+      if (dispPeaks.chR[i] >= dispPeaks.chHoldR[i]) {
+        dispPeaks.chHoldR[i] = dispPeaks.chR[i];
+        holdTimers.chR[i] = now + 900;
+      } else if (now > holdTimers.chR[i]) {
+        dispPeaks.chHoldR[i] *= 0.9;
+      }
+      const mc = md.ch[i];
+      paint(mc.fillL, mc.holdL, mc.cFillL, dispPeaks.chL[i], dispPeaks.chHoldL[i]);
+      paint(mc.fillR, mc.holdR, mc.cFillR, dispPeaks.chR[i], dispPeaks.chHoldR[i]);
+      if (state.ch[i].peakL >= 250 || state.ch[i].peakR >= 250) {
+        clipUntil.ch[i] = now + 500;
+      }
+      mc.clip?.classList.toggle('hidden', now > clipUntil.ch[i]);
     }
-    if (dispPeaks.chR[i] >= dispPeaks.chHoldR[i]) {
-      dispPeaks.chHoldR[i] = dispPeaks.chR[i];
-      holdTimers.chR[i] = now + 900;
-    } else if (now > holdTimers.chR[i]) {
-      dispPeaks.chHoldR[i] *= 0.9;
-    }
-    paint(`m-ch-${i}-l`, `mh-ch-${i}-l`, dispPeaks.chL[i], dispPeaks.chHoldL[i]);
-    paint(`m-ch-${i}-r`, `mh-ch-${i}-r`, dispPeaks.chR[i], dispPeaks.chHoldR[i]);
-    if (state.ch[i].peakL >= 250 || state.ch[i].peakR >= 250) {
-      clipUntil.ch[i] = now + 500;
-    }
-    $(`ch-clip-${i}`)?.classList.toggle('hidden', now > clipUntil.ch[i]);
-  }
-  dispPeaks.mstL = decay(dispPeaks.mstL, state.master.peakL);
-  dispPeaks.mstR = decay(dispPeaks.mstR, state.master.peakR);
-  if (dispPeaks.mstL >= dispPeaks.mstHoldL) { dispPeaks.mstHoldL = dispPeaks.mstL; holdTimers.mstL = now + 900; }
-  else if (now > holdTimers.mstL) dispPeaks.mstHoldL *= 0.9;
-  if (dispPeaks.mstR >= dispPeaks.mstHoldR) { dispPeaks.mstHoldR = dispPeaks.mstR; holdTimers.mstR = now + 900; }
-  else if (now > holdTimers.mstR) dispPeaks.mstHoldR *= 0.9;
-  paint('m-mst-l', 'mh-mst-l', dispPeaks.mstL, dispPeaks.mstHoldL);
-  paint('m-mst-r', 'mh-mst-r', dispPeaks.mstR, dispPeaks.mstHoldR);
+    dispPeaks.mstL = decay(dispPeaks.mstL, state.master.peakL);
+    dispPeaks.mstR = decay(dispPeaks.mstR, state.master.peakR);
+    if (dispPeaks.mstL >= dispPeaks.mstHoldL) { dispPeaks.mstHoldL = dispPeaks.mstL; holdTimers.mstL = now + 900; }
+    else if (now > holdTimers.mstL) dispPeaks.mstHoldL *= 0.9;
+    if (dispPeaks.mstR >= dispPeaks.mstHoldR) { dispPeaks.mstHoldR = dispPeaks.mstR; holdTimers.mstR = now + 900; }
+    else if (now > holdTimers.mstR) dispPeaks.mstHoldR *= 0.9;
+    paint(md.mst.fillL, md.mst.holdL, md.mst.cFillL, dispPeaks.mstL, dispPeaks.mstHoldL);
+    paint(md.mst.fillR, md.mst.holdR, md.mst.cFillR, dispPeaks.mstR, dispPeaks.mstHoldR);
 
-  if (now - lastDiagReqMs > 2000 && !$('modal-glo').classList.contains('hidden')) {
-    lastDiagReqMs = now;
-    transport.sendSyncReq();
+    if (now - lastDiagReqMs > 2000 && md.modalGlo && !md.modalGlo.classList.contains('hidden')) {
+      lastDiagReqMs = now;
+      transport.sendSyncReq();
+    }
   }
   requestAnimationFrame(updateMetersLoop);
 }
@@ -1582,7 +1706,16 @@ function wireStaticControls() {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) transport.pokeReconnect();
   });
+  const modalIds = ['modal-wifi', 'modal-glo', 'modal-docs'];
+  const closeAllModals = (exceptId = null) => {
+    for (const id of modalIds) {
+      if (id !== exceptId) $(id)?.classList.add('hidden');
+    }
+  };
+  const hasOpenModal = () => modalIds.some((id) => !$(id)?.classList.contains('hidden'));
+
   $('btn-wifi-open').onclick = () => {
+    closeAllModals('modal-wifi');
     populateMidiPortSelectors();
     $('modal-wifi').classList.remove('hidden');
   };
@@ -1642,9 +1775,28 @@ function wireStaticControls() {
       showToast('Not connected — connect FM-1 first');
     }
   };
+  $('btn-clear-solos').onclick = () => {
+    for (let k = 0; k < 4; k++) {
+      if (state.ch[k].solo) {
+        state.ch[k].solo = false;
+        syncChannelBadgesOnly(k);
+        syncBusCollapseDom(k);
+        transport.sendParam(k, PARAM_GROUP.STRIP, 0, P_STRIP.SOLO, 0);
+      }
+    }
+    markDirtyLocal();
+    syncHeaderSoloButton();
+    showToast('Solos cleared');
+  };
+  $('btn-toggle-all').onclick = () => {
+    const anyOpen = !isBusCollapsed(SCOPE.MASTER) || [0, 1, 2, 3].some((i) => !isBusCollapsed(i));
+    busManualCollapse.fill(anyOpen);
+    syncAllBusCollapse();
+  };
 
   // GLO & Diagnostics modal
   $('btn-glo-open').onclick = () => {
+    closeAllModals('modal-glo');
     syncGloModalControls();
     transport.sendSyncReq();
     $('modal-glo').classList.remove('hidden');
@@ -1835,7 +1987,10 @@ function wireStaticControls() {
   };
 
   // User Guide Modal
-  $('btn-docs-open').onclick = () => $('modal-docs').classList.remove('hidden');
+  $('btn-docs-open').onclick = () => {
+    closeAllModals('modal-docs');
+    $('modal-docs').classList.remove('hidden');
+  };
   $('btn-docs-close').onclick = () => $('modal-docs').classList.add('hidden');
   $('docs-search').oninput = (e) => {
     const q = e.target.value.trim().toLowerCase();
@@ -1843,14 +1998,55 @@ function wireStaticControls() {
       sec.classList.toggle('hidden', q !== '' && !sec.textContent.toLowerCase().includes(q));
     });
   };
+  document.addEventListener('pointerdown', (e) => {
+    if (!hasOpenModal()) return;
+    if (e.target.closest('.modal,.modal-docs,#btn-wifi-open,#btn-glo-open,#btn-docs-open')) return;
+    closeAllModals();
+  });
+  window.addEventListener('blur', releaseAllVocKeys);
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      $('modal-wifi').classList.add('hidden');
-      $('modal-glo').classList.add('hidden');
-      $('modal-docs').classList.add('hidden');
-    } else if (e.key === '?' && !e.target.matches('input,select,textarea')) {
-      $('modal-docs').classList.toggle('hidden');
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      $('btn-save')?.click();
+      return;
     }
+    if (e.key === 'Escape') {
+      closeAllModals();
+      return;
+    }
+    if (e.target.matches('input,select,textarea')) return;
+    if (e.key === '?') {
+      const opening = $('modal-docs').classList.contains('hidden');
+      closeAllModals('modal-docs');
+      $('modal-docs').classList.toggle('hidden', !opening);
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.code === 'Space') {
+      e.preventDefault();
+      $('btn-clk-play')?.click();
+      return;
+    }
+    if (state.vocCh >= 0 && !hasOpenModal() && !e.repeat) {
+      const vk = VOC_QWERTY[e.key.toLowerCase()];
+      if (vk !== undefined) {
+        e.preventDefault();
+        setVocWhiteKeyHeld(state.vocCh, vk, true);
+        return;
+      }
+    }
+    if (state.vocCh < 0 && e.key.toLowerCase() === 't') {
+      $('btn-tap')?.click();
+      return;
+    }
+    if (e.key >= '0' && e.key <= '4') {
+      selectScope(e.key === '0' ? SCOPE.MASTER : Number(e.key) - 1);
+    }
+  });
+  document.addEventListener('keyup', (e) => {
+    if (state.vocCh < 0 || e.target.matches('input,select,textarea')) return;
+    const vk = VOC_QWERTY[e.key.toLowerCase()];
+    if (vk !== undefined) setVocWhiteKeyHeld(state.vocCh, vk, false);
   });
 }
 
