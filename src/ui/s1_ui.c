@@ -213,6 +213,12 @@ static int s1_fader_delta(int8_t d) {
     return (int)d * mult;
 }
 
+static int s1_pan_delta(int8_t d) {
+    int a = (d < 0) ? -(int)d : (int)d;
+    int mult = (a >= 3) ? 8 : (a == 2 ? 6 : 4);
+    return (int)d * mult;
+}
+
 static void fmt_pan(int8_t pan, char *out, size_t cap) {
     if (pan == 0) {
         snprintf(out, cap, "C");
@@ -257,6 +263,31 @@ void s1_ui_hud(s1_ui_t *ui, const char *msg, uint32_t now_ms) {
     if (!ui || !msg) return;
     snprintf(ui->hud_msg, sizeof(ui->hud_msg), "%s", msg);
     ui->hud_until_ms = now_ms + 1500u;
+}
+
+void s1_ui_tap_tempo(s1_ui_t *ui, s1_mixer_t *mix, uint32_t now_ms) {
+    if (!ui || !mix) return;
+    uint32_t dt = now_ms - ui->last_tap_ms;
+    ui->last_tap_ms = now_ms;
+    if (dt >= 250u && dt <= 1500u) {
+        ui->tap_dt[ui->tap_idx] = (uint16_t)dt;
+        ui->tap_idx = (uint8_t)((ui->tap_idx + 1u) & 3u);
+        if (ui->tap_cnt < 4u) ui->tap_cnt++;
+        uint32_t sum = 0u;
+        for (uint8_t i = 0u; i < ui->tap_cnt; i++) sum += ui->tap_dt[i];
+        uint32_t avg_dt = (sum + ui->tap_cnt / 2u) / ui->tap_cnt;
+        uint32_t nbpm = (60000u + avg_dt / 2u) / avg_dt;
+        if (nbpm < S1_BPM_MIN) nbpm = S1_BPM_MIN;
+        if (nbpm > S1_BPM_MAX) nbpm = S1_BPM_MAX;
+        mix->bpm = (uint16_t)nbpm;
+        char msg[40];
+        snprintf(msg, sizeof(msg), "TAP BPM: %u", (unsigned)mix->bpm);
+        s1_ui_hud(ui, msg, now_ms);
+    } else {
+        ui->tap_cnt = 0u;
+        ui->tap_idx = 0u;
+        s1_ui_hud(ui, "TAP AGAIN FOR BPM", now_ms);
+    }
 }
 
 static int8_t pick_first_active_ch(const s1_mixer_t *mix) {
@@ -371,9 +402,11 @@ void s1_ui_process_input(s1_ui_t *ui,
             if (ui->k_mode == S1_KMODE_VOC) voc_exit(ui, mix, S1_KMODE_LEVELS);
             ui->selected_ch = -1;
             if (fx_is_ch_only(ui->focused_fx)) ui->focused_fx = S1_FX_LPF;
-            ui->k_mode      = S1_KMODE_LEVELS;
-            ui->edit_page   = 0u;
-            ui->env_held    = 0u;
+            ui->k_mode            = S1_KMODE_LEVELS;
+            ui->edit_page         = 0u;
+            ui->edit_held         = 0u;
+            ui->edit_just_entered = 0u;
+            ui->env_held          = 0u;
             s1_ui_hud(ui, "SCOPE: MASTER", now_ms);
         }
     } else if (pressed & (1u << S1_BTN_GLO)) {
@@ -384,12 +417,14 @@ void s1_ui_process_input(s1_ui_t *ui,
         } else {
             ui->screen = S1_SCR_MIXER;
         }
-        ui->env_held       = 0u;
-        ui->rec_held       = 0u;
-        ui->sel_held       = 0u;
-        ui->octm_held      = 0u;
-        ui->sc_held        = -1;
-        ui->sc_store_fired = 0u;
+        ui->env_held          = 0u;
+        ui->edit_held         = 0u;
+        ui->edit_just_entered = 0u;
+        ui->rec_held          = 0u;
+        ui->sel_held          = 0u;
+        ui->octm_held         = 0u;
+        ui->sc_held           = -1;
+        ui->sc_store_fired    = 0u;
     }
 
     if (pressed & (1u << S1_BTN_SAVE)) {
@@ -687,8 +722,9 @@ void s1_ui_process_input(s1_ui_t *ui,
         }
     }
 
-    /* ---- Multi-Page EDIT Button (3 pages on Master & Channel; long-press resets current page) ---- */
+    /* ---- Multi-Page EDIT Button (3 pages on Master & Channel; release advances, long-press resets current page) ---- */
     if (pressed & (1u << S1_BTN_EDIT)) {
+        ui->edit_held        = 1u;
         ui->edit_down_ms     = now_ms;
         ui->edit_reset_fired = 0u;
         ui->env_held         = 0u;
@@ -699,8 +735,9 @@ void s1_ui_process_input(s1_ui_t *ui,
             } else {
                 ui->edit_prev_mode = ui->k_mode;
             }
-            ui->k_mode    = S1_KMODE_EDIT;
-            ui->edit_page = 0u;
+            ui->k_mode            = S1_KMODE_EDIT;
+            ui->edit_page         = 0u;
+            ui->edit_just_entered = 1u;
             if (scope >= 0) {
                 char msg[40];
                 snprintf(msg, sizeof(msg), "CH%d EDIT 1/3 KEY", (int)scope + 1);
@@ -708,25 +745,10 @@ void s1_ui_process_input(s1_ui_t *ui,
             } else {
                 s1_ui_hud(ui, "MST EDIT 1/3 KEY", now_ms);
             }
-        } else if (ui->edit_page < 2u) {
-            ui->edit_page++;
-            char msg[40];
-            if (scope >= 0) {
-                snprintf(msg, sizeof(msg), "CH%d EDIT %u/3 %s",
-                         (int)scope + 1, (unsigned)(ui->edit_page + 1u),
-                         (ui->edit_page == 1u) ? "IN" : "EQ");
-            } else {
-                snprintf(msg, sizeof(msg), "MST EDIT %u/3 %s",
-                         (unsigned)(ui->edit_page + 1u),
-                         (ui->edit_page == 1u) ? "EQ" : "DUCK");
-            }
-            s1_ui_hud(ui, msg, now_ms);
         } else {
-            ui->k_mode    = ui->edit_prev_mode;
-            ui->edit_page = 0u;
-            s1_ui_hud(ui, "EDIT EXIT", now_ms);
+            ui->edit_just_entered = 0u;
         }
-    } else if (in->buttons & (1u << S1_BTN_EDIT)) {
+    } else if (ui->edit_held && (in->buttons & (1u << S1_BTN_EDIT))) {
         if (!ui->edit_reset_fired && (uint32_t)(now_ms - ui->edit_down_ms) >= S1_LONG_PRESS_MS) {
             ui->edit_reset_fired = 1u;
             if (scope < 0) {
@@ -763,6 +785,29 @@ void s1_ui_process_input(s1_ui_t *ui,
                 s1_ui_hud(ui, msg, now_ms);
             }
         }
+    } else if (ui->edit_held && !(in->buttons & (1u << S1_BTN_EDIT))) {
+        ui->edit_held = 0u;
+        if (!ui->edit_reset_fired && !ui->edit_just_entered) {
+            if (ui->edit_page < 2u) {
+                ui->edit_page++;
+                char msg[40];
+                if (scope >= 0) {
+                    snprintf(msg, sizeof(msg), "CH%d EDIT %u/3 %s",
+                             (int)scope + 1, (unsigned)(ui->edit_page + 1u),
+                             (ui->edit_page == 1u) ? "IN" : "EQ");
+                } else {
+                    snprintf(msg, sizeof(msg), "MST EDIT %u/3 %s",
+                             (unsigned)(ui->edit_page + 1u),
+                             (ui->edit_page == 1u) ? "EQ" : "DUCK");
+                }
+                s1_ui_hud(ui, msg, now_ms);
+            } else {
+                ui->k_mode    = ui->edit_prev_mode;
+                ui->edit_page = 0u;
+                s1_ui_hud(ui, "EDIT EXIT", now_ms);
+            }
+        }
+        ui->edit_just_entered = 0u;
     }
 
     /* ---- OCT- / OCT+: Vocoder Octave (in LFO) or FX Bypass & Smooth Master Fade ---- */
@@ -822,19 +867,7 @@ void s1_ui_process_input(s1_ui_t *ui,
         s1_ui_hud(ui, msg, now_ms);
     }
     if (pressed & (1u << S1_BTN_ARP)) {
-        uint32_t dt = now_ms - ui->last_tap_ms;
-        ui->last_tap_ms = now_ms;
-        if (dt >= 250u && dt <= 1500u) {
-            uint32_t nbpm = (60000u + dt / 2u) / dt;
-            if (nbpm < S1_BPM_MIN) nbpm = S1_BPM_MIN;
-            if (nbpm > S1_BPM_MAX) nbpm = S1_BPM_MAX;
-            mix->bpm = (uint16_t)nbpm;
-            char msg[40];
-            snprintf(msg, sizeof(msg), "TAP BPM: %u", (unsigned)mix->bpm);
-            s1_ui_hud(ui, msg, now_ms);
-        } else {
-            s1_ui_hud(ui, "TAP AGAIN FOR BPM", now_ms);
-        }
+        s1_ui_tap_tempo(ui, mix, now_ms);
     }
 
     /* ---- PLAY = Mute, SEL = Solo, REC = Reset active scope ---- */
@@ -889,6 +922,9 @@ void s1_ui_process_input(s1_ui_t *ui,
         ui->rec_held        = 1u;
         ui->rec_down_ms     = now_ms;
         ui->rec_reset_fired = rec_used_for_scene ? 1u : 0u;
+        if (!rec_used_for_scene) {
+            s1_ui_hud(ui, "HOLD REC: RST...", now_ms);
+        }
     } else if (ui->rec_held && (in->buttons & (1u << S1_BTN_REC))) {
         if (!ui->rec_reset_fired && (uint32_t)(now_ms - ui->rec_down_ms) >= S1_LONG_PRESS_MS) {
             ui->rec_reset_fired = 1u;
@@ -908,7 +944,7 @@ void s1_ui_process_input(s1_ui_t *ui,
                 mix->master_mono = 0u;
                 s1_mixer_reset_eq(&mix->master_eq);
                 s1_mixer_reset_duck(&mix->duck);
-                s1_ui_hud(ui, "MASTER FX RESET", now_ms);
+                s1_ui_hud(ui, "MASTER RESET", now_ms);
             }
         }
     } else if (ui->rec_held && !(in->buttons & (1u << S1_BTN_REC))) {
@@ -944,13 +980,13 @@ void s1_ui_process_input(s1_ui_t *ui,
             snprintf(msg, sizeof(msg), "VOC MIX %u%%", (unsigned)((v * 100 + 127) / 255));
             s1_ui_hud(ui, msg, now_ms);
         } else if (scope >= 0) {
-            int v = clamp_i((int)mix->ch[scope].level + (int)in->enc[S1_ENC_SELECT] * 8, 0, 255);
+            int v = clamp_i((int)mix->ch[scope].level + s1_fader_delta(in->enc[S1_ENC_SELECT]), 0, 255);
             mix->ch[scope].level = (uint8_t)v;
             char msg[40];
             snprintf(msg, sizeof(msg), "CH%d LVL %u%%", (int)scope + 1, (unsigned)((v * 100 + 100) / 200));
             s1_ui_hud(ui, msg, now_ms);
         } else {
-            int v = clamp_i((int)mix->master_trim + (int)in->enc[S1_ENC_SELECT] * 8, 0, 255);
+            int v = clamp_i((int)mix->master_trim + s1_fader_delta(in->enc[S1_ENC_SELECT]), 0, 255);
             mix->master_trim = (uint8_t)v;
             char msg[40];
             snprintf(msg, sizeof(msg), "MST TRIM %u%%", (unsigned)((v * 100 + 100) / 200));
@@ -960,13 +996,13 @@ void s1_ui_process_input(s1_ui_t *ui,
 
     if (in->enc[S1_ENC_ALGO] != 0) {
         if (scope >= 0) {
-            mix->ch[scope].pan = (int8_t)clamp_i((int)mix->ch[scope].pan + (int)in->enc[S1_ENC_ALGO] * 4, -64, 64);
+            mix->ch[scope].pan = (int8_t)clamp_i((int)mix->ch[scope].pan + s1_pan_delta(in->enc[S1_ENC_ALGO]), -64, 64);
             char pbuf[12], msg[40];
             fmt_pan(mix->ch[scope].pan, pbuf, sizeof(pbuf));
             snprintf(msg, sizeof(msg), "CH%d PAN %s", (int)scope + 1, pbuf);
             s1_ui_hud(ui, msg, now_ms);
         } else {
-            mix->master_pan = (int8_t)clamp_i((int)mix->master_pan + (int)in->enc[S1_ENC_ALGO] * 4, -64, 64);
+            mix->master_pan = (int8_t)clamp_i((int)mix->master_pan + s1_pan_delta(in->enc[S1_ENC_ALGO]), -64, 64);
             char pbuf[12], msg[40];
             fmt_pan(mix->master_pan, pbuf, sizeof(pbuf));
             snprintf(msg, sizeof(msg), "MST BAL %s", pbuf);
@@ -1099,11 +1135,11 @@ void s1_ui_process_input(s1_ui_t *ui,
             if (scope < 0 && fx_is_ch_only(ui->focused_fx)) ui->focused_fx = S1_FX_LPF;
             s1_fx_slot_t *arr = s1_mixer_bus_fx(mix, scope);
             if (!arr) continue;
-            int step = (p == 1u && (ui->focused_fx == S1_FX_GATE || ui->focused_fx == S1_FX_TREM ||
-                                    ui->focused_fx == S1_FX_KILL || ui->focused_fx == S1_FX_ECHO ||
-                                    ui->focused_fx == S1_FX_STUT || ui->focused_fx == S1_FX_CHOIR))
-                           ? 32 : 8;
-            int v = clamp_i((int)arr[ui->focused_fx].p[p] + (int)d * step, 0, 255);
+            bool discrete = (p == 1u && (ui->focused_fx == S1_FX_GATE || ui->focused_fx == S1_FX_TREM ||
+                                         ui->focused_fx == S1_FX_KILL || ui->focused_fx == S1_FX_ECHO ||
+                                         ui->focused_fx == S1_FX_STUT || ui->focused_fx == S1_FX_CHOIR));
+            int delta = discrete ? ((int)d * 32) : s1_fader_delta(d);
+            int v = clamp_i((int)arr[ui->focused_fx].p[p] + delta, 0, 255);
             arr[ui->focused_fx].p[p] = (uint8_t)v;
             char vbuf[16], msg[40];
             s1_fx_format_param(ui->focused_fx, p, (uint8_t)v, vbuf, sizeof(vbuf));

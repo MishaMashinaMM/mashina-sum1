@@ -190,8 +190,10 @@ typedef struct {
     int8_t      wk_held;             /* -1 or 0..S1_FX_COUNT-1 currently held */
     uint32_t    wk_down_ms;
     uint8_t     wk_reset_fired;
-    uint8_t     edit_page;           /* 0 = Key/Scale, 1 = Channel Input Strip */
+    uint8_t     edit_page;           /* 0 = Key/Scale, 1 = Channel Input Strip / Master EQ, 2 = EQ / Ducker */
     s1_kmode_t  edit_prev_mode;
+    uint8_t     edit_held;
+    uint8_t     edit_just_entered;
     uint32_t    edit_down_ms;
     uint8_t     edit_reset_fired;
 
@@ -201,8 +203,11 @@ typedef struct {
     uint8_t     voc_last_wkey;
     s1_kmode_t  voc_prev_mode;
 
-    /* Tap-tempo state (ARP button) */
+    /* Tap-tempo state (ARP button / BBS tap) */
     uint32_t    last_tap_ms;
+    uint16_t    tap_dt[4];
+    uint8_t     tap_cnt;
+    uint8_t     tap_idx;
 
     /* REC long-press guard & SEL solo-clear long-press state */
     uint8_t     rec_held;
@@ -242,6 +247,7 @@ void       s1_ui_init(s1_ui_t *ui);
 int8_t     s1_ui_active_scope(const s1_ui_t *ui);
 s1_kmode_t s1_ui_active_kmode(const s1_ui_t *ui);
 void       s1_ui_hud(s1_ui_t *ui, const char *msg, uint32_t now_ms);
+void       s1_ui_tap_tempo(s1_ui_t *ui, s1_mixer_t *mix, uint32_t now_ms);
 
 void s1_ui_process_input(s1_ui_t *ui,
                          const s1_input_t *in,

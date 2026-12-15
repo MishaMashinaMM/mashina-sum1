@@ -591,23 +591,10 @@ bool s1_proto_apply_param(s1_mixer_t *mix,
                 return true;
             }
             return false;
-        case S1_P_ACT_TAP_TEMPO: {
+        case S1_P_ACT_TAP_TEMPO:
             if (!ui) return false;
-            uint32_t dt = now_ms - ui->last_tap_ms;
-            ui->last_tap_ms = now_ms;
-            if (dt >= 250u && dt <= 1500u) {
-                uint32_t nbpm = (60000u + dt / 2u) / dt;
-                if (nbpm < S1_BPM_MIN) nbpm = S1_BPM_MIN;
-                if (nbpm > S1_BPM_MAX) nbpm = S1_BPM_MAX;
-                mix->bpm = (uint16_t)nbpm;
-                char msg[40];
-                snprintf(msg, sizeof(msg), "TAP BPM: %u", (unsigned)mix->bpm);
-                s1_ui_hud(ui, msg, now_ms);
-            } else {
-                s1_ui_hud(ui, "TAP AGAIN FOR BPM", now_ms);
-            }
+            s1_ui_tap_tempo(ui, mix, now_ms);
             return true;
-        }
         case S1_P_ACT_MIDI_TRANSPORT:
             mix->bpm_running = v ? 1u : 0u;
             if (act) act->midi_transport = mix->bpm_running ? 1u : 2u;
