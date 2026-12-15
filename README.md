@@ -30,8 +30,14 @@ together and plays the result out of the FM-1's **3.5 mm headphone/line jack**.
   key `G5` (`FB` — noise gate + low-cut + tiny pitch shift).
 - **Plug and unplug devices while playing** — the other inputs keep going and
   each input keeps its settings.
-- **Keep other gear in time:** SUM-1 sends a tempo clock (BPM) to connected
-  USB-MIDI devices such as a second FM-1 running Sloop.
+- **Play and control up to 4 USB-MIDI devices (`SEQ`):** Switch between
+  synths/grooveboxes on hub ports `P1`–`P4` (with `iProduct` names on screen),
+  play notes in Chromatic or Scale-locked mode with cross-port **Hold/Latch** and
+  **Layer All**, tweak 3 × 4 CC banks plus a 4-port `MULTI` bank, send debounced
+  Program Changes, adjust per-port channel volume directly, and customize CC
+  maps/templates in the browser.
+- **Keep other gear in time:** SUM-1 sends a tempo clock (BPM, hold **ARP**) to
+  connected USB-MIDI devices such as a second FM-1 running Sloop.
 - **Update the firmware like any other FM-1** — over USB from a computer, or
   over Wi-Fi.
 
@@ -96,7 +102,7 @@ list of what to expect:
 | **Short hiccup when plugging in a device** | Connecting a new device pauses the *other* inputs for roughly a tenth of a second, once. Unplugging is seamless. | [Design](docs/DESIGN.md#44-hot-plug-and-port-to-channel-mapping) |
 | **Up to 16 remembered USB devices** | Master tempo/effects and per-device channel settings are saved across reboots and matched by USB device ID (the oldest profile rotates out after 16 distinct devices). | [User Guide](docs/USER_GUIDE.md#saving-settings-and-device-memory) |
 | **3–4 inputs at once not yet fully tested** | 2 simultaneous inputs are verified gap-free; the hardware budget allows 4. | [Testing](docs/TESTING.md) |
-| **Tempo sync is one-way and needs a setting** | SUM-1 sends the clock; the other device must be told to follow USB sync (e.g. Sloop: *GLO → SYSTEM → SYNC = USB*) and may show tempo with a small delay. Devices without MIDI are ignored automatically. | [User Guide](docs/USER_GUIDE.md#tempo-bpm-and-midi-clock) |
+| **Tempo sync &amp; MIDI control** | Tempo clock follows master BPM (hold **ARP**; Sloop: *GLO → SYSTEM → SYNC = USB*); **SEQ** toggles the 4-port USB-MIDI Controller with 16 remembered MIDI device profiles. | [User Guide](docs/USER_GUIDE.md#usb-midi-controller-seq) |
 
 ## Quick start
 

@@ -17,7 +17,7 @@
 
 - Up to **4 USB audio sources mixed together**, live.
 - **Volume, left/right position and effects** (echo, overdrive, filters…) for each source.
-- **Plug and unplug while playing** — the others keep going.
+- **Keep other gear in time or play synths:** SUM-1 sends BPM clock to USB-MIDI gear (hold **ARP**) and includes a 4-port **USB-MIDI Controller** mode (**SEQ**) with CC banks, Program Change, Hold, and Layer.
 
 ## Before you start
 
@@ -63,7 +63,7 @@ After about 2 seconds the screen shows your inputs.
 1. **Turn the K1–K4 knobs** to set the volume of channels 1–4.
 2. **Hold a black key** (the first four) and turn **SELECT** to change *only* that input's volume. Turn **ALGORITHM** to move it left or right.
 3. **Add an effect:** hold a black key, tap a **white key** (try `G4` for echo), then turn **K1**. The more you turn, the more effect you hear.
-4. **Keep everything in time:** turn **PRESETS** to set the tempo, and press **SEQ**.
+4. **Keep everything in time & control MIDI synths:** turn **PRESETS** to set the tempo, hold **ARP** to start/stop MIDI clock, and press **SEQ** to play notes or tweak CCs on USB-MIDI gear.
 5. **Press SAVE** to remember your settings.
 
 > [!TIP]

@@ -201,7 +201,7 @@
                 <tr><td><kbd>REC</kbd></td><td>Hold (~&frac12; s): reset Master FX, trim, balance, limiter &amp; mono</td><td>Hold (~&frac12; s): reset that input completely</td></tr>
                 <tr><td><kbd>EDIT</kbd></td><td>Cycle <code>1/3 KEY</code> &rarr; <code>2/3 EQ</code> &rarr; <code>3/3 DUCK</code> &rarr; exit (hold resets page)</td><td>Cycle <code>1/3 KEY</code> &rarr; <code>2/3 IN</code> &rarr; <code>3/3 EQ</code> &rarr; exit (hold resets page)</td></tr>
                 <tr><td><kbd>PRESETS</kbd> knob</td><td>Tempo (40&ndash;240 BPM)</td><td>Same</td></tr>
-                <tr><td><kbd>SEQ</kbd> / <kbd>ARP</kbd></td><td><kbd>SEQ</kbd>: start/stop tempo clock; <kbd>ARP</kbd>: tap tempo</td><td>Same</td></tr>
+                <tr><td><kbd>SEQ</kbd> / <kbd>ARP</kbd></td><td><kbd>SEQ</kbd>: toggle USB-MIDI Controller screen; <kbd>ARP</kbd>: tap = tap tempo, hold = start/stop clock</td><td>Same</td></tr>
                 <tr><td><kbd>SAVE</kbd></td><td>Save BPM, Master, Quick Mix Scenes &amp; up to 16 USB device profiles to flash</td><td>Same</td></tr>
                 <tr><td><kbd>OCT&minus;</kbd> / <kbd>OCT+</kbd></td><td><kbd>OCT&minus;</kbd>: FX Bypass (tap latch / hold A-B peek); <kbd>OCT+</kbd>: smooth Master fade</td><td>Same (or Vocoder octave <code>&minus;1..+1</code> in <code>LFO</code> mode)</td></tr>
                 <tr><td><kbd>GLO</kbd> / <kbd>HOME</kbd></td><td><kbd>GLO</kbd>: Settings &rarr; USB Tech &rarr; Home; <kbd>HOME</kbd>: Master &amp; Mix Levels</td><td>Same</td></tr>
@@ -299,12 +299,26 @@
           </ul>
         </section>
 
+        <section id="midi-ctrl" class="docs-sec">
+          <h2>USB-MIDI Controller (<code>SEQ</code>)</h2>
+          <p>
+            Press <kbd>SEQ</kbd> to control up to four USB-MIDI devices on hub ports <code>P1&ndash;P4</code> while
+            live USB audio continues uninterrupted:
+          </p>
+          <ul>
+            <li><strong>Targets &amp; Layering:</strong> Tap <kbd>SEL</kbd> to switch target ports, or hold <kbd>SEL</kbd> to toggle <code>LAYER ALL</code> across all connected MIDI synths.</li>
+            <li><strong>27-Key Playing &amp; Hold:</strong> Switch Chromatic (<code>CHR</code>) or Scale-locked (<code>SCL</code>) keymaps, shift octaves with <kbd>OCT&minus;/OCT+</kbd>, and latch chords with <kbd>PLAY</kbd> while hopping to another port. Hold <kbd>REC</kbd> to send MIDI Panic.</li>
+            <li><strong>CC Banks &amp; Live Encoders:</strong> Tap <kbd>FX</kbd> to cycle <code>SYNTH</code>, <code>MOD/FX</code>, <code>MIX/USR</code>, and 4-port <code>MULTI</code> on <kbd>K1&ndash;K4</kbd> (hold <kbd>ENV</kbd> to peek <code>CH1&ndash;CH4</code> levels). <kbd>SELECT</kbd> adjusts the active port&rsquo;s audio channel volume; <kbd>ALGORITHM</kbd> dials debounced Program Change (<code>0&ndash;127</code>).</li>
+            <li><strong>Customize in <kbd>EDIT</kbd> or BBS:</strong> Edit channel, velocity, keymap, clock enable, CC numbers, and 4-char labels in <kbd>EDIT</kbd> or via the browser <strong>MIDI</strong> deck with synth templates. Up to 16 device profiles save automatically in <code>FL_AUTO</code>.</li>
+          </ul>
+        </section>
+
         <section id="tempo" class="docs-sec">
           <h2>Tempo (BPM) &amp; USB-MIDI clock</h2>
           <p>
             The tempo in the top bar drives <code>GT</code>, <code>TR</code>, <code>EC</code>, <code>CP</code> (<code>PMP</code>), and <code>ST</code>.
-            Turn <kbd>PRESETS</kbd> (40&ndash;240 BPM) or tap <kbd>ARP</kbd> for tap tempo. Press <kbd>SEQ</kbd> to start/stop the clock;
-            while <code>MIDI CLK</code> is on in <kbd>GLO</kbd>, SUM-1 sends 24 PPQN USB-MIDI clock to connected MIDI devices (for a second FM-1 running Sloop:
+            Turn <kbd>PRESETS</kbd> (40&ndash;240 BPM) or tap <kbd>ARP</kbd> for tap tempo. Hold <kbd>ARP</kbd> (~0.35 s) to start/stop the clock;
+            while <code>MIDI CLK</code> is on in <kbd>GLO</kbd>, SUM-1 sends 24 PPQN USB-MIDI clock to connected MIDI devices with clock enabled (for a second FM-1 running Sloop:
             set <code>GLO &rarr; SYSTEM &rarr; SYNC = USB</code>). Non-MIDI devices such as mics and webcams are ignored automatically.
           </p>
         </section>
@@ -387,7 +401,7 @@
     <div class="container footer-inner">
       <div class="footer-brand">
         <img src="assets/sum1-icon.svg" alt="" width="24" height="24">
-        <span>SUM-1 &middot; <span data-site-tag>v0.8.10</span> &middot; MPL-2.0</span>
+        <span>SUM-1 &middot; <span data-site-tag>v0.9.0</span> &middot; MPL-2.0</span>
       </div>
       <div class="footer-links">
         <a href="index.html">Home</a>

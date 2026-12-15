@@ -28,7 +28,13 @@ static void init_demo_state(s1_mixer_t *mix, s1_sched_t *sched, s1_ui_t *ui, s1_
     sys->probed       = 3u;
     sys->usb_run      = 1u;
     sys->midi_clk_on  = 1u;
-    sys->midi_out_cnt = 1u;
+    sys->midi_out_cnt = 3u;
+    sys->midi_ports[0].connected = 1u; sys->midi_ports[0].hub_port = 1u; sys->midi_ports[0].dev_id = 0x1001u;
+    memcpy(sys->midi_ports[0].name, "JUNO-D", 7u);
+    sys->midi_ports[1].connected = 1u; sys->midi_ports[1].hub_port = 2u; sys->midi_ports[1].dev_id = 0x1002u;
+    memcpy(sys->midi_ports[1].name, "S-1", 4u);
+    sys->midi_ports[2].connected = 1u; sys->midi_ports[2].hub_port = 3u; sys->midi_ports[2].dev_id = 0x1003u;
+    memcpy(sys->midi_ports[2].name, "DIGITA", 7u);
     sys->usb_err      = "OK";
 
     sys->wifi_mode    = S1_WIFI_STA;
@@ -198,6 +204,26 @@ int main(int argc, char **argv) {
     ui.glo_sel = S1_GLO_WIFI;
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1000u);
     if (write_rgb565(out_dir, "sim-glo.rgb565", fb) != 0) return 1;
+
+    /* 5. USB-MIDI Controller screen (SEQ mode) */
+    init_demo_state(&mix, &sched, &ui, &sys);
+    ui.screen = S1_SCR_MIDI;
+    ui.midi_conn_mask = 0x07u;
+    ui.midi.active_port = 0u;
+    ui.midi.target_mask = 0x01u;
+    ui.midi.bank = 0u;
+    ui.midi.port[0].cfg.ch = 0u;
+    ui.midi.port[0].cfg.pgm = 24u;
+    ui.midi.port[0].hold_on = 1u;
+    ui.midi.port[0].held_notes[0] = 60u;
+    ui.midi.port[0].held_notes[1] = 64u;
+    ui.midi.port[0].held_notes[2] = 67u;
+    ui.midi.port[0].cc_val[0][0] = 96u;
+    ui.midi.port[0].cc_val[0][1] = 48u;
+    ui.midi.port[0].cc_val[0][2] = 24u;
+    ui.midi.port[0].cc_val[0][3] = 72u;
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1000u);
+    if (write_rgb565(out_dir, "sim-midi.rgb565", fb) != 0) return 1;
 
     return 0;
 }

@@ -55,7 +55,7 @@ author's other FM-1 firmware.
 | USB0 is **full-speed only** (12 Mbps) | About 1350 B/ms usable for audio. 4 × 16-bit 48 kHz stereo ≈ 62 % of a frame; 4 × 24-bit stereo goes over budget. |
 | USB0 SIE has **one global function address** (`FADDR`) | Only one device is addressed at a time; several devices are served by switching `FADDR` between transactions inside each 1 ms frame. |
 | Only **EP4** has a large FIFO and its own DMA slot | All audio goes through one shared host RX endpoint, round-robin across devices. |
-| Host TX endpoints are `EP1..EP3` | Used for USB-MIDI clock output (see [§7](#7-tempo-and-usb-midi-clock)). |
+| Host TX endpoints are `EP1..EP4` | Used for concurrent 4-port USB-MIDI clock and controller output (`s1_usb_host.h` / [§7](#7-tempo-and-usb-midi-clock)). |
 | **No 5 V VBUS output**, passive `Rd` CC pull-downs | Hubs need external 5 V — see [§3](#3-usb-power-and-hub-requirements). |
 | Each input device has **its own clock** | One drift-locked resampler per channel before mixing. |
 | The port is **Host or Device**, never both | The mixer cannot also appear as an audio interface on a computer; output is the 3.5 mm DAC only. |
@@ -164,10 +164,15 @@ and `DEVICE (PC)` force a role from the GLO screen.
 - **Unplug** is just the port-status change: that channel's ring is cleared and
   `active=0`, nothing else is disturbed.
 
-### 4.5 USB-MIDI clock transmit
+### 4.5 USB-MIDI transmit (`EP1..EP4` TX)
 
-Host TX endpoints `EP1..EP3` need `S_TXCSR2 = 0x20` (`MODE = TX`); `S_TXCSR1 = 0x48`
-(`ClrDataTog | FlushFIFO`) once at init; completion is `!(csr & 0x03)`
+All four host TX endpoints (`EP1..EP4`) support `S_TXCSR2 = 0x20` (`MODE = TX`),
+concurrent with audio RX on `EP4` (`fm1_usb_ep4_txbuf` / `fm1_usb_ep4_send`).
+MIDI events queue into per-port 64-byte ring buffers with live CC coalescing
+(newest value wins per `(ch, cc)` before drain) and up to 16 4-byte USB-MIDI
+event packets packed per bulk transaction. `s1h_probe_one()` probes both
+Audio+MIDI composite devices and standalone MIDI-only devices, storing a
+64-bit `dev_id` fingerprint plus an 8-char uppercase `iProduct` label per hub port.
 (`TxPktRdy | FIFONotEmpty`); `0x20` = `RxStall` and `0x84` = `NAKTimeout | Error`.
 An endpoint is quarantined after 3 consecutive errors so a misbehaving device can't
 disturb audio.
@@ -260,9 +265,18 @@ framebuffer, gradient meters). Fully portable and covered by host tests.
 - One global BPM (`40..240`, default 120): PRESETS encoder, ARP tap tempo (250–1500 ms
   intervals), and it drives `GAT`/`TRM`/`ECH` via the Q24 `beat_phase` accumulator.
 - **Clock output:** 24 PPQN `0xF8` runs continuously while GLO → **MIDI CLK** is on;
-  `SEQ` sends `0xFA` (Start, aligned to beat 1) / `0xFC` (Stop). Only devices whose
-  descriptor has a USB-MIDI streaming OUT endpoint are targeted; others (webcams, mics)
-  are ignored without error. Faulty endpoints are quarantined after 3 errors.
+  long-pressing `ARP` (≥ 350 ms) sends `0xFA` (Start, aligned to beat 1) / `0xFC` (Stop)
+  and blinks the `ARP` LED on the beat. Only devices whose descriptor has a USB-MIDI
+  streaming OUT endpoint and whose per-port `clk_en` bit is set are targeted;
+  audio-only devices (webcams, mics) are ignored without error. Faulty endpoints are
+  quarantined after 3 errors.
+- **USB-MIDI Controller (`SEQ`):** Toggles `S1_SCR_MIDI` via `src/midi/s1_midi_ctrl.[ch]`.
+  Supports 4 independent hub ports (`P1..P4`), `CHR`/`SCL` 27-key mapping, latched
+  Hold across target switches, Layer All bitmask, 3×4 customizable CC banks + 4/4 `MULTI`,
+  120 ms debounced Program Change on `ALGORITHM`, per-port audio level on `SELECT`, Panic,
+  and dedicated 2048 B ping-pong flash persistence in `FL_AUTO` (`0x0E5000..0x0E7000`,
+  16 LRU profiles). Synchronizes bidirectionally with BBS via `S1_PKT_MIDI_SNAPSHOT` (`0x09`),
+  `S1_PKT_MIDI_LABEL` (`0x0A`), and `S1_PG_MIDI` (`8`).
 - **Receiver note (Sloop on a second FM-1):** it defaults to its internal clock; set
   `GLO → SYSTEM → SYNC = USB` to lock to SUM-1. Sloop averages its displayed tempo
   over ~0.5–1.5 s.
@@ -327,8 +341,9 @@ Details and commands are in [DEVELOPMENT.md](DEVELOPMENT.md). In short:
 | `src/mix/s1_autotune.[ch]` | Half-rate (22.05 kHz) fixed-point YIN pitch detector & pitch-synchronous granular Auto-Tune |
 | `src/mix/s1_choir.[ch]` | Half-rate (22.05 kHz) 4-voice Choir / Harmonizer sharing Auto-Tune ring & YIN tracker |
 | `src/mix/s1_mixer.[ch]` | 4-channel drift-locked mixer, Stage-0 Input Strip, 16 white-key FX (13 stackable + 3 ch-only), echo/reverb/stutter, limiter |
-| `src/store/s1_store.[ch]` | Ping-pong flash persistence (v3 2048 B slots with v1/v2 → v3 migration, 16 USB device profiles, plus `0x0FC000` 1024 B append-only Quick Mix scenes) |
-| `src/ui/s1_ui.[ch]` | Portable UI state machine, Home/GLO/USB Tech screens, LED logic |
+| `src/store/s1_store.[ch]` | Ping-pong flash persistence (v3 2048 B slots with v1/v2 → v3 migration, 16 USB device profiles, `0x0FC000` scenes, plus `FL_AUTO` `0x0E5000..0x0E7000` 16-device USB-MIDI profile store) |
+| `src/midi/s1_midi_ctrl.[ch]` | Portable 4-port USB-MIDI Controller engine (CC banks, MULTI, Hold, Layer, PGM debounce, Panic) |
+| `src/ui/s1_ui.[ch]` | Portable UI state machine, Home/MIDI/GLO/USB Tech screens, LED logic |
 | `src/ui/s1_text.[ch]` | Framebuffer text, icons, gradient meters |
 | `src/usb/uac_host_desc.h` | UAC1 + USB-MIDI descriptor parser |
 | `src/debug/s1_diag.[ch]` | Event log ring, hub/descriptor snapshots, ISR jitter stats, timed capture recorder |
@@ -350,6 +365,7 @@ Details and commands are in [DEVELOPMENT.md](DEVELOPMENT.md). In short:
 | 1.5 | Stackable per-channel/master FX, Anti-Feedback, BPM + USB-MIDI clock, auto role switch, hub hot-plug, auto versioning | ✅ live |
 | 2 | Presets saved in flash, optional 3-band EQ, CPU1 offload | ✅ live (flash store + CPU1 parallel DSP) |
 | 3 | Browser-Based Sister (Wi-Fi WS, USB CDC-NCM, USB WebMIDI, BLE-MIDI `SUM-1 XXXX`) | ✅ live |
+| 4 | 4-Port USB-MIDI Controller (`SEQ` screen, 3×4 CC banks + `MULTI`, Hold/Layer, BBS MIDI Deck, `FL_AUTO` profiles) | ✅ live |
 
 Open items:
 

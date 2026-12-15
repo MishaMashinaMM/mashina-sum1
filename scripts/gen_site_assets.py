@@ -43,7 +43,7 @@ SIM_C_SRCS = [
     "src/ui/s1_ui.c",
 ]
 
-SIM_NAMES = ["sim-mixer", "sim-fx", "sim-vocoder", "sim-glo"]
+SIM_NAMES = ["sim-mixer", "sim-fx", "sim-vocoder", "sim-midi", "sim-glo"]
 
 DEMO_BOOTSTRAP_JS = r"""
 (function setupDemoSnapshot() {
@@ -139,6 +139,24 @@ DEMO_BOOTSTRAP_JS = r"""
       busManualCollapse[1] = true;
       busManualCollapse[2] = false;
       busManualCollapse[3] = true;
+    } else if (view === 'midi') {
+      midiDeckOpen = true;
+      state.midi.activePort = 0;
+      state.midi.bank = 0;
+      state.midi.ports[0].connected = true;
+      state.midi.ports[0].name = 'JUNO-D';
+      state.midi.ports[0].armed = true;
+      state.midi.ports[0].holdOn = true;
+      state.midi.ports[0].pgm = 24;
+      state.midi.ports[0].ccVal[0] = 96;
+      state.midi.ports[0].ccVal[1] = 48;
+      state.midi.ports[0].ccVal[2] = 24;
+      state.midi.ports[0].ccVal[3] = 72;
+      state.midi.ports[1].connected = true;
+      state.midi.ports[1].name = 'S-1';
+      state.midi.ports[2].connected = true;
+      state.midi.ports[2].name = 'DIGITA';
+      busManualCollapse.fill(true);
     } else {
       state.selectedScope = 2;
       busManualCollapse[4] = false;
@@ -167,6 +185,13 @@ DEMO_BOOTSTRAP_JS = r"""
 
     if (view === 'vocoder') {
       updateVocNotesDisplay(2);
+    }
+    if (view === 'midi') {
+      renderMidiDeck();
+      document.querySelectorAll('#midi-deck [data-mkey="7"], #midi-deck [data-mkey="11"], #midi-deck [data-mkey="14"]')
+        .forEach((el) => el.classList.add('down'));
+    } else {
+      syncMidiTopDot();
     }
 
     const paintNow = (fillId, holdId, cFillId, val, holdVal) => {
@@ -285,6 +310,7 @@ def capture_bbs_screenshots(demo_html_path: str) -> bool:
     specs = [
         ("mixer", "bbs-mixer.png", "1360,990"),
         ("vocoder", "bbs-vocoder.png", "1360,820"),
+        ("midi", "bbs-midi.png", "1360,820"),
     ]
     for view, fname, win_size in specs:
         out_path = os.path.join(SHOTS_DIR, fname)

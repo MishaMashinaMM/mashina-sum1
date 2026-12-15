@@ -254,17 +254,17 @@
                     <polyline points="12 7 12 12 15 14" />
                   </svg>
                 </span>
-                <h3>Keep other gear in time</h3>
+                <h3>Play synths &amp; sync clock</h3>
               </div>
-              <button class="info-trigger" type="button" aria-label="Technical details: Tempo and USB-MIDI clock"
-                aria-expanded="false" data-title="Tempo &amp; USB-MIDI Clock">i</button>
+              <button class="info-trigger" type="button" aria-label="Technical details: USB-MIDI Controller and clock"
+                aria-expanded="false" data-title="USB-MIDI Controller &amp; Clock">i</button>
               <div class="info-content">
-                <p>40&ndash;240 BPM via the <code>PRESETS</code> knob or <code>ARP</code> tap tempo. <code>SEQ</code>
-                  starts/stops standard 24 PPQN USB-MIDI clock sent to connected MIDI gear (such as a second FM-1
-                  running Sloop) and locks Gate, Tremolo, Echo, Comp Pump, and Stutter to the beat.</p>
+                <p>40&ndash;240 BPM via the <code>PRESETS</code> knob or <code>ARP</code> tap tempo (hold <code>ARP</code>
+                  to start/stop 24 PPQN USB-MIDI clock). Press <code>SEQ</code> to open the 4-port USB-MIDI Controller
+                  with 3&times;4 CC banks + <code>MULTI</code>, Hold/Latch, Layer All, debounced Program Change, and per-port level control.</p>
               </div>
             </div>
-            <p>Set a tempo by knob or tap and keep synced USB synths or loopers locked to the same beat.</p>
+            <p>Control up to 4 USB-MIDI synths on stage with CCs, Program Change, Hold, Layer, and beat-locked clock.</p>
           </article>
 
           <article class="card">
@@ -566,6 +566,19 @@
 
             <figure class="shot-card">
               <button class="shot-btn" type="button" data-lightbox data-pixel="true"
+                data-src="assets/screenshots/sim-midi.png?v=v0.9.0"
+                data-caption="USB-MIDI Controller (SEQ) — 4 target synths, CC banks + MULTI, Program Change, Hold/Layer, and 27-key play strip.">
+                <img src="assets/screenshots/sim-midi.png?v=v0.9.0" width="720" height="720"
+                  alt="FM-1 USB-MIDI Controller screen targeting P1 JUNO-D with active CCs and latched C4 E4 G4 chord">
+              </button>
+              <figcaption>
+                <strong>USB-MIDI Controller (<code>SEQ</code>)</strong>
+                Play synths across 4 ports with Hold, Layer All, CC banks, <code>MULTI</code>, and Program Change.
+              </figcaption>
+            </figure>
+
+            <figure class="shot-card">
+              <button class="shot-btn" type="button" data-lightbox data-pixel="true"
                 data-src="assets/screenshots/sim-glo.png?v=v0.9.0"
                 data-caption="Settings (GLO) — USB role, Wi-Fi address (sum1.local), BLE-MIDI, and MIDI clock.">
                 <img src="assets/screenshots/sim-glo.png?v=v0.9.0" width="720" height="720"
@@ -609,6 +622,19 @@
               <figcaption>
                 <strong>Playable Vocoder Deck</strong>
                 Pick carrier waveforms, shift formants, latch chords, and play the 16 keys right on screen.
+              </figcaption>
+            </figure>
+
+            <figure class="shot-card">
+              <button class="shot-btn" type="button" data-lightbox data-pixel="false"
+                data-src="assets/screenshots/bbs-midi.png?v=v0.9.0"
+                data-caption="BBS USB-MIDI Controller Deck — 4-port routing, synth CC templates, custom 4-char labels, and clickable 27-key keyboard.">
+                <img src="assets/screenshots/bbs-midi.png?v=v0.9.0" width="1360" height="820"
+                  alt="BBS web interface showing the 4-port USB-MIDI Controller Deck and synth CC sliders">
+              </button>
+              <figcaption>
+                <strong>USB-MIDI Configurator Deck</strong>
+                Customize 4-char CC labels, apply synth templates, edit channels/MULTI slots, and trigger notes live.
               </figcaption>
             </figure>
           </div>
@@ -935,7 +961,7 @@
             <div class="flash-pkg-row">
               <div class="flash-pkg-meta">
                 <span class="flash-pkg-lbl">Package</span>
-                <strong id="flash-pkg-info">SUM-1 v0.8.10 &middot; FM-1_8915 &middot; 602.3 KiB</strong>
+                <strong id="flash-pkg-info">SUM-1 v0.9.0 &middot; FM-1_8915 &middot; 602.3 KiB</strong>
               </div>
               <div class="flash-pkg-btns">
                 <label class="file-btn">
@@ -987,7 +1013,7 @@
           <div class="card flash-card">
             <div class="flash-card-head">
               <h3>Download &amp; other options</h3>
-              <span class="flash-badge">sum1-<span id="dl-tag">v0.8.10</span>.fwsc</span>
+              <span class="flash-badge">sum1-<span id="dl-tag">v0.9.0</span>.fwsc</span>
             </div>
             <p>
               Prefer to flash offline or keep a backup copy? Grab the ready-to-flash package directly.
@@ -995,15 +1021,15 @@
 
             <div class="dl-box">
               <a id="btn-download-fwsc" class="btn btn-primary" href="firmware/sum1-latest.fwsc"
-                download="sum1-v0.8.10.fwsc">
-                Download sum1-v0.8.10.fwsc
+                download="sum1-v0.9.0.fwsc">
+                Download sum1-v0.9.0.fwsc
               </a>
               <div class="dl-meta">
                 <span id="dl-size">602.3 KiB</span>
                 <span aria-hidden="true">&middot;</span>
-                <span>SHA-256: <code id="dl-sha">082a8828&hellip;8bb68630</code></span>
+                <span>SHA-256: <code id="dl-sha">74511ca0&hellip;2addf047</code></span>
                 <button id="btn-copy-sha" class="link-btn" type="button"
-                  data-sha="082a8828fcaf601daa36f01527238dad229586ad7a9c303ba188d7ea8bb68630">Copy</button>
+                  data-sha="74511ca05d6935351bac4e4f34742e94d987ac88b2507c5c5cf5a7b22addf047">Copy</button>
               </div>
               <a class="dl-gh-link" href="https://github.com/grownseed/sum-1/releases/latest" target="_blank"
                 rel="noopener">
@@ -1014,7 +1040,7 @@
             <div class="flash-alt">
               <h4>Other ways to install</h4>
               <ul class="flash-alt-list">
-                <li><strong>Command line:</strong> <code>python3 fm1_install.py <span data-site-fwsc>sum1-v0.8.10.fwsc</span></code> (or
+                <li><strong>Command line:</strong> <code>python3 fm1_install.py <span data-site-fwsc>sum1-v0.9.0.fwsc</span></code> (or
                   <code>scripts/fm1_flash.py</code> on Linux)
                 </li>
                 <li><strong>Wi-Fi OTA:</strong> once installed, update wirelessly with
@@ -1199,9 +1225,10 @@
             <h3>Tempo, Connectivity &amp; Firmware</h3>
             <dl class="spec-list">
               <div>
-                <dt>Tempo &amp; MIDI clock</dt>
-                <dd><code>40&ndash;240 BPM</code> (<code>PRESETS</code> knob or <code>ARP</code> tap tempo);
-                  <code>SEQ</code> starts/stops 24 PPQN USB-MIDI clock out to connected MIDI gear
+                <dt>Tempo &amp; MIDI control</dt>
+                <dd><code>40&ndash;240 BPM</code> (<code>PRESETS</code> knob, <code>ARP</code> tap tempo, hold
+                  <code>ARP</code> to start/stop 24 PPQN USB-MIDI clock); <code>SEQ</code> opens the 4-port USB-MIDI
+                  Controller with CC banks, <code>MULTI</code>, Hold/Layer, Program Change, and <code>FL_AUTO</code> memory
                 </dd>
               </div>
               <div>
@@ -1228,7 +1255,7 @@
     <div class="container footer-inner">
       <div class="footer-brand">
         <img src="assets/sum1-icon.svg" alt="" width="24" height="24">
-        <span>SUM-1 &middot; <span data-site-tag>v0.8.10</span> &middot; MPL-2.0</span>
+        <span>SUM-1 &middot; <span data-site-tag>v0.9.0</span> &middot; MPL-2.0</span>
       </div>
       <div class="footer-links">
         <a href="docs.html">User Documentation</a>

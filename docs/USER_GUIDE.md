@@ -6,7 +6,7 @@ Everything you need to *use* SUM-1. For wiring and flashing see
 **Contents:** [The big idea: scopes](#the-big-idea-master-or-one-input) ·
 [Screens](#screens) · [Keys and knobs](#keys-and-knobs) ·
 [Effects](#effects) · [Multi-page EDIT](#multi-page-edit-keyscale--input-strip) ·
-[Vocoder](#vocoder-lfo) ·
+[Vocoder](#vocoder-lfo) · [USB-MIDI Controller](#usb-midi-controller-seq) ·
 [Tempo / BPM and MIDI clock](#tempo-bpm-and-midi-clock) ·
 [Plugging devices in and out](#plugging-devices-in-and-out) ·
 [Settings (GLO)](#settings-glo-screen) · [Which devices work](#which-devices-work) ·
@@ -104,8 +104,8 @@ See [Settings (GLO screen)](#settings-glo-screen).
 | **REC** | Hold (~½ s): reset Master effects, trim, balance, limiter and mono | Hold (~½ s): reset that input completely |
 | **EDIT** | Cycle Master Edit (`1/3 KEY` → `2/3 EQ` → `3/3 DUCK` → exit; long-press resets active page) | Cycle Channel Edit (`1/3 KEY` → `2/3 IN` → `3/3 EQ` → exit; long-press resets active page) |
 | **PRESETS** knob | Tempo (BPM) | Tempo (BPM) |
-| **SEQ** | Start / stop the tempo clock | Same |
-| **ARP** | Tap tempo (tap twice or more) | Same |
+| **SEQ** | Toggle the **USB-MIDI Controller** screen (`MIDI` mode) | Same |
+| **ARP** | Tap: **Tap Tempo**; hold (~0.35 s): **Start / Stop** tempo clock | Same |
 | **SAVE** | Save BPM, Master, Quick Mix Scenes, and connected USB profiles to flash immediately | Same |
 | **OCT− / OCT+** | **OCT−:** FX Bypass (tap latch / hold ≥ 350 ms A-B peek); **OCT+:** Smooth Master Fade-Out/In | Same (or **Vocoder octave** `−1..+1` in `LFO` mode) |
 | **GLO** | Cycle Settings → USB Tech → Home (press twice for USB Tech) | Same |
@@ -270,15 +270,28 @@ Press **LFO** to switch the currently selected input (or first active input) int
   - **K3 (`REL`):** Envelope release / smear (`0–100%` — from crisp articulate speech to lush pad tails).
   - **K4 (`CH`):** Chord mode (`OFF`, `OCT`, `5TH`, `TRI`, `7TH`, `SS2`, `SS4`).
 
+## USB-MIDI Controller (`SEQ`)
+
+Press **SEQ** from any screen to switch into **USB-MIDI Control** mode (`LED`: off when no USB-MIDI gear is attached, faint when ready, bright when open). You can play and tweak up to four USB-MIDI devices on hub ports `P1`–`P4` without interrupting USB audio capture or mixing:
+
+- **Switch target port:** Tap **SEL** to cycle across connected MIDI ports (`P1`–`P4`), or hold **SEL** (~0.4 s) to arm **LAYER ALL** and drive every connected MIDI device together.
+- **27-key keyboard & Hold/Latch:** Play the keys in Chromatic (`CHR`) or Scale-locked (`SCL`) mode (`SCL` disables unmapped black keys and follows Song Key/Scale). Tap **PLAY** to latch **HOLD** notes on the active target—latched notes keep sounding while you hop to another port to tweak or solo over them. Tap **PLAY** again on that port to release them cleanly.
+- **3 × 4 CC banks + `MULTI` bank:** Tap **FX** to cycle `1/4 SYNTH` (`CUT`, `RES`, `ATK`, `REL`), `2/4 MOD/FX` (`MOD`, `EXP`, `REV`, `CHO`), `3/4 MIX/USR` (`VOL`, `PAN`, `SUS`, `BRT`), and `4/4 MULTI`, which lets **K1–K4** control one chosen CC on `P1`–`P4` simultaneously.
+- **Encoders in MIDI mode:** **SELECT** adjusts the active port's audio channel volume (or Master Trim if that port is MIDI-only), **ALGORITHM** dials Program Change (`0–127`, sent after a 120 ms settle debounce), **PRESETS** adjusts BPM, and **OCT− / OCT+** shifts keyboard octave (`−3..+3`).
+- **Quick Levels peek & Panic:** Hold **ENV** to turn **K1–K4** back into live `CH1–CH4` audio faders while held. Hold **REC** (~0.5 s) to send **MIDI Panic** (All Notes Off + All Sound Off + clear Hold) across all four ports.
+- **Edit routing & CC numbers (`EDIT`):** Press **EDIT** to toggle `1/2 ROUT` (Channel `1..16`, Velocity `1..127`, `CHR`/`SCL`, per-port Clock Enable) and `2/2 MAP` (assign MIDI CC# `0..127` per knob, or pick which CC slot each port exposes in `MULTI`).
+- **BBS MIDI Deck & templates:** Click **MIDI** in the top bar of BBS for a visual 4-port configurator with one-click synth templates, custom 4-character CC labels, cable/channel routing, and a clickable keyboard. Up to 16 USB-MIDI device configs auto-save in dedicated flash memory (`FL_AUTO`).
+
 ## Tempo (BPM) and MIDI clock
 
 - The tempo shown in the top bar drives `GT`, `TR`, `EC`, `CP` (`PMP`), and `ST`.
 - Turn **PRESETS** (40–240 BPM; faster turns move faster) or tap **ARP** to
   tap a tempo.
-- **SEQ** starts/stops the clock. While the clock is *on* (GLO → **MIDI CLK**),
-  SUM-1 sends standard **USB-MIDI clock** to every connected device that
-  understands MIDI. Devices without MIDI (microphones, webcams…) are ignored
-  automatically.
+- Hold **ARP** (~0.35 s) to start/stop the clock (`ARP` LED blinks on the beat
+  when running). While the clock is *on* (GLO → **MIDI CLK**),
+  SUM-1 sends standard **USB-MIDI clock** to connected MIDI devices whose
+  per-port clock toggle (`MIDI EDIT 1/2`) is enabled. Devices without MIDI
+  (microphones, webcams…) are ignored automatically.
 - The other device must be set to follow external USB clock. For another FM-1
   running Sloop: **GLO → SYSTEM → SYNC = USB**. It will lock on within about a
   second (Sloop smooths its tempo display, so it may lag a bit).
@@ -306,7 +319,10 @@ Press **LFO** to switch the currently selected input (or first active input) int
   enable/disable preference, and up to **16 remembered USB devices** (each
   device's **volume**, **pan**, **mute**, **solo**, **input strip**
   `PRE`/`IN`/`PHS`/`LC`, **3-band EQ**, **per-channel key override**, **16 effects**, and
-  **vocoder** `CAR`/`FMT`/`REL`/`CH`/`MIX`/`OCT` settings).
+  **vocoder** `CAR`/`FMT`/`REL`/`CH`/`MIX`/`OCT` settings), plus up to
+  **16 USB-MIDI controller profiles** (`CH`, `Cable`, velocity, octave, keymap,
+  per-port clock toggle, Program Change, `MULTI` slot, and custom CC#/labels
+  in dedicated flash `FL_AUTO`).
   Other global setup options (**USB ROLE**, **USB POLL**, **WIFI**, **DAC OUT**,
   **MIDI CLK**) intentionally reset to their boot defaults on power-up.
 - **How saving works:** settings save only when you press **SAVE** (from any

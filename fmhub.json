@@ -1,5 +1,5 @@
 {
-  "what": "4-channel USB audio mixer firmware with 3-band EQ, per-channel & master FX (Vocoder, Auto-Tune, Choir, Anti-Feedback, reverb, dub echo, ducker), Quick Mix scenes, chromatic tuner, USB-MIDI clock sync, plus a self-hosted browser companion over USB Ethernet, Wi-Fi, or WebMIDI.",
+  "what": "4-channel USB audio mixer & 4-port USB-MIDI controller firmware with 3-band EQ, per-channel & master FX (Vocoder, Auto-Tune, Choir, Anti-Feedback, reverb, dub echo, ducker), Quick Mix scenes, chromatic tuner, CC banks/MULTI/Hold/Layer, clock sync, plus a self-hosted browser companion over USB Ethernet, Wi-Fi, WebMIDI, or BLE-MIDI.",
   "kinds": [
     "other"
   ],
