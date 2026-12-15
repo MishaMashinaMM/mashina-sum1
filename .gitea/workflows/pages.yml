@@ -39,45 +39,51 @@ jobs:
               with urllib.request.urlopen(req, timeout=15) as r:
                   return json.loads(r.read().decode("utf-8"))
 
-          urls = []
+          sources = []
           srv = os.environ.get("SERVER_URL", "").rstrip("/")
           repo = os.environ.get("REPO", "")
           tok = os.environ.get("GITEA_TOKEN", "")
           if srv and repo:
-              urls.append((f"{srv}/api/v1/repos/{repo}/releases/latest", tok))
-          urls.append(("https://api.github.com/repos/grownseed/sum-1/releases/latest", ""))
+              sources.append((f"{srv}/api/v1/repos/{repo}/releases/latest", tok))
+          sources.append(("https://api.github.com/repos/grownseed/sum-1/releases/latest", ""))
 
-          rel = None
-          for u, t in urls:
+          tmp_fwsc = "/tmp/sum1-latest.fwsc"
+          staged_tag = None
+          for api_url, token in sources:
               try:
-                  rel = fetch_json(u, t)
-                  if rel and rel.get("tag_name"):
-                      break
+                  rel = fetch_json(api_url, token)
+                  tag = rel.get("tag_name") if rel else None
+                  if not tag:
+                      continue
+                  assets = rel.get("assets") or []
+                  fw = next(
+                      (a for a in assets if str(a.get("name", "")).startswith("sum1-") and str(a.get("name", "")).endswith(".fwsc")),
+                      None,
+                  )
+                  dl_url = fw.get("browser_download_url") if fw else None
+                  if not dl_url:
+                      print(f"Release {tag} from {api_url} has no .fwsc asset")
+                      continue
+                  dl_req = urllib.request.Request(dl_url, headers={"User-Agent": "sum1-pages"})
+                  if token and srv and dl_url.startswith(srv):
+                      dl_req.add_header("Authorization", f"token {token}")
+                  with urllib.request.urlopen(dl_req, timeout=30) as r:
+                      data = r.read()
+                  if len(data) <= 4096:
+                      print(f"Downloaded .fwsc from {dl_url} too small ({len(data)} B)")
+                      continue
+                  with open(tmp_fwsc, "wb") as f:
+                      f.write(data)
+                  staged_tag = tag
+                  break
               except Exception as exc:
-                  print(f"Release lookup failed for {u}: {exc}")
+                  print(f"Release fetch failed for {api_url}: {exc}")
 
-          if not rel or not rel.get("tag_name"):
+          if not staged_tag:
               print("WARNING: Could not fetch latest release; keeping committed site/firmware/.")
               raise SystemExit(0)
 
-          tag = rel["tag_name"]
-          assets = rel.get("assets") or []
-          fw = next(
-              (a for a in assets if str(a.get("name", "")).startswith("sum1-") and str(a.get("name", "")).endswith(".fwsc")),
-              None,
-          )
-          if not fw or not fw.get("browser_download_url"):
-              print(f"WARNING: Release {tag} has no .fwsc asset; keeping committed site/firmware/.")
-              raise SystemExit(0)
-
-          tmp_fwsc = "/tmp/sum1-latest.fwsc"
-          dl_req = urllib.request.Request(fw["browser_download_url"], headers={"User-Agent": "sum1-pages"})
-          if tok and srv and fw["browser_download_url"].startswith(srv):
-              dl_req.add_header("Authorization", f"token {tok}")
-          with urllib.request.urlopen(dl_req, timeout=30) as r, open(tmp_fwsc, "wb") as f:
-              f.write(r.read())
-
-          env = dict(os.environ, SUM1_VERSION=tag.lstrip("v"))
+          env = dict(os.environ, SUM1_VERSION=staged_tag.lstrip("v"))
           subprocess.run(["python3", "scripts/gen_site_assets.py", "--firmware-only", "--fwsc", tmp_fwsc], check=True, env=env)
           PY
 
