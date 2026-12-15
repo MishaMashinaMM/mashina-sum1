@@ -1353,13 +1353,23 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1620u, &act);
     assert(act.toggle_midi_clk == 1u);
 
-    /* Render all 3 screens + verify Bluetooth icon states (OFF / ADV / CONNECTED) */
+    /* Render all 3 screens + verify GLO HUD banner & Bluetooth icon states (OFF / ADV / CONNECTED) */
     sys.ble_enabled   = 1u;
     sys.ble_connected = 0u;
     sys.ble_name      = "SUM-1 A1B2";
     sys.ncm_ready     = 1u;
-    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1700u); /* GLO */
+    s1_ui_hud(&ui, "SAVED", 1690u);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1700u); /* GLO with active HUD */
     assert(fb[2 * S1_FB_W + 2] != 0u);
+    {
+        bool found_amber_hud = false;
+        for (int x = 90; x < 150 && !found_amber_hud; x++) {
+            for (int y = 221; y <= 227; y++) {
+                if (fb[y * S1_FB_W + x] == s1_rgb(255, 184, 77)) { found_amber_hud = true; break; }
+            }
+        }
+        assert(found_amber_hud);
+    }
 
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_HOME);
@@ -1367,9 +1377,36 @@ static void test_ui_controls_leds_and_screens(void) {
     assert(ui.screen == S1_SCR_MIXER);
     sys.ble_enabled   = 0u;
     sys.ble_connected = 0u;
-    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1750u); /* MIXER: BT off */
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1750u); /* MIXER: BT off + dirty dot */
     assert(fb[10 * S1_FB_W + 10] != 0u);
+    assert(fb[6 * S1_FB_W + 35] == s1_rgb(255, 184, 77));
     assert(fb[6 * S1_FB_W + 157] == s1_rgb(72, 86, 94));
+
+    /* Verify solo dimming, bypassed FX tag dimming, and Master/Ch hidden-state badges */
+    mix.ch[0].solo = 1u;
+    mix.ch[1].solo = 0u;
+    mix.ch[0].fx_bypass = 1u;
+    mix.ch[0].fx[S1_FX_LPF].p[0] = 128u;
+    mix.ch[0].eq.low_db = 3;
+    mix.ch[0].in_cfg.low_cut = 1u;
+    mix.master_mono = 1u;
+    mix.master_lim = 64u;
+    mix.master_eq.hi_db = 2;
+    ui.selected_ch = 0;
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1755u);
+    assert(fb[103 * S1_FB_W + 6] == s1_rgb(30, 38, 44)); /* CH2 dimmed border */
+    assert(fb[90 * S1_FB_W + 9] == s1_rgb(108, 86, 46)); /* CH1 bypassed LP tag dimmed */
+    assert(fb[26 * S1_FB_W + 90] != s1_rgb(8, 12, 16));   /* Master badges drawn */
+    mix.ch[0].solo = 0u;
+    mix.ch[0].fx_bypass = 0u;
+    mix.ch[0].fx[S1_FX_LPF].p[0] = 0u;
+    mix.ch[0].eq.low_db = 0;
+    mix.ch[0].in_cfg.low_cut = 0u;
+    mix.master_mono = 0u;
+    mix.master_lim = 0u;
+    mix.master_eq.hi_db = 0;
+    ui.selected_ch = -1;
+
     sys.ble_enabled   = 1u;
     sys.ble_connected = 0u;
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1760u); /* MIXER: BT advertising */
@@ -3935,9 +3972,16 @@ static void test_store_scene_persistence_and_tuner(void) {
     assert(mpkt[26] == 1u && mpkt[27] == 1u && mpkt[28] == 69u);
     assert((int8_t)mpkt[29] >= -5 && (int8_t)mpkt[29] <= 5);
 
-    /* UI strip renders dry TUNER A4 readout without error */
+    /* UI strip renders dry TUNER A4 readout + visual pitch needle bar */
     static uint16_t fb[320 * 240];
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 120u);
+    {
+        bool found_needle = false;
+        for (int x = 64; x < 108; x++) {
+            if (fb[214 * S1_FB_W + x] == s1_rgb(40, 220, 175)) { found_needle = true; break; }
+        }
+        assert(found_needle);
+    }
 
     /* Silent tuning: mute CH1, let gain slew settle to 0, reset voiced, feed A4 again */
     mix.ch[0].mute = 1u;
