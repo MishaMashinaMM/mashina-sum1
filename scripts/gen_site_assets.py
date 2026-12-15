@@ -165,27 +165,26 @@ DEMO_BOOTSTRAP_JS = r"""
     updateTunerDisplay();
 
     if (view === 'vocoder') {
-      const keys = $('voc-keys-2')?.querySelectorAll('.voc-key');
-      if (keys && keys.length >= 9) {
-        [4, 6, 8].forEach((idx) => keys[idx].classList.add('down'));
-      }
       updateVocNotesDisplay(2);
     }
 
-    const paintNow = (fillId, holdId, val, holdVal) => {
+    const paintNow = (fillId, holdId, cFillId, val, holdVal) => {
       const f = $(fillId);
       const h = $(holdId);
+      const cf = $(cFillId);
       const pct = Math.min(100, (val * 100) / 255);
       const hpct = Math.min(100, (holdVal * 100) / 255);
-      if (f) f.style.clipPath = `inset(0 ${(100 - pct).toFixed(1)}% 0 0)`;
+      const clip = `inset(0 ${(100 - pct).toFixed(1)}% 0 0)`;
+      if (f) f.style.clipPath = clip;
+      if (cf) cf.style.clipPath = clip;
       if (h) h.style.left = `${hpct.toFixed(1)}%`;
     };
     for (let i = 0; i < 4; i++) {
-      paintNow(`m-ch-${i}-l`, `mh-ch-${i}-l`, dispPeaks.chL[i], dispPeaks.chHoldL[i]);
-      paintNow(`m-ch-${i}-r`, `mh-ch-${i}-r`, dispPeaks.chR[i], dispPeaks.chHoldR[i]);
+      paintNow(`m-ch-${i}-l`, `mh-ch-${i}-l`, `cm-ch-${i}-l`, dispPeaks.chL[i], dispPeaks.chHoldL[i]);
+      paintNow(`m-ch-${i}-r`, `mh-ch-${i}-r`, `cm-ch-${i}-r`, dispPeaks.chR[i], dispPeaks.chHoldR[i]);
     }
-    paintNow('m-mst-l', 'mh-mst-l', dispPeaks.mstL, dispPeaks.mstHoldL);
-    paintNow('m-mst-r', 'mh-mst-r', dispPeaks.mstR, dispPeaks.mstHoldR);
+    paintNow('m-mst-l', 'mh-mst-l', 'cm-mst-l', dispPeaks.mstL, dispPeaks.mstHoldL);
+    paintNow('m-mst-r', 'mh-mst-r', 'cm-mst-r', dispPeaks.mstR, dispPeaks.mstHoldR);
   }
 
   if (document.readyState === 'loading') {
@@ -252,7 +251,7 @@ def build_bbs_demo_html(version: str) -> str:
     with open(os.path.join(ROOT, "bbs", "index.html"), "r", encoding="utf-8") as f:
         html = f.read()
     html = re.sub(
-        r"(SUM-1 Browser-Based Sister\s*·\s*)v[0-9A-Za-z._-]+",
+        r"((?:SUM-1 Browser-Based Sister|BBS)\s*·\s*)v[0-9A-Za-z._-]+",
         rf"\1v{version}",
         html,
         count=1,

@@ -455,7 +455,7 @@ def main() -> int:
     version = detect_version()
     with open(os.path.join(BBS_DIR, "index.html"), "r", encoding="utf-8") as f:
         html = minify_html_chrome(f.read())
-    html = re.sub(r"(SUM-1 Browser-Based Sister\s*·\s*)v[0-9A-Za-z._-]+", rf"\1v{version}", html, count=1)
+    html = re.sub(r"((?:SUM-1 Browser-Based Sister|BBS)\s*·\s*)v[0-9A-Za-z._-]+", rf"\1v{version}", html, count=1)
 
     if os.path.exists(DOCS_MD):
         with open(DOCS_MD, "r", encoding="utf-8") as f:

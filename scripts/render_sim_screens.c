@@ -59,6 +59,10 @@ static void init_demo_state(s1_mixer_t *mix, s1_sched_t *sched, s1_ui_t *ui, s1_
     mix->ch[0].peak_r      = 19800u;
     mix->ch[0].peak_hold_l = 25200u;
     mix->ch[0].peak_hold_r = 23800u;
+    mix->ch[0].eq.low_db   = 2;
+    mix->ch[0].eq.mid_db   = -1;
+    mix->ch[0].eq.hi_db    = 3;
+    mix->ch[0].eq.mid_frq  = 96u;
     mix->ch[0].fx[S1_FX_ECHO].p[0]   = 110u;
     mix->ch[0].fx[S1_FX_REVERB].p[0] = 95u;
 
@@ -92,6 +96,9 @@ static void init_demo_state(s1_mixer_t *mix, s1_sched_t *sched, s1_ui_t *ui, s1_
     mix->ch[2].peak_r      = 16400u;
     mix->ch[2].peak_hold_l = 20400u;
     mix->ch[2].peak_hold_r = 20400u;
+    mix->ch[2].in_cfg.in_mode  = S1_IN_MONO;
+    mix->ch[2].in_cfg.low_cut  = 1u;
+    mix->ch[2].in_cfg.pre_db   = 6;
     mix->ch[2].fx[S1_FX_AFB].p[0]    = 150u;
     mix->ch[2].fx[S1_FX_TUNE].p[0]   = 192u;
     mix->ch[2].fx[S1_FX_TUNE].p[1]   = 46u;
@@ -112,6 +119,7 @@ static void init_demo_state(s1_mixer_t *mix, s1_sched_t *sched, s1_ui_t *ui, s1_
     mix->song_root   = 0u; /* C */
     mix->song_scale  = 1u; /* MAJ */
     mix->master_vol  = 218u;
+    mix->master_lim  = 90u;
     mix->master_peak_l = 24200u;
     mix->master_peak_r = 23100u;
     mix->master_hold_l = 27800u;
