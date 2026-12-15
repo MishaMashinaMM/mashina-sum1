@@ -421,6 +421,11 @@ def stamp_site_version(manifest: dict, site_dir: str = SITE_DIR) -> None:
             rf"\g<1>{sha}\g<2>",
             s,
         )
+        s = re.sub(
+            r"(assets/(?:screenshots/[A-Za-z0-9._-]+|og-card)\.png)(?:\?v=[0-9A-Za-z._-]+)?",
+            rf"\g<1>?v={tag}",
+            s,
+        )
         with open(idx_path, "w", encoding="utf-8") as f:
             f.write(s)
 
@@ -429,6 +434,11 @@ def stamp_site_version(manifest: dict, site_dir: str = SITE_DIR) -> None:
         with open(docs_path, "r", encoding="utf-8") as f:
             s = f.read()
         s = re.sub(r"(<span data-site-tag>)v[0-9A-Za-z._-]+(</span>)", rf"\g<1>{tag}\g<2>", s)
+        s = re.sub(
+            r"(assets/(?:screenshots/[A-Za-z0-9._-]+|og-card)\.png)(?:\?v=[0-9A-Za-z._-]+)?",
+            rf"\g<1>?v={tag}",
+            s,
+        )
         with open(docs_path, "w", encoding="utf-8") as f:
             f.write(s)
 
