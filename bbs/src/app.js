@@ -171,6 +171,9 @@ function applyRemoteParam(d) {
       syncMasterStripDom();
       renderHeaderState();
       syncBusCollapseDom(SCOPE.MASTER);
+      if (p === P_STRIP.MST_ROOT || p === P_STRIP.MST_SCALE) {
+        for (let k = 0; k < 4; k++) syncEffectiveKeyPills(k);
+      }
     }
   } else if (g === PARAM_GROUP.IN && sc >= 0 && sc < 4) {
     const ch = state.ch[sc];
@@ -209,6 +212,7 @@ function applyRemoteParam(d) {
       syncChannelStripDom(k);
       renderChannelVocoder(k);
     }
+    syncEffectiveKeyPills(sc);
     syncBusCollapseDom(sc);
   } else if (g === PARAM_GROUP.EQ) {
     const eq = sc === SCOPE.MASTER ? state.master.eq : (sc >= 0 && sc < 4 ? state.ch[sc].eq : null);
@@ -508,18 +512,19 @@ function buildChannelStrips() {
         <div class="in-cell"><label for="eq-hi-m">EQ High <b id="eq-hi-val-m">0dB</b></label><input id="eq-hi-m" type="range" min="-12" max="12" value="0"></div>
       </div>
 
-      <div class="bus-eq-row">
+      <div class="bus-eq-row duck-row" id="mst-duck-row">
         <div class="in-cell"><label for="dk-src">Talkover Ducker</label><select id="dk-src"><option value="0">OFF</option><option value="1">CH1</option><option value="2">CH2</option><option value="3">CH3</option><option value="4">CH4</option></select></div>
-        <div class="in-cell"><label for="dk-dep">Depth <b id="dk-dep-val">-12dB</b></label><input id="dk-dep" type="range" min="0" max="255" value="128"></div>
-        <div class="in-cell"><label for="dk-thr">Thresh <b id="dk-thr-val">38%</b></label><input id="dk-thr" type="range" min="0" max="255" value="96"></div>
-        <div class="in-cell"><label for="dk-rel">Release <b id="dk-rel-val">596ms</b></label><input id="dk-rel" type="range" min="0" max="255" value="96"></div>
+        <div class="in-cell duck-param"><label for="dk-dep">Depth <b id="dk-dep-val">-12dB</b></label><input id="dk-dep" type="range" min="0" max="255" value="128"></div>
+        <div class="in-cell duck-param"><label for="dk-thr">Thresh <b id="dk-thr-val">38%</b></label><input id="dk-thr" type="range" min="0" max="255" value="96"></div>
+        <div class="in-cell duck-param"><label for="dk-rel">Release <b id="dk-rel-val">596ms</b></label><input id="dk-rel" type="range" min="0" max="255" value="96"></div>
       </div>
 
-      <div class="bus-fx-section">
+      <div class="bus-fx-section" id="fx-sec-m">
         <div class="bus-fx-toolbar">
           <div class="row">
             <span class="bus-fx-lbl">Master Effects</span>
             <span id="fx-cnt-m" class="pill">0 active</span>
+            <span id="fx-byp-pill-m" class="pill warn hidden">BYPASSED</span>
           </div>
           <div class="row">
             <button id="fx-all-m" class="mini-btn">Show All (13)</button>
@@ -602,6 +607,13 @@ function buildChannelStrips() {
               <button id="ch-phase-${i}" class="chip-btn" title="Invert input polarity">Phase [PHS]: NRM</button>
               <button id="ch-lc-${i}" class="chip-btn" title="Input High-Pass Low-Cut">Low-Cut [LC]: OFF</button>
               <button id="ch-keyovr-${i}" class="chip-btn" title="Key link: GLB follows Song Key, CH overrides">Key Link [KEY]: GLB</button>
+              <select id="ch-root-${i}" class="in-sel hidden" title="Channel Root Key"></select>
+              <select id="ch-scale-${i}" class="in-sel hidden" title="Channel Scale"></select>
+              <select id="ch-rng-${i}" class="in-sel" title="Vocal Pitch / Vocoder Octave Range">
+                <option value="-1">Rng: BAS</option>
+                <option value="0" selected>Rng: ALT</option>
+                <option value="1">Rng: SOP</option>
+              </select>
             </div>
           </div>
         </div>
@@ -615,11 +627,12 @@ function buildChannelStrips() {
           <div class="in-cell"><label for="eq-hi-${i}">EQ High <b id="eq-hi-val-${i}">0dB</b></label><input id="eq-hi-${i}" type="range" min="-12" max="12" value="0"></div>
         </div>
 
-        <div class="bus-fx-section">
+        <div class="bus-fx-section" id="fx-sec-${i}">
           <div class="bus-fx-toolbar">
             <div class="row">
               <span class="bus-fx-lbl">Channel Effects</span>
               <span id="fx-cnt-${i}" class="pill">0 active</span>
+              <span id="fx-byp-pill-${i}" class="pill warn hidden">BYPASSED</span>
             </div>
             <div class="row">
               <button id="fx-all-${i}" class="mini-btn">Show All (16)</button>
@@ -676,7 +689,7 @@ function buildFxPills(scope, count) {
   syncFxPillsDom(scope);
 }
 
-function wireRangeDrag(el, key, onVal) {
+function wireRangeDrag(el, key, onVal, defaultVal = undefined) {
   el.addEventListener('pointerdown', () => { draggingKey = key; });
   const endDrag = () => {
     if (draggingKey === key) {
@@ -687,38 +700,86 @@ function wireRangeDrag(el, key, onVal) {
   el.addEventListener('pointerup', endDrag);
   el.addEventListener('change', endDrag);
   el.addEventListener('input', () => onVal(Number(el.value), false));
+  if (defaultVal !== undefined) {
+    el.addEventListener('dblclick', () => {
+      el.value = String(defaultVal);
+      onVal(defaultVal, true);
+    });
+  }
+}
+
+function wireConfirmAction(btn, onConfirm, confirmText = 'Confirm?') {
+  if (!btn) return;
+  const origText = btn.textContent;
+  let armed = false;
+  let timer = null;
+  const disarm = () => {
+    armed = false;
+    clearTimeout(timer);
+    timer = null;
+    btn.textContent = origText;
+    btn.classList.remove('confirm-danger');
+  };
+  btn.onclick = () => {
+    if (!armed) {
+      armed = true;
+      btn.textContent = confirmText;
+      btn.classList.add('confirm-danger');
+      timer = setTimeout(disarm, 2500);
+      return;
+    }
+    disarm();
+    onConfirm();
+  };
+}
+
+function formatEffectiveKeyPill(ch, fxId) {
+  const voc = state.ch[ch].voc;
+  const r = VOC_ROOTS[voc.keyOvr ? voc.root : state.master.songRoot] || 'C';
+  const s = VOC_SCALES[voc.keyOvr ? voc.scale : state.master.songScale] || 'MAJ';
+  if (fxId === 13) {
+    const rng = voc.octave < 0 ? 'BAS' : (voc.octave > 0 ? 'SOP' : 'ALT');
+    return `${r} ${s} · ${rng}`;
+  }
+  return `${r} ${s}`;
+}
+
+function syncEffectiveKeyPills(ch) {
+  const tn = $(`fx-key-pill-${ch}-13`);
+  if (tn) tn.textContent = formatEffectiveKeyPill(ch, 13);
+  const cho = $(`fx-key-pill-${ch}-14`);
+  if (cho) cho.textContent = formatEffectiveKeyPill(ch, 14);
 }
 
 function wireChannelControls(ch) {
   const c = state.ch[ch];
+  const fillSelect = (sel, arr) => {
+    if (!sel) return;
+    sel.innerHTML = arr.map((lbl, idx) => `<option value="${idx}">${lbl}</option>`).join('');
+  };
+  fillSelect($(`ch-root-${ch}`), VOC_ROOTS);
+  fillSelect($(`ch-scale-${ch}`), VOC_SCALES);
+
   wireRangeDrag($(`ch-lvl-${ch}`), `lvl-${ch}`, (val, fin) => {
     c.level = val;
     $(`ch-lvl-val-${ch}`).textContent = `${Math.floor((val * 100 + 100) / 200)}%`;
     markDirtyLocal();
     sendParamThrottled(`lvl-${ch}`, ch, PARAM_GROUP.STRIP, 0, P_STRIP.LEVEL, val, fin);
-  });
+  }, 200);
 
-  const panEl = $(`ch-pan-${ch}`);
-  wireRangeDrag(panEl, `pan-${ch}`, (val, fin) => {
+  wireRangeDrag($(`ch-pan-${ch}`), `pan-${ch}`, (val, fin) => {
     c.pan = val;
     $(`ch-pan-val-${ch}`).textContent = formatPan(val);
     markDirtyLocal();
     sendParamThrottled(`pan-${ch}`, ch, PARAM_GROUP.STRIP, 0, P_STRIP.PAN, val, fin);
-  });
-  panEl.addEventListener('dblclick', () => {
-    c.pan = 0;
-    panEl.value = 0;
-    $(`ch-pan-val-${ch}`).textContent = 'C';
-    markDirtyLocal();
-    transport.sendParam(ch, PARAM_GROUP.STRIP, 0, P_STRIP.PAN, 0);
-  });
+  }, 0);
 
   wireRangeDrag($(`ch-pre-${ch}`), `pre-${ch}`, (val, fin) => {
     c.preDb = val;
     $(`ch-pre-val-${ch}`).textContent = `${val > 0 ? '+' : ''}${val}dB`;
     markDirtyLocal();
     sendParamThrottled(`pre-${ch}`, ch, PARAM_GROUP.IN, 0, P_IN.PRE_DB, val, fin);
-  });
+  }, 0);
 
   $(`ch-mute-${ch}`).onclick = () => {
     c.mute = !c.mute;
@@ -749,11 +810,13 @@ function wireChannelControls(ch) {
     syncChannelBadgesOnly(ch);
     transport.sendParam(ch, PARAM_GROUP.STRIP, 0, P_STRIP.FX_BYP, c.fxBypass ? 1 : 0);
   };
-  $(`ch-rst-${ch}`).onclick = () => {
+  wireConfirmAction($(`ch-rst-${ch}`), () => {
     const def = createDefaultState().ch[0];
     def.active = c.active;
     def.srcRate = c.srcRate;
     def.srcChannels = c.srcChannels;
+    def.srcSubframe = c.srcSubframe;
+    def.hubPort = c.hubPort;
     state.ch[ch] = def;
     busOpenFx[ch].clear();
     if (state.vocCh === ch) state.vocCh = -1;
@@ -765,7 +828,7 @@ function wireChannelControls(ch) {
     syncBusCollapseDom(ch);
     transport.sendParam(ch, PARAM_GROUP.ACTION, 0, P_ACT.RESET_BUS, 0);
     showToast(`CH${ch + 1} reset`);
-  };
+  });
   $(`ch-inmode-${ch}`).onclick = () => {
     c.inMode = (c.inMode + 1) % 4;
     markDirtyLocal();
@@ -789,7 +852,29 @@ function wireChannelControls(ch) {
     markDirtyLocal();
     syncChannelStripDom(ch);
     renderChannelVocoder(ch);
+    syncEffectiveKeyPills(ch);
     transport.sendParam(ch, PARAM_GROUP.VOC, 0, P_VOC.KEY_OVR, c.voc.keyOvr ? 1 : 0);
+  };
+  $(`ch-root-${ch}`).onchange = (e) => {
+    c.voc.root = Number(e.target.value);
+    markDirtyLocal();
+    renderChannelVocoder(ch);
+    syncEffectiveKeyPills(ch);
+    transport.sendParam(ch, PARAM_GROUP.VOC, 0, P_VOC.ROOT, c.voc.root);
+  };
+  $(`ch-scale-${ch}`).onchange = (e) => {
+    c.voc.scale = Number(e.target.value);
+    markDirtyLocal();
+    renderChannelVocoder(ch);
+    syncEffectiveKeyPills(ch);
+    transport.sendParam(ch, PARAM_GROUP.VOC, 0, P_VOC.SCALE, c.voc.scale);
+  };
+  $(`ch-rng-${ch}`).onchange = (e) => {
+    c.voc.octave = Number(e.target.value);
+    markDirtyLocal();
+    renderChannelVocoder(ch);
+    syncEffectiveKeyPills(ch);
+    transport.sendParam(ch, PARAM_GROUP.VOC, 0, P_VOC.OCTAVE, c.voc.octave);
   };
 
   wireRangeDrag($(`eq-lo-${ch}`), `eq-lo-${ch}`, (val, fin) => {
@@ -797,25 +882,25 @@ function wireChannelControls(ch) {
     $(`eq-lo-val-${ch}`).textContent = `${val > 0 ? '+' : ''}${val}dB`;
     markDirtyLocal();
     sendParamThrottled(`eq-lo-${ch}`, ch, PARAM_GROUP.EQ, 0, P_EQ.LOW, val, fin);
-  });
+  }, 0);
   wireRangeDrag($(`eq-md-${ch}`), `eq-md-${ch}`, (val, fin) => {
     c.eq.mid = val;
     $(`eq-md-val-${ch}`).textContent = `${val > 0 ? '+' : ''}${val}dB`;
     markDirtyLocal();
     sendParamThrottled(`eq-md-${ch}`, ch, PARAM_GROUP.EQ, 0, P_EQ.MID, val, fin);
-  });
+  }, 0);
   wireRangeDrag($(`eq-fq-${ch}`), `eq-fq-${ch}`, (val, fin) => {
     c.eq.frq = val;
     $(`eq-fq-val-${ch}`).textContent = formatEqFrq(val);
     markDirtyLocal();
     sendParamThrottled(`eq-fq-${ch}`, ch, PARAM_GROUP.EQ, 0, P_EQ.FRQ, val, fin);
-  });
+  }, 128);
   wireRangeDrag($(`eq-hi-${ch}`), `eq-hi-${ch}`, (val, fin) => {
     c.eq.hi = val;
     $(`eq-hi-val-${ch}`).textContent = `${val > 0 ? '+' : ''}${val}dB`;
     markDirtyLocal();
     sendParamThrottled(`eq-hi-${ch}`, ch, PARAM_GROUP.EQ, 0, P_EQ.HI, val, fin);
-  });
+  }, 0);
 
   $(`fx-all-${ch}`).onclick = () => {
     busShowAllFx[ch] = !busShowAllFx[ch];
@@ -823,7 +908,7 @@ function wireChannelControls(ch) {
     $(`fx-all-${ch}`).textContent = busShowAllFx[ch] ? 'Active Only' : 'Show All (16)';
     renderBusFxCards(ch);
   };
-  $(`fx-rst-${ch}`).onclick = () => {
+  wireConfirmAction($(`fx-rst-${ch}`), () => {
     for (let f = 0; f < 16; f++) {
       state.ch[ch].fx[f] = [...FX_META[f].defaults];
       transport.sendParam(ch, PARAM_GROUP.ACTION, f, P_ACT.RESET_FX, 0);
@@ -834,7 +919,7 @@ function wireChannelControls(ch) {
     renderBusFxCards(ch);
     syncBusCollapseDom(ch);
     showToast(`CH${ch + 1} effects reset`);
-  };
+  });
 }
 
 function wireMasterControls() {
@@ -844,65 +929,58 @@ function wireMasterControls() {
     $('mst-vol-val').textContent = `${Math.floor((val * 100 + 127) / 255)}%`;
     markDirtyLocal();
     sendParamThrottled('mst-vol', SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.LEVEL, val, fin);
-  });
+  }, 200);
 
-  const panEl = $('mst-pan');
-  wireRangeDrag(panEl, 'mst-pan', (val, fin) => {
+  wireRangeDrag($('mst-pan'), 'mst-pan', (val, fin) => {
     m.pan = val;
     $('mst-pan-val').textContent = formatPan(val);
     markDirtyLocal();
     sendParamThrottled('mst-pan', SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.PAN, val, fin);
-  });
-  panEl.addEventListener('dblclick', () => {
-    m.pan = 0;
-    panEl.value = 0;
-    $('mst-pan-val').textContent = 'C';
-    markDirtyLocal();
-    transport.sendParam(SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.PAN, 0);
-  });
+  }, 0);
 
   wireRangeDrag($('mst-trim'), 'mst-trim', (val, fin) => {
     m.trim = val;
     $('mst-trim-val').textContent = `${Math.floor((val * 100 + 100) / 200)}%`;
     markDirtyLocal();
     sendParamThrottled('mst-trim', SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_TRIM, val, fin);
-  });
+  }, 200);
 
   wireRangeDrag($('mst-lim'), 'mst-lim', (val, fin) => {
     m.lim = val;
     $('mst-lim-val').textContent = `${Math.floor((val * 100 + 127) / 255)}%`;
     markDirtyLocal();
     sendParamThrottled('mst-lim', SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_LIM, val, fin);
-  });
+  }, 0);
 
   wireRangeDrag($('eq-lo-m'), 'eq-lo--1', (val, fin) => {
     m.eq.low = val;
     $('eq-lo-val-m').textContent = `${val > 0 ? '+' : ''}${val}dB`;
     markDirtyLocal();
     sendParamThrottled('eq-lo--1', SCOPE.MASTER, PARAM_GROUP.EQ, 0, P_EQ.LOW, val, fin);
-  });
+  }, 0);
   wireRangeDrag($('eq-md-m'), 'eq-md--1', (val, fin) => {
     m.eq.mid = val;
     $('eq-md-val-m').textContent = `${val > 0 ? '+' : ''}${val}dB`;
     markDirtyLocal();
     sendParamThrottled('eq-md--1', SCOPE.MASTER, PARAM_GROUP.EQ, 0, P_EQ.MID, val, fin);
-  });
+  }, 0);
   wireRangeDrag($('eq-fq-m'), 'eq-fq--1', (val, fin) => {
     m.eq.frq = val;
     $('eq-fq-val-m').textContent = formatEqFrq(val);
     markDirtyLocal();
     sendParamThrottled('eq-fq--1', SCOPE.MASTER, PARAM_GROUP.EQ, 0, P_EQ.FRQ, val, fin);
-  });
+  }, 128);
   wireRangeDrag($('eq-hi-m'), 'eq-hi--1', (val, fin) => {
     m.eq.hi = val;
     $('eq-hi-val-m').textContent = `${val > 0 ? '+' : ''}${val}dB`;
     markDirtyLocal();
     sendParamThrottled('eq-hi--1', SCOPE.MASTER, PARAM_GROUP.EQ, 0, P_EQ.HI, val, fin);
-  });
+  }, 0);
 
   $('dk-src').onchange = (e) => {
     m.duck.src = Number(e.target.value);
     markDirtyLocal();
+    syncMasterStripDom();
     transport.sendParam(SCOPE.MASTER, PARAM_GROUP.DUCK, 0, P_DUCK.SRC, m.duck.src);
   };
   wireRangeDrag($('dk-dep'), 'dk-dep', (val, fin) => {
@@ -911,19 +989,19 @@ function wireMasterControls() {
     $('dk-dep-val').textContent = db ? `-${db}dB` : '0dB';
     markDirtyLocal();
     sendParamThrottled('dk-dep', SCOPE.MASTER, PARAM_GROUP.DUCK, 0, P_DUCK.DEP, val, fin);
-  });
+  }, 128);
   wireRangeDrag($('dk-thr'), 'dk-thr', (val, fin) => {
     m.duck.thr = val;
     $('dk-thr-val').textContent = `${Math.floor((val * 100 + 127) / 255)}%`;
     markDirtyLocal();
     sendParamThrottled('dk-thr', SCOPE.MASTER, PARAM_GROUP.DUCK, 0, P_DUCK.THR, val, fin);
-  });
+  }, 96);
   wireRangeDrag($('dk-rel'), 'dk-rel', (val, fin) => {
     m.duck.rel = val;
     $('dk-rel-val').textContent = formatDuckRel(val);
     markDirtyLocal();
     sendParamThrottled('dk-rel', SCOPE.MASTER, PARAM_GROUP.DUCK, 0, P_DUCK.REL, val, fin);
-  });
+  }, 96);
 
   $('mst-mute').onclick = () => {
     m.mute = !m.mute;
@@ -954,7 +1032,7 @@ function wireMasterControls() {
     syncMasterBadgesOnly();
     transport.sendParam(SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_FADE, m.fadeOut ? 1 : 0);
   };
-  $('mst-rst').onclick = () => {
+  wireConfirmAction($('mst-rst'), () => {
     state.master = createDefaultState().master;
     busOpenFx[4].clear();
     markDirtyLocal();
@@ -962,10 +1040,11 @@ function wireMasterControls() {
     syncFxPillsDom(SCOPE.MASTER);
     renderBusFxCards(SCOPE.MASTER);
     renderHeaderState();
+    for (let k = 0; k < 4; k++) syncEffectiveKeyPills(k);
     syncBusCollapseDom(SCOPE.MASTER);
     transport.sendParam(SCOPE.MASTER, PARAM_GROUP.ACTION, 0, P_ACT.RESET_BUS, 0);
     showToast('Master reset');
-  };
+  });
 
   $('fx-all-m').onclick = () => {
     busShowAllFx[4] = !busShowAllFx[4];
@@ -973,7 +1052,7 @@ function wireMasterControls() {
     $('fx-all-m').textContent = busShowAllFx[4] ? 'Active Only' : 'Show All (13)';
     renderBusFxCards(SCOPE.MASTER);
   };
-  $('fx-rst-m').onclick = () => {
+  wireConfirmAction($('fx-rst-m'), () => {
     for (let f = 0; f < 13; f++) {
       state.master.fx[f] = [...FX_META[f].defaults];
       transport.sendParam(SCOPE.MASTER, PARAM_GROUP.ACTION, f, P_ACT.RESET_FX, 0);
@@ -984,7 +1063,7 @@ function wireMasterControls() {
     renderBusFxCards(SCOPE.MASTER);
     syncBusCollapseDom(SCOPE.MASTER);
     showToast('Master effects reset');
-  };
+  });
 }
 
 function syncChannelBadgesOnly(ch) {
@@ -1004,6 +1083,8 @@ function syncChannelBadgesOnly(ch) {
   $(`ch-solo-${ch}`)?.classList.toggle('active', c.solo);
   $(`ch-voc-${ch}`)?.classList.toggle('active', state.vocCh === ch);
   $(`ch-fxbyp-${ch}`)?.classList.toggle('active', c.fxBypass);
+  $(`fx-sec-${ch}`)?.classList.toggle('fx-bypassed', c.fxBypass);
+  $(`fx-byp-pill-${ch}`)?.classList.toggle('hidden', !c.fxBypass);
 }
 
 function syncChannelStripDom(ch) {
@@ -1034,6 +1115,20 @@ function syncChannelStripDom(ch) {
   koEl.classList.toggle('active', c.voc.keyOvr);
   koEl.textContent = c.voc.keyOvr ? 'Key Link [KEY]: CH' : 'Key Link [KEY]: GLB';
 
+  const rtEl = $(`ch-root-${ch}`);
+  const scEl = $(`ch-scale-${ch}`);
+  const rngEl = $(`ch-rng-${ch}`);
+  if (rtEl) {
+    rtEl.classList.toggle('hidden', !c.voc.keyOvr);
+    rtEl.value = String(c.voc.root);
+  }
+  if (scEl) {
+    scEl.classList.toggle('hidden', !c.voc.keyOvr);
+    scEl.value = String(c.voc.scale);
+  }
+  if (rngEl) rngEl.value = String(c.voc.octave);
+  syncEffectiveKeyPills(ch);
+
   const elo = $(`eq-lo-${ch}`);
   if (elo && draggingKey !== `eq-lo-${ch}`) elo.value = c.eq.low;
   $(`eq-lo-val-${ch}`).textContent = `${c.eq.low > 0 ? '+' : ''}${c.eq.low}dB`;
@@ -1056,6 +1151,8 @@ function syncMasterBadgesOnly() {
   $('mst-fxbyp')?.classList.toggle('active', m.fxBypass);
   $('mst-fade')?.classList.toggle('active', m.fadeOut);
   $('mst-clip-pill')?.classList.toggle('hidden', !m.clip);
+  $('fx-sec-m')?.classList.toggle('fx-bypassed', m.fxBypass);
+  $('fx-byp-pill-m')?.classList.toggle('hidden', !m.fxBypass);
 }
 
 function syncMasterStripDom() {
@@ -1091,15 +1188,26 @@ function syncMasterStripDom() {
   $('eq-hi-val-m').textContent = `${m.eq.hi > 0 ? '+' : ''}${m.eq.hi}dB`;
 
   if ($('dk-src')) $('dk-src').value = String(m.duck.src);
+  const duckOff = (m.duck.src === 0);
+  $('mst-duck-row')?.classList.toggle('duck-off', duckOff);
   const ddep = $('dk-dep');
-  if (ddep && draggingKey !== 'dk-dep') ddep.value = m.duck.dep;
+  if (ddep) {
+    ddep.disabled = duckOff;
+    if (draggingKey !== 'dk-dep') ddep.value = m.duck.dep;
+  }
   const db = Math.floor((m.duck.dep * 24 + 127) / 255);
   $('dk-dep-val').textContent = db ? `-${db}dB` : '0dB';
   const dthr = $('dk-thr');
-  if (dthr && draggingKey !== 'dk-thr') dthr.value = m.duck.thr;
+  if (dthr) {
+    dthr.disabled = duckOff;
+    if (draggingKey !== 'dk-thr') dthr.value = m.duck.thr;
+  }
   $('dk-thr-val').textContent = `${Math.floor((m.duck.thr * 100 + 127) / 255)}%`;
   const drel = $('dk-rel');
-  if (drel && draggingKey !== 'dk-rel') drel.value = m.duck.rel;
+  if (drel) {
+    drel.disabled = duckOff;
+    if (draggingKey !== 'dk-rel') drel.value = m.duck.rel;
+  }
   $('dk-rel-val').textContent = formatDuckRel(m.duck.rel);
 }
 
@@ -1150,11 +1258,15 @@ function renderBusFxCards(scope) {
     const card = document.createElement('div');
     card.className = 'fx-card' + (isOn ? ' on' : '');
     const tunerBadge = (scope >= 0 && f === 13) ? `<span id="tuner-pill-${scope}" class="pill">TUNER</span>` : '';
+    const keyBadge = (scope >= 0 && (f === 13 || f === 14))
+      ? `<span id="fx-key-pill-${scope}-${f}" class="pill">${formatEffectiveKeyPill(scope, f)}</span>`
+      : '';
     card.innerHTML = `
       <div class="fx-card-hdr">
         <div class="fx-card-title">
           <span class="fx-code">[${meta.tag}]</span>
           <strong>${meta.fullName}</strong>
+          ${keyBadge}
           ${tunerBadge}
         </div>
         <div class="row">
@@ -1210,7 +1322,7 @@ function renderBusFxCards(scope) {
         markDirtyLocal();
         syncFxPillsDom(scope);
         sendParamThrottled(key, scope, PARAM_GROUP.FX, f, pi, nv, fin);
-      });
+      }, meta.defaults[pi]);
       pWrap.appendChild(pRow);
     }
     grid.appendChild(card);
@@ -1265,10 +1377,10 @@ function renderChannelVocoder(ch) {
   };
   $(`voc-car-${ch}`).onchange = (e) => { voc.carrier = Number(e.target.value); sendVoc(P_VOC.CARRIER, voc.carrier); };
   $(`voc-chd-${ch}`).onchange = (e) => { voc.chord = Number(e.target.value); sendVoc(P_VOC.CHORD, voc.chord); };
-  $(`voc-oct-${ch}`).onchange = (e) => { voc.octave = Number(e.target.value); sendVoc(P_VOC.OCTAVE, voc.octave); };
+  $(`voc-oct-${ch}`).onchange = (e) => { voc.octave = Number(e.target.value); syncChannelStripDom(ch); sendVoc(P_VOC.OCTAVE, voc.octave); };
   $(`voc-fmt-${ch}`).onchange = (e) => { voc.formant = Number(e.target.value); sendVoc(P_VOC.FORMANT, voc.formant); };
-  $(`voc-rt-${ch}`).onchange = (e) => { voc.root = Number(e.target.value); sendVoc(P_VOC.ROOT, voc.root); };
-  $(`voc-sc-${ch}`).onchange = (e) => { voc.scale = Number(e.target.value); sendVoc(P_VOC.SCALE, voc.scale); };
+  $(`voc-rt-${ch}`).onchange = (e) => { voc.root = Number(e.target.value); syncChannelStripDom(ch); sendVoc(P_VOC.ROOT, voc.root); };
+  $(`voc-sc-${ch}`).onchange = (e) => { voc.scale = Number(e.target.value); syncChannelStripDom(ch); sendVoc(P_VOC.SCALE, voc.scale); };
   $(`voc-hld-${ch}`).onclick = () => {
     state.vocHold = !state.vocHold;
     $(`voc-hld-${ch}`).classList.toggle('active', state.vocHold);
@@ -1278,12 +1390,12 @@ function renderChannelVocoder(ch) {
     voc.mix = val;
     $(`voc-mxv-${ch}`).textContent = `${Math.floor((val * 100 + 127) / 255)}%`;
     sendParamThrottled(`voc-mix-${ch}`, ch, PARAM_GROUP.VOC, 0, P_VOC.MIX, val, fin);
-  });
+  }, 255);
   wireRangeDrag($(`voc-rl-${ch}`), `voc-rel-${ch}`, (val, fin) => {
     voc.release = val;
     $(`voc-rlv-${ch}`).textContent = `${Math.floor((val * 100 + 127) / 255)}%`;
     sendParamThrottled(`voc-rel-${ch}`, ch, PARAM_GROUP.VOC, 0, P_VOC.RELEASE, val, fin);
-  });
+  }, 64);
 
   const keysRow = $(`voc-keys-${ch}`);
   for (let k = 0; k < 16; k++) {
@@ -1511,19 +1623,24 @@ function wireStaticControls() {
     state.master.songRoot = Number(e.target.value);
     markDirtyLocal();
     if (state.vocCh >= 0) renderChannelVocoder(state.vocCh);
+    for (let k = 0; k < 4; k++) syncEffectiveKeyPills(k);
     transport.sendParam(SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_ROOT, state.master.songRoot);
   };
   $('song-scale').onchange = (e) => {
     state.master.songScale = Number(e.target.value);
     markDirtyLocal();
     if (state.vocCh >= 0) renderChannelVocoder(state.vocCh);
+    for (let k = 0; k < 4; k++) syncEffectiveKeyPills(k);
     transport.sendParam(SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_SCALE, state.master.songScale);
   };
   $('btn-save').onclick = () => {
-    state.saveDirty = false;
-    renderHeaderState();
-    transport.sendParam(SCOPE.SYS, PARAM_GROUP.ACTION, 0, P_ACT.SAVE, 0);
-    showToast('Saved to FM-1 flash');
+    if (transport.sendParam(SCOPE.SYS, PARAM_GROUP.ACTION, 0, P_ACT.SAVE, 0)) {
+      state.saveDirty = false;
+      renderHeaderState();
+      showToast('Saved to FM-1 flash');
+    } else {
+      showToast('Not connected — connect FM-1 first');
+    }
   };
 
   // GLO & Diagnostics modal
@@ -1581,51 +1698,135 @@ function wireStaticControls() {
   $('file-snap-import').onchange = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const isEqDefault = (slot, f) =>
+      Array.isArray(slot) && slot.length >= 4 && FX_META[f].defaults.every((d, idx) => slot[idx] === d);
     try {
       const data = JSON.parse(await file.text());
       if (!Array.isArray(data.ch) || !data.master) throw new Error('Invalid SUM-1 snapshot');
+      const cmds = [];
+      const queueFx = (scope, prevFx, nextFx, count) => {
+        for (let f = 0; f < count; f++) {
+          const prevDef = isEqDefault(prevFx[f], f);
+          const nextDef = isEqDefault(nextFx[f], f);
+          if (prevDef && nextDef) continue;
+          if (nextDef) {
+            cmds.push([scope, PARAM_GROUP.ACTION, f, P_ACT.RESET_FX, 0]);
+          } else {
+            for (let p = 0; p < 4; p++) {
+              cmds.push([scope, PARAM_GROUP.FX, f, p, nextFx[f][p]]);
+            }
+          }
+        }
+      };
+
       for (let i = 0; i < 4; i++) {
         const sc = data.ch[i];
         if (!sc) continue;
-        Object.assign(state.ch[i], sc);
-        transport.sendParam(i, PARAM_GROUP.STRIP, 0, P_STRIP.LEVEL, sc.level);
-        transport.sendParam(i, PARAM_GROUP.STRIP, 0, P_STRIP.PAN, sc.pan);
-        transport.sendParam(i, PARAM_GROUP.STRIP, 0, P_STRIP.MUTE, sc.mute ? 1 : 0);
-        transport.sendParam(i, PARAM_GROUP.STRIP, 0, P_STRIP.SOLO, sc.solo ? 1 : 0);
-        transport.sendParam(i, PARAM_GROUP.IN, 0, P_IN.PRE_DB, sc.preDb);
-        transport.sendParam(i, PARAM_GROUP.IN, 0, P_IN.MODE, sc.inMode);
-        transport.sendParam(i, PARAM_GROUP.IN, 0, P_IN.PHASE, sc.phaseInv ? 1 : 0);
-        transport.sendParam(i, PARAM_GROUP.IN, 0, P_IN.LOWCUT, sc.lowCut);
-        for (let f = 0; f < 16; f++) {
-          for (let p = 0; p < 4; p++) {
-            transport.sendParam(i, PARAM_GROUP.FX, f, p, sc.fx[f][p]);
+        const prevFx = state.ch[i].fx.map((a) => [...a]);
+        const cur = state.ch[i];
+        cur.level = sc.level ?? cur.level;
+        cur.pan = sc.pan ?? cur.pan;
+        cur.mute = Boolean(sc.mute);
+        cur.solo = Boolean(sc.solo);
+        cur.fxBypass = Boolean(sc.fxBypass);
+        cur.preDb = sc.preDb ?? cur.preDb;
+        cur.inMode = sc.inMode ?? cur.inMode;
+        cur.phaseInv = Boolean(sc.phaseInv);
+        cur.lowCut = sc.lowCut ?? cur.lowCut;
+        if (sc.eq) cur.eq = { ...cur.eq, ...sc.eq };
+        if (sc.voc) cur.voc = { ...cur.voc, ...sc.voc };
+        if (Array.isArray(sc.fx)) {
+          for (let f = 0; f < 16; f++) {
+            if (Array.isArray(sc.fx[f]) && sc.fx[f].length >= 4) cur.fx[f] = sc.fx[f].slice(0, 4);
           }
         }
+        cmds.push([i, PARAM_GROUP.STRIP, 0, P_STRIP.LEVEL, cur.level]);
+        cmds.push([i, PARAM_GROUP.STRIP, 0, P_STRIP.PAN, cur.pan]);
+        cmds.push([i, PARAM_GROUP.STRIP, 0, P_STRIP.MUTE, cur.mute ? 1 : 0]);
+        cmds.push([i, PARAM_GROUP.STRIP, 0, P_STRIP.SOLO, cur.solo ? 1 : 0]);
+        cmds.push([i, PARAM_GROUP.STRIP, 0, P_STRIP.FX_BYP, cur.fxBypass ? 1 : 0]);
+        cmds.push([i, PARAM_GROUP.IN, 0, P_IN.PRE_DB, cur.preDb]);
+        cmds.push([i, PARAM_GROUP.IN, 0, P_IN.MODE, cur.inMode]);
+        cmds.push([i, PARAM_GROUP.IN, 0, P_IN.PHASE, cur.phaseInv ? 1 : 0]);
+        cmds.push([i, PARAM_GROUP.IN, 0, P_IN.LOWCUT, cur.lowCut]);
+        cmds.push([i, PARAM_GROUP.EQ, 0, P_EQ.LOW, cur.eq.low]);
+        cmds.push([i, PARAM_GROUP.EQ, 0, P_EQ.MID, cur.eq.mid]);
+        cmds.push([i, PARAM_GROUP.EQ, 0, P_EQ.FRQ, cur.eq.frq]);
+        cmds.push([i, PARAM_GROUP.EQ, 0, P_EQ.HI, cur.eq.hi]);
+        cmds.push([i, PARAM_GROUP.VOC, 0, P_VOC.MIX, cur.voc.mix]);
+        cmds.push([i, PARAM_GROUP.VOC, 0, P_VOC.CARRIER, cur.voc.carrier]);
+        cmds.push([i, PARAM_GROUP.VOC, 0, P_VOC.ROOT, cur.voc.root]);
+        cmds.push([i, PARAM_GROUP.VOC, 0, P_VOC.SCALE, cur.voc.scale]);
+        cmds.push([i, PARAM_GROUP.VOC, 0, P_VOC.CHORD, cur.voc.chord]);
+        cmds.push([i, PARAM_GROUP.VOC, 0, P_VOC.OCTAVE, cur.voc.octave]);
+        cmds.push([i, PARAM_GROUP.VOC, 0, P_VOC.FORMANT, cur.voc.formant]);
+        cmds.push([i, PARAM_GROUP.VOC, 0, P_VOC.RELEASE, cur.voc.release]);
+        cmds.push([i, PARAM_GROUP.VOC, 0, P_VOC.KEY_OVR, cur.voc.keyOvr ? 1 : 0]);
+        queueFx(i, prevFx, cur.fx, 16);
         syncChannelStripDom(i);
         syncFxPillsDom(i);
         renderBusFxCards(i);
         renderChannelVocoder(i);
         syncBusCollapseDom(i);
       }
-      Object.assign(state.master, data.master);
-      transport.sendParam(SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.LEVEL, state.master.vol);
-      transport.sendParam(SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.PAN, state.master.pan);
-      transport.sendParam(SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_TRIM, state.master.trim);
-      transport.sendParam(SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_LIM, state.master.lim);
-      transport.sendParam(SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_MONO, state.master.mono ? 1 : 0);
-      transport.sendParam(SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_ROOT, state.master.songRoot);
-      transport.sendParam(SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_SCALE, state.master.songScale);
-      transport.sendParam(SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_BPM, state.master.bpm);
-      for (let f = 0; f < 13; f++) {
-        for (let p = 0; p < 4; p++) {
-          transport.sendParam(SCOPE.MASTER, PARAM_GROUP.FX, f, p, state.master.fx[f][p]);
+
+      const prevMstFx = state.master.fx.map((a) => [...a]);
+      const dm = data.master;
+      const m = state.master;
+      m.vol = dm.vol ?? m.vol;
+      m.trim = dm.trim ?? m.trim;
+      m.pan = dm.pan ?? m.pan;
+      m.mute = Boolean(dm.mute);
+      m.fxBypass = Boolean(dm.fxBypass);
+      m.fadeOut = Boolean(dm.fadeOut);
+      m.lim = dm.lim ?? m.lim;
+      m.mono = Boolean(dm.mono);
+      m.songRoot = dm.songRoot ?? m.songRoot;
+      m.songScale = dm.songScale ?? m.songScale;
+      m.bpm = dm.bpm ?? m.bpm;
+      if (dm.eq) m.eq = { ...m.eq, ...dm.eq };
+      if (dm.duck) m.duck = { ...m.duck, ...dm.duck };
+      if (Array.isArray(dm.fx)) {
+        for (let f = 0; f < 13; f++) {
+          if (Array.isArray(dm.fx[f]) && dm.fx[f].length >= 4) m.fx[f] = dm.fx[f].slice(0, 4);
         }
       }
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.LEVEL, m.vol]);
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.PAN, m.pan]);
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MUTE, m.mute ? 1 : 0]);
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_TRIM, m.trim]);
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_LIM, m.lim]);
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_MONO, m.mono ? 1 : 0]);
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_ROOT, m.songRoot]);
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_SCALE, m.songScale]);
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_BPM, m.bpm]);
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.FX_BYP, m.fxBypass ? 1 : 0]);
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.STRIP, 0, P_STRIP.MST_FADE, m.fadeOut ? 1 : 0]);
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.EQ, 0, P_EQ.LOW, m.eq.low]);
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.EQ, 0, P_EQ.MID, m.eq.mid]);
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.EQ, 0, P_EQ.FRQ, m.eq.frq]);
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.EQ, 0, P_EQ.HI, m.eq.hi]);
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.DUCK, 0, P_DUCK.SRC, m.duck.src]);
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.DUCK, 0, P_DUCK.DEP, m.duck.dep]);
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.DUCK, 0, P_DUCK.THR, m.duck.thr]);
+      cmds.push([SCOPE.MASTER, PARAM_GROUP.DUCK, 0, P_DUCK.REL, m.duck.rel]);
+      queueFx(SCOPE.MASTER, prevMstFx, m.fx, 13);
+
+      markDirtyLocal();
       syncMasterStripDom();
       syncFxPillsDom(SCOPE.MASTER);
       renderBusFxCards(SCOPE.MASTER);
       renderHeaderState();
+      for (let k = 0; k < 4; k++) syncEffectiveKeyPills(k);
       syncBusCollapseDom(SCOPE.MASTER);
+
+      for (let idx = 0; idx < cmds.length; idx++) {
+        const [sc, g, sl, p, v] = cmds[idx];
+        transport.sendParam(sc, g, sl, p, v);
+        if (transport.mode === 'BLE' && ((idx + 1) % 4 === 0)) {
+          await new Promise((r) => setTimeout(r, 15));
+        }
+      }
       showToast('Scene snapshot loaded');
     } catch (err) {
       showToast(`Import error: ${err?.message || err}`);
