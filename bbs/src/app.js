@@ -1,6 +1,7 @@
 import {
   FX_META, IN_MODES, LOW_CUTS,
-  PARAM_GROUP, PKT_TYPE, P_ACT, P_DUCK, P_EQ, P_GLO, P_IN, P_STRIP, P_VOC, SCOPE,
+  MIDI_BANK_NAMES, MIDI_DEF_CC_LBL, MIDI_DEF_CC_NUM, MIDI_DEF_CC_VAL, MIDI_TEMPLATES,
+  PARAM_GROUP, PKT_TYPE, P_ACT, P_DUCK, P_EQ, P_GLO, P_IN, P_MIDI, P_STRIP, P_VOC, SCOPE,
   VOC_CARRIERS, VOC_CHORDS, VOC_ROOTS, VOC_SCALES, WHITE_KEY_LABELS,
   createDefaultState, formatDuckRel, formatEqFrq, formatFxParam, formatPan,
 } from './protocol.js';
@@ -37,6 +38,8 @@ const lastNonZeroAmt = Array.from({ length: 5 }, () => new Uint8Array(16).fill(1
 let heldWhiteKeyMask = 0;
 let vocKeysDom = [];
 let meterDom = null;
+let midiDeckOpen = false;
+const heldMidiNotes = new Map(); // domKeyIdx -> midiNote
 
 const VOC_SCALE_IVS = [
   [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], // CHR
@@ -265,6 +268,42 @@ function applyRemoteParam(d) {
     else if (p === P_DUCK.THR && draggingKey !== 'dk-thr') dk.thr = Math.max(0, Math.min(255, v));
     else if (p === P_DUCK.REL && draggingKey !== 'dk-rel') dk.rel = Math.max(0, Math.min(255, v));
     syncMasterStripDom();
+  } else if (g === PARAM_GROUP.MIDI) {
+    const mm = state.midi;
+    if (p === P_MIDI.LAYER_ALL) {
+      mm.layerAll = Boolean(v);
+      mm.ports.forEach((pt, idx) => { pt.armed = mm.layerAll ? pt.connected : (idx === mm.activePort); });
+    } else if (p === P_MIDI.ACTIVE_PORT) {
+      mm.activePort = Math.max(0, Math.min(3, v));
+      mm.layerAll = false;
+      mm.ports.forEach((pt, idx) => { pt.armed = (idx === mm.activePort); });
+    } else if (p === P_MIDI.BANK) {
+      mm.bank = Math.max(0, Math.min(3, v));
+    } else if (sc >= 0 && sc < 4) {
+      const mp = mm.ports[sc];
+      if (p === P_MIDI.CH) mp.ch = Math.max(0, Math.min(15, v));
+      else if (p === P_MIDI.CABLE) mp.cable = Math.max(0, Math.min(15, v));
+      else if (p === P_MIDI.VEL) mp.vel = Math.max(1, Math.min(127, v));
+      else if (p === P_MIDI.OCT) mp.oct = Math.max(-3, Math.min(3, v));
+      else if (p === P_MIDI.KEY_MODE) mp.keyMode = v ? 1 : 0;
+      else if (p === P_MIDI.CLK_EN) mp.clkEn = Boolean(v);
+      else if (p === P_MIDI.PGM) mp.pgm = Math.max(0, Math.min(127, v));
+      else if (p === P_MIDI.HOLD) mp.holdOn = Boolean(v);
+      else if (p === P_MIDI.LAYER_BIT) mp.armed = Boolean(v);
+      else if (p === P_MIDI.MULTI_IDX) mp.multiCcIdx = Math.max(0, Math.min(11, v));
+      else if (p === P_MIDI.CC_NUM && d.slot < 12) mp.ccNum[d.slot] = Math.max(0, Math.min(127, v));
+      else if (p === P_MIDI.CC_VAL && d.slot < 12) {
+        if (draggingKey === `midi-cc-${sc}-${d.slot}`) return;
+        mp.ccVal[d.slot] = Math.max(0, Math.min(127, v));
+      } else if (p === P_MIDI.RESET) {
+        Object.assign(mp, {
+          holdOn: false, ch: 0, cable: 0, vel: 100, oct: 0, keyMode: 0, clkEn: true, pgm: 255, multiCcIdx: 0,
+          ccNum: [...MIDI_DEF_CC_NUM], ccVal: [...MIDI_DEF_CC_VAL], ccLbl: [...MIDI_DEF_CC_LBL],
+        });
+      }
+    }
+    syncMidiTopDot();
+    if (midiDeckOpen) renderMidiDeck();
   }
 }
 
@@ -402,6 +441,41 @@ function handleIncomingPacket(pkt) {
   if (pkt.type === PKT_TYPE.SYS_DIAG) {
     state.diag = pkt.data;
     renderSysDiagTable();
+    return;
+  }
+
+  if (pkt.type === PKT_TYPE.MIDI_SNAPSHOT) {
+    const s = pkt.data;
+    const mm = state.midi;
+    mm.activePort = s.activePort;
+    mm.bank = s.bank;
+    mm.layerAll = s.layerAll;
+    mm.ports[s.port] = {
+      connected: s.connected,
+      name: s.name,
+      armed: s.armed,
+      holdOn: s.holdOn,
+      ch: s.ch,
+      cable: s.cable,
+      vel: s.vel,
+      oct: s.oct,
+      keyMode: s.keyMode,
+      clkEn: s.clkEn,
+      pgm: s.pgm,
+      multiCcIdx: s.multiCcIdx,
+      ccNum: s.ccNum,
+      ccVal: s.ccVal,
+      ccLbl: s.ccLbl,
+    };
+    syncMidiTopDot();
+    if (midiDeckOpen) renderMidiDeck();
+    return;
+  }
+
+  if (pkt.type === PKT_TYPE.MIDI_LABEL) {
+    const d = pkt.data;
+    state.midi.ports[d.port].ccLbl[d.ccIdx] = d.lbl || MIDI_DEF_CC_LBL[d.ccIdx];
+    if (midiDeckOpen) renderMidiDeck();
   }
 }
 
@@ -1691,6 +1765,311 @@ function updateMetersLoop() {
   requestAnimationFrame(updateMetersLoop);
 }
 
+const MIDI_WHITE_KEYS = [0, 2, 4, 6, 7, 9, 11, 12, 14, 16, 18, 19, 21, 23, 24, 26];
+const MIDI_BLACK_KEYS = [
+  [1, 0], [3, 1], [5, 2], [8, 4], [10, 5], [13, 7], [15, 8], [17, 9], [20, 11], [22, 12], [25, 14],
+];
+
+function midiKeyToNote(portIdx, keyIdx) {
+  const mp = state.midi.ports[portIdx];
+  let note;
+  if (mp.keyMode === 1) {
+    const deg = MIDI_WHITE_KEYS.indexOf(keyIdx);
+    if (deg < 0) return -1;
+    note = vocDegToMidi(state.master.songRoot, state.master.songScale, mp.oct, deg);
+  } else {
+    note = 53 + keyIdx + mp.oct * 12;
+  }
+  return Math.max(0, Math.min(127, note));
+}
+
+function releaseAllMidiNotes() {
+  if (!heldMidiNotes.size) return;
+  const ap = state.midi.activePort;
+  for (const [, note] of heldMidiNotes) {
+    transport.sendParam(ap, PARAM_GROUP.MIDI, note, P_MIDI.NOTE, 0);
+  }
+  heldMidiNotes.clear();
+  document.querySelectorAll('#midi-deck .midi-wkey.down, #midi-deck .midi-bkey.down')
+    .forEach((el) => el.classList.remove('down'));
+}
+
+function syncMidiTopDot() {
+  const anyConn = state.midi.ports.some((p) => p.connected);
+  $('midi-top-dot')?.classList.toggle('live', anyConn);
+  $('btn-midi-deck')?.classList.toggle('active', midiDeckOpen);
+}
+
+function renderMidiDeck() {
+  const deck = $('midi-deck');
+  if (!deck) return;
+  syncMidiTopDot();
+  deck.classList.toggle('hidden', !midiDeckOpen);
+  if (!midiDeckOpen) return;
+
+  const mm = state.midi;
+  const ap = mm.activePort;
+  const mp = mm.ports[ap];
+  const esc = (s) => String(s || '').replace(/[&<>"]/g, '');
+  const opt = (arr, sel, off = 0) =>
+    arr.map((t, i) => `<option value="${i + off}" ${i + off === sel ? 'selected' : ''}>${t}</option>`).join('');
+
+  const tabsHtml = mm.ports.map((p, i) => {
+    const lbl = p.name ? esc(p.name) : (p.connected ? `USB P${i + 1}` : 'OPEN');
+    return `<div class="midi-ptab ${i === ap ? 'active' : ''}" data-mport="${i}">
+      <span class="dot ${p.connected ? 'on' : ''}"></span>
+      <b>P${i + 1}</b><span>${lbl}</span>
+      <span class="arm ${p.armed ? 'on' : ''}" data-marm="${i}" title="Toggle Layer target">LYR</span>
+    </div>`;
+  }).join('');
+
+  const chOpts = Array.from({ length: 16 }, (_, i) => `CH ${i + 1}`);
+  const cabOpts = Array.from({ length: 16 }, (_, i) => `C${i}`);
+  const octOpts = ['-3 Oct', '-2 Oct', '-1 Oct', '0 Oct', '+1 Oct', '+2 Oct', '+3 Oct'];
+  const tplOpts = '<option value="">Apply Template...</option>' +
+    MIDI_TEMPLATES.map((t, i) => `<option value="${i}">${t.name}</option>`).join('');
+  const banksHtml = MIDI_BANK_NAMES.map((bn, b) =>
+    `<button class="${mm.bank === b ? 'active' : ''}" data-mbank="${b}">${b + 1}/4 ${bn}</button>`
+  ).join('');
+
+  let cardsHtml = '';
+  if (mm.bank === 3) {
+    cardsHtml = mm.ports.map((tp, pt) => {
+      const idx = tp.multiCcIdx;
+      const lbl = esc(tp.ccLbl[idx] || MIDI_DEF_CC_LBL[idx]);
+      const cc = tp.ccNum[idx];
+      const val = tp.ccVal[idx];
+      const dname = tp.name ? esc(tp.name) : (tp.connected ? `PORT ${pt + 1}` : 'EMPTY');
+      return `<div class="midi-cc-card">
+        <div class="midi-cc-top">
+          <span class="fx-code">P${pt + 1}</span>
+          <strong style="flex:1">${dname}</strong>
+          <span class="pill">${lbl} C${String(cc).padStart(3, '0')}</span>
+          <span id="midi-val-m-${pt}" class="midi-cc-val">${val}</span>
+        </div>
+        <input type="range" min="0" max="127" value="${val}" data-mport-cc="${pt}" data-mslot="${idx}">
+      </div>`;
+    }).join('');
+  } else {
+    cardsHtml = [0, 1, 2, 3].map((k) => {
+      const idx = mm.bank * 4 + k;
+      const lbl = esc(mp.ccLbl[idx] || MIDI_DEF_CC_LBL[idx]);
+      const cc = mp.ccNum[idx];
+      const val = mp.ccVal[idx];
+      const isMlt = mp.multiCcIdx === idx;
+      return `<div class="midi-cc-card">
+        <div class="midi-cc-top">
+          <span class="fx-code">K${k + 1}</span>
+          <input type="text" maxlength="4" class="midi-lbl-in" value="${lbl}" data-mlbl="${idx}" title="4-char label">
+          <input type="number" min="0" max="127" class="midi-cc-num" value="${cc}" data-mccnum="${idx}" title="MIDI CC#">
+          <button class="midi-mlt-btn ${isMlt ? 'on' : ''}" data-mmlt="${idx}" title="Assign to 4/4 MULTI bank">MLT</button>
+          <span id="midi-val-${idx}" class="midi-cc-val">${val}</span>
+        </div>
+        <input type="range" min="0" max="127" value="${val}" data-mport-cc="${ap}" data-mslot="${idx}">
+      </div>`;
+    }).join('');
+  }
+
+  const wkeysHtml = MIDI_WHITE_KEYS.map((kIdx, wPos) => {
+    const isMark = mp.keyMode === 1 ? (wPos % 7 === state.master.songRoot % 7) : (kIdx === 7 || kIdx === 19);
+    const lbl = WHITE_KEY_LABELS[wPos] || '';
+    return `<button type="button" class="midi-wkey ${isMark ? 'mark' : ''}" data-mkey="${kIdx}">${lbl}</button>`;
+  }).join('');
+  const bkeysHtml = MIDI_BLACK_KEYS.map(([kIdx, wPos]) => {
+    const leftPct = (((wPos + 1) * 100) / 16 - 2.1).toFixed(2);
+    return `<button type="button" class="midi-bkey" data-mkey="${kIdx}" style="left:${leftPct}%"></button>`;
+  }).join('');
+
+  const armedNames = mm.ports.map((p, i) => (p.armed ? `P${i + 1}` : '')).filter(Boolean).join('+') || `P${ap + 1}`;
+  deck.innerHTML = `
+    <div class="midi-hdr">
+      <strong style="color:var(--cyan);margin-right:4px">USB-MIDI CTRL [SEQ]</strong>
+      ${tabsHtml}
+      <button id="midi-lyr-all" class="${mm.layerAll ? 'active' : ''}" title="Layer all connected MIDI ports">Layer All</button>
+      <button id="midi-hold-btn" class="${mp.holdOn ? 'warn' : ''}" title="Latch active notes across target switches">Hold</button>
+      <button id="midi-panic-btn" class="danger-btn" title="All Notes Off + All Sound Off on all 4 ports">Panic</button>
+      <button id="midi-reset-btn" title="Reset current port CC map & routing">Reset P${ap + 1}</button>
+      <span class="pill ok" style="margin-left:auto">TGT ${armedNames}</span>
+    </div>
+    <div class="midi-route">
+      <label>CH <select id="midi-ch">${opt(chOpts, mp.ch)}</select></label>
+      <label>Cable <select id="midi-cab">${opt(cabOpts, mp.cable)}</select></label>
+      <label>Vel <input id="midi-vel" type="number" min="1" max="127" value="${mp.vel}"></label>
+      <label>Oct <select id="midi-oct">${opt(octOpts, mp.oct, -3)}</select></label>
+      <label>Keys <select id="midi-kmode"><option value="0" ${mp.keyMode === 0 ? 'selected' : ''}>CHR</option><option value="1" ${mp.keyMode === 1 ? 'selected' : ''}>SCL</option></select></label>
+      <button id="midi-clk-en" class="${mp.clkEn ? 'active' : ''}">CLK ${mp.clkEn ? 'ON' : 'OFF'}</button>
+      <label>PGM <input id="midi-pgm" type="number" min="0" max="127" placeholder="---" value="${mp.pgm === 255 ? '' : mp.pgm}"></label>
+      <label>Preset <select id="midi-tpl">${tplOpts}</select></label>
+    </div>
+    <div class="midi-banks">${banksHtml}</div>
+    <div class="midi-cc-grid">${cardsHtml}</div>
+    <div class="midi-kbd">${wkeysHtml}${bkeysHtml}</div>`;
+
+  deck.querySelectorAll('[data-mport]').forEach((el) => {
+    el.onclick = (e) => {
+      if (e.target.closest('[data-marm]')) return;
+      const np = Number(el.dataset.mport);
+      releaseAllMidiNotes();
+      mm.activePort = np;
+      mm.layerAll = false;
+      mm.ports.forEach((pt, i) => { pt.armed = (i === np); });
+      transport.sendParam(np, PARAM_GROUP.MIDI, 0, P_MIDI.ACTIVE_PORT, np);
+      renderMidiDeck();
+    };
+  });
+  deck.querySelectorAll('[data-marm]').forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const idx = Number(el.dataset.marm);
+      const next = !mm.ports[idx].armed;
+      mm.ports[idx].armed = next;
+      if (!next && idx !== mm.activePort) mm.layerAll = false;
+      transport.sendParam(idx, PARAM_GROUP.MIDI, 0, P_MIDI.LAYER_BIT, next ? 1 : 0);
+      renderMidiDeck();
+    };
+  });
+  $('midi-lyr-all').onclick = () => {
+    mm.layerAll = !mm.layerAll;
+    mm.ports.forEach((pt, idx) => { pt.armed = mm.layerAll ? pt.connected : (idx === ap); });
+    transport.sendParam(ap, PARAM_GROUP.MIDI, 0, P_MIDI.LAYER_ALL, mm.layerAll ? 1 : 0);
+    renderMidiDeck();
+  };
+  $('midi-hold-btn').onclick = () => {
+    mp.holdOn = !mp.holdOn;
+    transport.sendParam(ap, PARAM_GROUP.MIDI, 0, P_MIDI.HOLD, mp.holdOn ? 1 : 0);
+    renderMidiDeck();
+  };
+  $('midi-panic-btn').onclick = () => {
+    heldMidiNotes.clear();
+    mm.ports.forEach((pt) => { pt.holdOn = false; });
+    transport.sendParam(ap, PARAM_GROUP.MIDI, 0, P_MIDI.PANIC, 1);
+    renderMidiDeck();
+    showToast('MIDI Panic sent to all 4 ports');
+  };
+  $('midi-reset-btn').onclick = () => {
+    Object.assign(mp, {
+      holdOn: false, ch: 0, cable: 0, vel: 100, oct: 0, keyMode: 0, clkEn: true, pgm: 255, multiCcIdx: 0,
+      ccNum: [...MIDI_DEF_CC_NUM], ccVal: [...MIDI_DEF_CC_VAL], ccLbl: [...MIDI_DEF_CC_LBL],
+    });
+    transport.sendParam(ap, PARAM_GROUP.MIDI, 0, P_MIDI.RESET, 1);
+    renderMidiDeck();
+  };
+  $('midi-ch').onchange = (e) => {
+    mp.ch = Number(e.target.value);
+    transport.sendParam(ap, PARAM_GROUP.MIDI, 0, P_MIDI.CH, mp.ch);
+  };
+  $('midi-cab').onchange = (e) => {
+    mp.cable = Number(e.target.value);
+    transport.sendParam(ap, PARAM_GROUP.MIDI, 0, P_MIDI.CABLE, mp.cable);
+  };
+  $('midi-vel').onchange = (e) => {
+    mp.vel = Math.max(1, Math.min(127, Number(e.target.value) || 100));
+    e.target.value = String(mp.vel);
+    transport.sendParam(ap, PARAM_GROUP.MIDI, 0, P_MIDI.VEL, mp.vel);
+  };
+  $('midi-oct').onchange = (e) => {
+    mp.oct = Number(e.target.value);
+    transport.sendParam(ap, PARAM_GROUP.MIDI, 0, P_MIDI.OCT, mp.oct);
+  };
+  $('midi-kmode').onchange = (e) => {
+    mp.keyMode = Number(e.target.value);
+    transport.sendParam(ap, PARAM_GROUP.MIDI, 0, P_MIDI.KEY_MODE, mp.keyMode);
+    renderMidiDeck();
+  };
+  $('midi-clk-en').onclick = () => {
+    mp.clkEn = !mp.clkEn;
+    transport.sendParam(ap, PARAM_GROUP.MIDI, 0, P_MIDI.CLK_EN, mp.clkEn ? 1 : 0);
+    renderMidiDeck();
+  };
+  $('midi-pgm').onchange = (e) => {
+    if (e.target.value === '') return;
+    mp.pgm = Math.max(0, Math.min(127, Number(e.target.value) | 0));
+    e.target.value = String(mp.pgm);
+    transport.sendParam(ap, PARAM_GROUP.MIDI, 0, P_MIDI.PGM, mp.pgm);
+  };
+  $('midi-tpl').onchange = (e) => {
+    if (e.target.value === '') return;
+    const tpl = MIDI_TEMPLATES[Number(e.target.value)];
+    if (!tpl) return;
+    tpl.cc.forEach((item, idx) => {
+      mp.ccNum[idx] = item.cc;
+      mp.ccLbl[idx] = item.lbl;
+      transport.sendParam(ap, PARAM_GROUP.MIDI, idx, P_MIDI.CC_NUM, item.cc);
+      transport.sendMidiLabel(ap, idx, item.lbl);
+    });
+    showToast(`Applied ${tpl.name} to P${ap + 1}`);
+    renderMidiDeck();
+  };
+  deck.querySelectorAll('[data-mbank]').forEach((btn) => {
+    btn.onclick = () => {
+      mm.bank = Number(btn.dataset.mbank);
+      transport.sendParam(ap, PARAM_GROUP.MIDI, 0, P_MIDI.BANK, mm.bank);
+      renderMidiDeck();
+    };
+  });
+  deck.querySelectorAll('[data-mlbl]').forEach((inp) => {
+    inp.onchange = () => {
+      const idx = Number(inp.dataset.mlbl);
+      const clean = inp.value.toUpperCase().replace(/[^\x20-\x7e]/g, '').slice(0, 4) || MIDI_DEF_CC_LBL[idx];
+      inp.value = clean;
+      mp.ccLbl[idx] = clean;
+      transport.sendMidiLabel(ap, idx, clean);
+    };
+  });
+  deck.querySelectorAll('[data-mccnum]').forEach((inp) => {
+    inp.onchange = () => {
+      const idx = Number(inp.dataset.mccnum);
+      const cc = Math.max(0, Math.min(127, Number(inp.value) | 0));
+      inp.value = String(cc);
+      mp.ccNum[idx] = cc;
+      transport.sendParam(ap, PARAM_GROUP.MIDI, idx, P_MIDI.CC_NUM, cc);
+    };
+  });
+  deck.querySelectorAll('[data-mmlt]').forEach((btn) => {
+    btn.onclick = () => {
+      const idx = Number(btn.dataset.mmlt);
+      mp.multiCcIdx = idx;
+      transport.sendParam(ap, PARAM_GROUP.MIDI, 0, P_MIDI.MULTI_IDX, idx);
+      renderMidiDeck();
+    };
+  });
+  deck.querySelectorAll('[data-mport-cc]').forEach((rng) => {
+    const port = Number(rng.dataset.mportCc);
+    const slot = Number(rng.dataset.mslot);
+    const dkey = `midi-cc-${port}-${slot}`;
+    const upd = (fin) => {
+      const val = Number(rng.value);
+      mm.ports[port].ccVal[slot] = val;
+      const vEl = $(`midi-val-${slot}`) || $(`midi-val-m-${port}`);
+      if (vEl) vEl.textContent = String(val);
+      sendParamThrottled(dkey, port, PARAM_GROUP.MIDI, slot, P_MIDI.CC_VAL, val, fin);
+    };
+    rng.oninput = () => upd(false);
+    rng.onchange = () => upd(true);
+  });
+  deck.querySelectorAll('[data-mkey]').forEach((keyEl) => {
+    const keyIdx = Number(keyEl.dataset.mkey);
+    const upFn = () => {
+      const note = heldMidiNotes.get(keyIdx);
+      if (note === undefined) return;
+      heldMidiNotes.delete(keyIdx);
+      keyEl.classList.remove('down');
+      transport.sendParam(ap, PARAM_GROUP.MIDI, note, P_MIDI.NOTE, 0);
+    };
+    keyEl.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      const note = midiKeyToNote(ap, keyIdx);
+      if (note < 0 || heldMidiNotes.has(keyIdx)) return;
+      heldMidiNotes.set(keyIdx, note);
+      keyEl.classList.add('down');
+      transport.sendParam(ap, PARAM_GROUP.MIDI, note, P_MIDI.NOTE, mp.vel);
+    });
+    keyEl.addEventListener('pointerup', upFn);
+    keyEl.addEventListener('pointerleave', upFn);
+    keyEl.addEventListener('pointercancel', upFn);
+  });
+}
+
 function wireStaticControls() {
   const fillSelect = (sel, arr) => {
     sel.innerHTML = arr.map((lbl, idx) => `<option value="${idx}">${lbl}</option>`).join('');
@@ -1736,6 +2115,11 @@ function wireStaticControls() {
   };
 
   // Global Header Controls
+  $('btn-midi-deck').onclick = () => {
+    midiDeckOpen = !midiDeckOpen;
+    if (!midiDeckOpen) releaseAllMidiNotes();
+    renderMidiDeck();
+  };
   const setBpm = (nb) => {
     const bpm = Math.max(40, Math.min(240, nb | 0));
     state.master.bpm = bpm;
@@ -2003,7 +2387,10 @@ function wireStaticControls() {
     if (e.target.closest('.modal,.modal-docs,#btn-wifi-open,#btn-glo-open,#btn-docs-open')) return;
     closeAllModals();
   });
-  window.addEventListener('blur', releaseAllVocKeys);
+  window.addEventListener('blur', () => {
+    releaseAllVocKeys();
+    releaseAllMidiNotes();
+  });
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
       e.preventDefault();

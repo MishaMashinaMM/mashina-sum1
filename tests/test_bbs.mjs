@@ -7,22 +7,28 @@ import { fileURLToPath } from 'node:url';
 
 import {
   FX_META,
+  MIDI_BANK_NAMES,
+  MIDI_TEMPLATES,
   PARAM_GROUP,
   PKT_MAGIC_0,
   PKT_MAGIC_1,
   PKT_TYPE,
   PKT_VERSION,
+  P_MIDI,
   P_STRIP,
   SCOPE,
   crc16,
   createDefaultState,
   decodePacket,
   formatFxParam,
+  packMidiLabel,
   packParamSet,
   packSimple,
   packWifiCreds,
   parseBusSnapshot,
   parseMetersPacket,
+  parseMidiLabel,
+  parseMidiSnapshot,
   parseParamSet,
   parseSysDiag,
   sysexDecode,
@@ -380,6 +386,70 @@ assert.equal(formatFxParam(0, 0, 255), '100%');
   }
 }
 
+// 6b. USB-MIDI Controller protocol & templates
+{
+  const def = createDefaultState();
+  assert.equal(def.midi.ports.length, 4);
+  assert.equal(def.midi.ports[0].armed, true);
+  assert.equal(MIDI_BANK_NAMES.length, 4);
+  assert.ok(MIDI_TEMPLATES.length >= 4);
+  for (const tpl of MIDI_TEMPLATES) {
+    assert.equal(tpl.cc.length, 12);
+    for (const item of tpl.cc) {
+      assert.ok(item.cc >= 0 && item.cc <= 127);
+      assert.ok(item.lbl.length >= 1 && item.lbl.length <= 4);
+    }
+  }
+
+  const lp = packMidiLabel(2, 5, 'flt1x');
+  assert.equal(lp.length, 12);
+  assert.ok(verifyPacketCrc(lp));
+  const decL = decodePacket(lp);
+  assert.equal(decL.type, PKT_TYPE.MIDI_LABEL);
+  assert.deepEqual(decL.data, { port: 2, ccIdx: 5, lbl: 'FLT1' });
+  assert.deepEqual(parseMidiLabel(lp), { port: 2, ccIdx: 5, lbl: 'FLT1' });
+
+  const ms = new Uint8Array(96);
+  const dv = new DataView(ms.buffer);
+  ms[0] = PKT_MAGIC_0; ms[1] = PKT_MAGIC_1; ms[2] = PKT_VERSION; ms[3] = PKT_TYPE.MIDI_SNAPSHOT;
+  ms[4] = 1; // port 1
+  ms[5] = 1 | 2 | 8 | 16 | 32; // conn + SCL + hold + lyr_all + armed; clk=0
+  ms[6] = 1 | (2 << 4); // activePort=1, bank=2
+  ms[7] = 9; ms[8] = 2; ms[9] = 115;
+  dv.setInt8(10, -2);
+  ms[11] = 44; ms[12] = 7;
+  const enc = new TextEncoder();
+  ms.set(enc.encode('PRO-800 '), 13);
+  for (let i = 0; i < 12; i++) {
+    ms[21 + i] = 10 + i;
+    ms[33 + i] = 50 + i;
+    ms.set(enc.encode(`L${String(i).padStart(2, '0')}`), 45 + i * 4);
+  }
+  dv.setUint16(94, crc16(ms, 94), true);
+  const decS = decodePacket(ms);
+  assert.equal(decS.type, PKT_TYPE.MIDI_SNAPSHOT);
+  assert.equal(decS.data.port, 1);
+  assert.equal(decS.data.connected, true);
+  assert.equal(decS.data.keyMode, 1);
+  assert.equal(decS.data.clkEn, false);
+  assert.equal(decS.data.holdOn, true);
+  assert.equal(decS.data.layerAll, true);
+  assert.equal(decS.data.armed, true);
+  assert.equal(decS.data.activePort, 1);
+  assert.equal(decS.data.bank, 2);
+  assert.equal(decS.data.ch, 9);
+  assert.equal(decS.data.oct, -2);
+  assert.equal(decS.data.pgm, 44);
+  assert.equal(decS.data.multiCcIdx, 7);
+  assert.equal(decS.data.name, 'PRO-800');
+  assert.equal(decS.data.ccNum[11], 21);
+  assert.equal(decS.data.ccVal[11], 61);
+  assert.equal(decS.data.ccLbl[11], 'L11');
+
+  const pm = packParamSet(1, PARAM_GROUP.MIDI, 5, P_MIDI.CC_VAL, 99);
+  assert.deepEqual(parseParamSet(pm), { scope: 1, group: PARAM_GROUP.MIDI, slot: 5, param: P_MIDI.CC_VAL, val: 99 });
+}
+
 // 7. Packed BBS bundle validation
 const bbsHtmlPath = path.join(ROOT, 'build', 'bbs.html');
 const bbsGzPath = path.join(ROOT, 'build', 'bbs.html.gz');
@@ -415,6 +485,7 @@ assert.ok(rawHtml.includes('fx-bypassed'), 'FX bypass dimming missing');
 assert.ok(rawHtml.includes('ch-rng-'), 'Channel vocal range select missing');
 assert.ok(rawHtml.includes('ch-root-'), 'Channel root key select missing');
 assert.ok(rawHtml.includes('collapsed-meter'), 'Collapsed mini-meter missing');
+assert.ok(rawHtml.includes('btn-midi-deck') && rawHtml.includes('id="midi-deck"'), 'USB-MIDI Deck UI missing');
 assert.ok(!rawHtml.includes('id="inspector"'), 'Global inspector panel should be removed');
 for (const forbidden of ['mediabunny', 'viz-canvas', 'stage-pop', 'graphics-only', 'shader-open']) {
   assert.ok(!rawHtml.includes(forbidden), `Unexpected VizardFM artifact "${forbidden}" in packed BBS`);

@@ -148,6 +148,36 @@ button.warn{background:#4d3409;border-color:var(--amber);color:#ffe49e}
 .fx-param-row input[type=range]{width:100%;accent-color:var(--amber)}
 .master-strip .fx-param-row input[type=range]{accent-color:var(--mint)}
 
+/* USB-MIDI Controller Deck */
+#midi-deck{margin:8px 12px 0;padding:8px 10px;background:#0a1319;border:1px solid #264852;border-radius:7px;display:flex;flex-direction:column;gap:7px}
+#btn-midi-deck{display:inline-flex;align-items:center;gap:5px}
+#btn-midi-deck .fx-dot.live{background:var(--cyan);border-color:var(--cyan);box-shadow:0 0 5px var(--cyan)}
+.midi-hdr,.midi-route,.midi-banks{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.midi-ptab{display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border:1px solid #264049;border-radius:5px;background:#0f1b23;font-size:11px;cursor:pointer}
+.midi-ptab.active{border-color:var(--cyan);background:#122f3c;color:#e8fbff}
+.midi-ptab .dot{width:7px;height:7px;border-radius:50%;background:#354c54;flex-shrink:0}
+.midi-ptab .dot.on{background:var(--mint);box-shadow:0 0 4px var(--mint)}
+.midi-ptab .arm{font-size:9px;padding:1px 4px;border-radius:3px;border:1px solid #35505a;color:var(--muted)}
+.midi-ptab .arm.on{border-color:var(--amber);color:var(--amber);background:#2a200b}
+.midi-route{padding:6px 8px;background:var(--panel);border:1px solid var(--brd);border-radius:6px;font-size:11px}
+.midi-route label{display:inline-flex;align-items:center;gap:4px;color:var(--muted)}
+.midi-route input[type=number]{width:56px}
+.midi-cc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:7px}
+.midi-cc-card{display:flex;flex-direction:column;gap:5px;padding:7px 9px;background:var(--panel2);border:1px solid #233c46;border-radius:6px}
+.midi-cc-top{display:flex;align-items:center;gap:4px}
+.midi-lbl-in{width:54px;text-transform:uppercase;font-weight:700;color:var(--cyan)!important;text-align:center;padding:2px 4px!important}
+.midi-cc-num{width:54px;padding:2px 4px!important}
+.midi-cc-val{font-size:12px;font-weight:700;min-width:28px;text-align:right;color:#e8faf6}
+.midi-cc-card input[type=range]{width:100%;accent-color:var(--cyan)}
+.midi-mlt-btn{padding:2px 5px;font-size:10px}
+.midi-mlt-btn.on{background:#123846;border-color:var(--cyan);color:#8fe9ff}
+.midi-kbd{position:relative;height:66px;display:grid;grid-template-columns:repeat(16,1fr);gap:2px;user-select:none}
+.midi-wkey{background:#b8ced0;color:#0a1418;border:1px solid #182a30;border-radius:0 0 4px 4px;display:flex;align-items:flex-end;justify-content:center;padding:2px 0;font-size:9px;font-weight:700;cursor:pointer}
+.midi-wkey.mark{background:#d4efe9}
+.midi-wkey.down{background:var(--cyan);color:#041016}
+.midi-bkey{position:absolute;top:0;height:40px;width:4.2%;background:#101c22;border:1px solid #2c4c58;border-radius:0 0 3px 3px;cursor:pointer;z-index:2;padding:0}
+.midi-bkey.down{background:var(--amber);border-color:#fff}
+
 /* Modals & Toast */
 .modal{position:fixed;right:14px;top:54px;width:440px;max-width:calc(100vw - 28px);max-height:calc(100vh - 70px);overflow-y:auto;background:rgba(10,16,22,.97);border:1px solid var(--mint);border-radius:7px;padding:12px;z-index:40;display:flex;flex-direction:column;gap:9px;box-shadow:0 12px 32px rgba(0,0,0,.65)}
 .modal-docs{position:fixed;inset:54px 14px 14px auto;width:560px;max-width:calc(100vw - 28px);background:rgba(8,14,20,.97);border:1px solid var(--mint);border-radius:7px;z-index:45;display:flex;flex-direction:column;overflow:hidden}
@@ -216,6 +246,7 @@ button.warn{background:#4d3409;border-color:var(--amber);color:#ffe49e}
       </div>
 
       <div class="top-grp">
+        <button id="btn-midi-deck" title="Toggle USB-MIDI Controller Deck"><span id="midi-top-dot" class="fx-dot"></span> MIDI</button>
         <button id="btn-save" title="Save all settings to FM-1 flash [Ctrl+S]">SAVE</button>
         <button id="btn-toggle-all" title="Collapse or expand all mixer strips">Collapse All</button>
         <button id="btn-glo-open" title="FM-1 GLO settings and USB Tech diagnostics">GLO</button>
@@ -226,6 +257,8 @@ button.warn{background:#4d3409;border-color:var(--amber);color:#ffe49e}
       </div>
     </div>
   </header>
+
+  <section id="midi-deck" class="hidden" aria-label="USB-MIDI Controller Deck"></section>
 
   <main id="mixer-strips" aria-label="SUM-1 Horizontal Mixer Strips"></main>
 </div>

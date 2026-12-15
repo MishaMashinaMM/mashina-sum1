@@ -23,6 +23,8 @@ export const PKT_TYPE = {
   WIFI_PROVISION: 0x06,
   PING: 0x07,
   PONG: 0x08,
+  MIDI_SNAPSHOT: 0x09,
+  MIDI_LABEL: 0x0a,
 };
 
 export const PARAM_GROUP = {
@@ -34,6 +36,7 @@ export const PARAM_GROUP = {
   ACTION: 5,
   EQ: 6,
   DUCK: 7,
+  MIDI: 8,
 };
 
 export const P_STRIP = {
@@ -105,6 +108,75 @@ export const P_ACT = {
   MIDI_TRANSPORT: 5,
   FOCUS: 6,
 };
+
+export const P_MIDI = {
+  CH: 0,
+  CABLE: 1,
+  VEL: 2,
+  OCT: 3,
+  KEY_MODE: 4,
+  CLK_EN: 5,
+  PGM: 6,
+  HOLD: 7,
+  LAYER_BIT: 8,
+  LAYER_ALL: 9,
+  ACTIVE_PORT: 10,
+  BANK: 11,
+  MULTI_IDX: 12,
+  CC_NUM: 13,
+  CC_VAL: 14,
+  NOTE: 15,
+  PANIC: 16,
+  RESET: 17,
+};
+
+export const MIDI_BANK_NAMES = ['SYNTH', 'MOD/FX', 'MIX/USR', 'MULTI'];
+export const MIDI_DEF_CC_NUM = [74, 71, 73, 72, 1, 11, 91, 93, 7, 10, 64, 75];
+export const MIDI_DEF_CC_VAL = [96, 24, 16, 48, 0, 127, 32, 0, 100, 64, 0, 64];
+export const MIDI_DEF_CC_LBL = ['CUT', 'RES', 'ATK', 'REL', 'MOD', 'EXP', 'REV', 'CHO', 'VOL', 'PAN', 'SUS', 'BRT'];
+
+export const MIDI_TEMPLATES = [
+  {
+    name: 'Generic Synth',
+    cc: [
+      { cc: 74, lbl: 'CUT' }, { cc: 71, lbl: 'RES' }, { cc: 73, lbl: 'ATK' }, { cc: 72, lbl: 'REL' },
+      { cc: 1,  lbl: 'MOD' }, { cc: 11, lbl: 'EXP' }, { cc: 91, lbl: 'REV' }, { cc: 93, lbl: 'CHO' },
+      { cc: 7,  lbl: 'VOL' }, { cc: 10, lbl: 'PAN' }, { cc: 64, lbl: 'SUS' }, { cc: 75, lbl: 'BRT' },
+    ],
+  },
+  {
+    name: 'Roland Boutique / S-1',
+    cc: [
+      { cc: 74, lbl: 'CUT' }, { cc: 71, lbl: 'RES' }, { cc: 73, lbl: 'ATK' }, { cc: 72, lbl: 'REL' },
+      { cc: 3,  lbl: 'LFO' }, { cc: 13, lbl: 'SUB' }, { cc: 91, lbl: 'REV' }, { cc: 92, lbl: 'DLY' },
+      { cc: 7,  lbl: 'VOL' }, { cc: 75, lbl: 'DCY' }, { cc: 79, lbl: 'ENV' }, { cc: 5,  lbl: 'PRT' },
+    ],
+  },
+  {
+    name: 'Korg Volca / NTS',
+    cc: [
+      { cc: 43, lbl: 'CUT' }, { cc: 44, lbl: 'RES' }, { cc: 49, lbl: 'EGA' }, { cc: 50, lbl: 'EGD' },
+      { cc: 41, lbl: 'LFR' }, { cc: 42, lbl: 'LFI' }, { cc: 35, lbl: 'RVB' }, { cc: 34, lbl: 'DLY' },
+      { cc: 7,  lbl: 'VOL' }, { cc: 53, lbl: 'OSC' }, { cc: 54, lbl: 'SHP' }, { cc: 48, lbl: 'EGI' },
+    ],
+  },
+  {
+    name: 'Elektron Digitakt/tone',
+    cc: [
+      { cc: 74, lbl: 'FLT' }, { cc: 75, lbl: 'RES' }, { cc: 78, lbl: 'ATK' }, { cc: 80, lbl: 'REL' },
+      { cc: 102, lbl: 'LFO' }, { cc: 85, lbl: 'DLY' }, { cc: 86, lbl: 'RVB' }, { cc: 82, lbl: 'OVR' },
+      { cc: 95, lbl: 'LVL' }, { cc: 10, lbl: 'PAN' }, { cc: 70, lbl: 'TUN' }, { cc: 79, lbl: 'DCY' },
+    ],
+  },
+  {
+    name: 'GM / Organ Drawbar',
+    cc: [
+      { cc: 12, lbl: 'DR1' }, { cc: 13, lbl: 'DR2' }, { cc: 14, lbl: 'DR3' }, { cc: 15, lbl: 'DR4' },
+      { cc: 1,  lbl: 'ROT' }, { cc: 11, lbl: 'EXP' }, { cc: 91, lbl: 'RVB' }, { cc: 93, lbl: 'CHO' },
+      { cc: 7,  lbl: 'VOL' }, { cc: 10, lbl: 'PAN' }, { cc: 64, lbl: 'SUS' }, { cc: 74, lbl: 'BRT' },
+    ],
+  },
+];
 
 export const IN_MODES = ['ST', 'L', 'R', 'L+R'];
 export const LOW_CUTS = ['OFF', '80Hz', '120Hz', '180Hz'];
@@ -280,6 +352,28 @@ export function createDefaultState() {
       batteryPct: 85,
     },
     diag: null,
+    midi: {
+      activePort: 0,
+      bank: 0,
+      layerAll: false,
+      ports: Array.from({ length: 4 }, (_, i) => ({
+        connected: false,
+        name: '',
+        armed: i === 0,
+        holdOn: false,
+        ch: 0,
+        cable: 0,
+        vel: 100,
+        oct: 0,
+        keyMode: 0,
+        clkEn: true,
+        pgm: 255,
+        multiCcIdx: 0,
+        ccNum: [...MIDI_DEF_CC_NUM],
+        ccVal: [...MIDI_DEF_CC_VAL],
+        ccLbl: [...MIDI_DEF_CC_LBL],
+      })),
+    },
   };
 }
 
@@ -579,6 +673,80 @@ export function packWifiCreds(ssid, pass = '') {
   return buf;
 }
 
+export function parseMidiSnapshot(buf) {
+  if (!buf || buf.length < 96 || buf[3] !== PKT_TYPE.MIDI_SNAPSHOT) return null;
+  const sub = buf.subarray(0, 96);
+  if (!verifyPacketCrc(sub)) return null;
+  const port = sub[4];
+  if (port > 3) return null;
+  const dv = new DataView(sub.buffer, sub.byteOffset, 96);
+  const dec = new TextDecoder();
+  const readAscii = (start, len) => {
+    let end = start;
+    while (end < start + len && sub[end] !== 0) end++;
+    return dec.decode(sub.subarray(start, end)).trim();
+  };
+  const fl = sub[5];
+  const ccNum = [];
+  const ccVal = [];
+  const ccLbl = [];
+  for (let i = 0; i < 12; i++) {
+    ccNum.push(sub[21 + i] & 0x7f);
+    ccVal.push(sub[33 + i] & 0x7f);
+    ccLbl.push(readAscii(45 + i * 4, 4) || MIDI_DEF_CC_LBL[i]);
+  }
+  return {
+    port,
+    connected: Boolean(fl & 1),
+    keyMode: (fl & 2) ? 1 : 0,
+    clkEn: Boolean(fl & 4),
+    holdOn: Boolean(fl & 8),
+    layerAll: Boolean(fl & 16),
+    armed: Boolean(fl & 32),
+    activePort: sub[6] & 0x03,
+    bank: (sub[6] >> 4) & 0x03,
+    ch: sub[7] & 0x0f,
+    cable: sub[8] & 0x0f,
+    vel: Math.max(1, sub[9] & 0x7f),
+    oct: Math.max(-3, Math.min(3, dv.getInt8(10))),
+    pgm: sub[11] === 255 ? 255 : (sub[11] & 0x7f),
+    multiCcIdx: Math.min(11, sub[12]),
+    name: readAscii(13, 8),
+    ccNum,
+    ccVal,
+    ccLbl,
+  };
+}
+
+export function packMidiLabel(port, ccIdx, lbl) {
+  const buf = new Uint8Array(12);
+  buf[0] = PKT_MAGIC_0;
+  buf[1] = PKT_MAGIC_1;
+  buf[2] = PKT_VERSION;
+  buf[3] = PKT_TYPE.MIDI_LABEL;
+  buf[4] = (port | 0) & 0x03;
+  buf[5] = ((ccIdx | 0) % 12 + 12) % 12;
+  const clean = String(lbl || '').toUpperCase().replace(/[^\x20-\x7e]/g, '').slice(0, 4);
+  for (let i = 0; i < 4; i++) {
+    buf[6 + i] = i < clean.length ? clean.charCodeAt(i) : 0;
+  }
+  new DataView(buf.buffer).setUint16(10, crc16(buf, 10), true);
+  return buf;
+}
+
+export function parseMidiLabel(buf) {
+  if (!buf || buf.length < 12 || buf[3] !== PKT_TYPE.MIDI_LABEL) return null;
+  const sub = buf.subarray(0, 12);
+  if (!verifyPacketCrc(sub)) return null;
+  const port = sub[4];
+  const ccIdx = sub[5];
+  if (port > 3 || ccIdx >= 12) return null;
+  let end = 6;
+  while (end < 10 && sub[end] !== 0) end++;
+  const lbl = new TextDecoder().decode(sub.subarray(6, end)).trim();
+  return { port, ccIdx, lbl };
+}
+
 export function decodePacket(buf) {
   if (!buf || buf.length < 6) return null;
   if (buf[0] !== PKT_MAGIC_0 || buf[1] !== PKT_MAGIC_1 || buf[2] !== PKT_VERSION) return null;
@@ -597,6 +765,14 @@ export function decodePacket(buf) {
   }
   if (t === PKT_TYPE.SYS_DIAG) {
     const data = parseSysDiag(buf);
+    return data ? { type: t, data } : null;
+  }
+  if (t === PKT_TYPE.MIDI_SNAPSHOT) {
+    const data = parseMidiSnapshot(buf);
+    return data ? { type: t, data } : null;
+  }
+  if (t === PKT_TYPE.MIDI_LABEL) {
+    const data = parseMidiLabel(buf);
     return data ? { type: t, data } : null;
   }
   if (t === PKT_TYPE.PING || t === PKT_TYPE.PONG || t === PKT_TYPE.SYNC_REQ) {

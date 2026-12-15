@@ -3,7 +3,7 @@
 
 import {
   PKT_TYPE,
-  decodePacket, packParamSet, packSimple, packWifiCreds,
+  decodePacket, packMidiLabel, packParamSet, packSimple, packWifiCreds,
   sysexEncode, sysexDecode,
 } from './protocol.js';
 
@@ -601,6 +601,10 @@ export class Fm1Transport {
 
   sendParam(scope, group, slot, param, val) {
     return this.sendRaw(packParamSet(scope, group, slot, param, val));
+  }
+
+  sendMidiLabel(port, ccIdx, lbl) {
+    return this.sendRaw(packMidiLabel(port, ccIdx, lbl));
   }
 
   sendSyncReq() {
