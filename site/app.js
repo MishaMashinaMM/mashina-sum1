@@ -263,6 +263,12 @@
   }
 
   function applyManifestUi() {
+    document.querySelectorAll('[data-site-tag]').forEach((el) => {
+      el.textContent = manifest.tag;
+    });
+    document.querySelectorAll('[data-site-fwsc]').forEach((el) => {
+      el.textContent = manifest.filename;
+    });
     if (dlTagEl) dlTagEl.textContent = manifest.tag;
     if (dlBtn) {
       dlBtn.href = manifest.fwsc;

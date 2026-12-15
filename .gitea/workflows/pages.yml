@@ -7,6 +7,7 @@ on:
     paths:
       - "site/**"
       - "docs/assets/**"
+      - "scripts/gen_site_assets.py"
       - ".gitea/workflows/pages.yml"
   workflow_dispatch:
 
@@ -18,6 +19,67 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Stage latest release firmware
+        env:
+          GITEA_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          SERVER_URL: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import urllib.request
+
+          def fetch_json(url, token=""):
+              req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "sum1-pages"})
+              if token:
+                  req.add_header("Authorization", f"token {token}")
+              with urllib.request.urlopen(req, timeout=15) as r:
+                  return json.loads(r.read().decode("utf-8"))
+
+          urls = []
+          srv = os.environ.get("SERVER_URL", "").rstrip("/")
+          repo = os.environ.get("REPO", "")
+          tok = os.environ.get("GITEA_TOKEN", "")
+          if srv and repo:
+              urls.append((f"{srv}/api/v1/repos/{repo}/releases/latest", tok))
+          urls.append(("https://api.github.com/repos/grownseed/sum-1/releases/latest", ""))
+
+          rel = None
+          for u, t in urls:
+              try:
+                  rel = fetch_json(u, t)
+                  if rel and rel.get("tag_name"):
+                      break
+              except Exception as exc:
+                  print(f"Release lookup failed for {u}: {exc}")
+
+          if not rel or not rel.get("tag_name"):
+              print("WARNING: Could not fetch latest release; keeping committed site/firmware/.")
+              raise SystemExit(0)
+
+          tag = rel["tag_name"]
+          assets = rel.get("assets") or []
+          fw = next(
+              (a for a in assets if str(a.get("name", "")).startswith("sum1-") and str(a.get("name", "")).endswith(".fwsc")),
+              None,
+          )
+          if not fw or not fw.get("browser_download_url"):
+              print(f"WARNING: Release {tag} has no .fwsc asset; keeping committed site/firmware/.")
+              raise SystemExit(0)
+
+          tmp_fwsc = "/tmp/sum1-latest.fwsc"
+          dl_req = urllib.request.Request(fw["browser_download_url"], headers={"User-Agent": "sum1-pages"})
+          if tok and srv and fw["browser_download_url"].startswith(srv):
+              dl_req.add_header("Authorization", f"token {tok}")
+          with urllib.request.urlopen(dl_req, timeout=30) as r, open(tmp_fwsc, "wb") as f:
+              f.write(r.read())
+
+          env = dict(os.environ, SUM1_VERSION=tag.lstrip("v"))
+          subprocess.run(["python3", "scripts/gen_site_assets.py", "--firmware-only", "--fwsc", tmp_fwsc], check=True, env=env)
+          PY
 
       - name: Deploy site/ via Wrangler
         env:

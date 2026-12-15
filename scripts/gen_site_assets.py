@@ -384,6 +384,74 @@ def generate_og_card(version: str) -> None:
     print(f"Wrote {os.path.relpath(out_path, ROOT)}")
 
 
+def stamp_site_version(manifest: dict, site_dir: str = SITE_DIR) -> None:
+    tag = manifest["tag"]
+    ver = manifest["version"]
+    prod = manifest["product"]
+    fname = manifest["filename"]
+    size = int(manifest["size"])
+    kib = f"{size / 1024.0:.1f}"
+    sha = manifest["sha256"]
+
+    idx_path = os.path.join(site_dir, "index.html")
+    if os.path.isfile(idx_path):
+        with open(idx_path, "r", encoding="utf-8") as f:
+            s = f.read()
+        s = re.sub(r"(<span data-site-tag>)v[0-9A-Za-z._-]+(</span>)", rf"\g<1>{tag}\g<2>", s)
+        s = re.sub(r"(<span data-site-fwsc>)[^<]+(</span>)", rf"\g<1>{fname}\g<2>", s)
+        s = re.sub(r'(<span id="dl-tag">)v[0-9A-Za-z._-]+(</span>)', rf"\g<1>{tag}\g<2>", s)
+        s = re.sub(
+            r'(<strong id="flash-pkg-info">)[^<]+(</strong>)',
+            rf"\g<1>SUM-1 {tag} &middot; {prod} &middot; {kib} KiB\g<2>",
+            s,
+        )
+        s = re.sub(
+            r'(<a id="btn-download-fwsc"[^>]*?\bdownload=")[^"]+("[^>]*>\s*)Download\s+sum1-[^<\s]+\.fwsc(\s*</a>)',
+            rf"\g<1>{fname}\g<2>Download {fname}\g<3>",
+            s,
+        )
+        s = re.sub(r'(<span id="dl-size">)[^<]+(</span>)', rf"\g<1>{kib} KiB\g<2>", s)
+        s = re.sub(
+            r'(<code id="dl-sha">)[^<]+(</code>)',
+            rf"\g<1>{sha[:8]}&hellip;{sha[-8:]}\g<2>",
+            s,
+        )
+        s = re.sub(
+            r'(<button id="btn-copy-sha"[^>]*?\bdata-sha=")[0-9a-fA-F]+(")',
+            rf"\g<1>{sha}\g<2>",
+            s,
+        )
+        with open(idx_path, "w", encoding="utf-8") as f:
+            f.write(s)
+
+    docs_path = os.path.join(site_dir, "docs.html")
+    if os.path.isfile(docs_path):
+        with open(docs_path, "r", encoding="utf-8") as f:
+            s = f.read()
+        s = re.sub(r"(<span data-site-tag>)v[0-9A-Za-z._-]+(</span>)", rf"\g<1>{tag}\g<2>", s)
+        with open(docs_path, "w", encoding="utf-8") as f:
+            f.write(s)
+
+    app_path = os.path.join(site_dir, "app.js")
+    if os.path.isfile(app_path):
+        with open(app_path, "r", encoding="utf-8") as f:
+            s = f.read()
+        rep = (
+            "let manifest = {\n"
+            f"    version: '{ver}',\n"
+            f"    tag: '{tag}',\n"
+            f"    product: '{prod}',\n"
+            f"    fwsc: '{manifest['fwsc']}',\n"
+            f"    filename: '{fname}',\n"
+            f"    size: {size},\n"
+            f"    sha256: '{sha}',\n"
+            "  };"
+        )
+        s = re.sub(r"let manifest = \{[\s\S]*?\};", lambda _m: rep, s, count=1)
+        with open(app_path, "w", encoding="utf-8") as f:
+            f.write(s)
+
+
 def stage_firmware(version: str, fwsc_path: str = None) -> bool:
     src = fwsc_path or os.path.join(BUILD_DIR, "fm1", "sum1.fwsc")
     if not os.path.isfile(src):
@@ -425,6 +493,7 @@ def stage_firmware(version: str, fwsc_path: str = None) -> bool:
         json.dump(manifest, f, indent=2)
         f.write("\n")
 
+    stamp_site_version(manifest)
     print(f"Staged {os.path.relpath(dst_fwsc, ROOT)} and {os.path.relpath(dst_json, ROOT)} ({tag}, {len(raw)} B)")
     return True
 
