@@ -986,14 +986,25 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 50u);
     assert(fb[220 * S1_FB_W + 20] != 0u);
     assert(fb[24 * S1_FB_W + 2] == s1_rgb(40, 220, 175)); /* Master border */
-    assert(fb[176 * S1_FB_W + 2] == s1_rgb(40, 220, 175));
+    assert(fb[162 * S1_FB_W + 2] == s1_rgb(40, 220, 175));
     assert(fb[65 * S1_FB_W + 48] == s1_rgb(8, 12, 16)); /* Strip gap */
     assert(fb[24 * S1_FB_W + 49] == s1_rgb(36, 96, 94)); /* CH1 */
     assert(fb[24 * S1_FB_W + 96] == s1_rgb(36, 96, 94)); /* CH2 */
     assert(fb[24 * S1_FB_W + 143] == s1_rgb(30, 38, 44)); /* CH3 unplugged */
     assert(fb[24 * S1_FB_W + 190] == s1_rgb(30, 38, 44)); /* CH4 unplugged */
-    assert(fb[179 * S1_FB_W + 6] == s1_rgb(40, 220, 175)); /* Enlarged levels panel */
+    assert(fb[164 * S1_FB_W + 6] == s1_rgb(40, 220, 175)); /* Enlarged levels panel */
     assert(fb[237 * S1_FB_W + 6] == s1_rgb(40, 220, 175));
+    for (int k = 0; k < 4; k++) {
+        unsigned white_label = 0u, white_value = 0u;
+        int x0 = 8 + k * 56;
+        for (int x = x0; x < x0 + 54; x++) {
+            for (int y = 203; y < 217; y++)
+                if (fb[y * S1_FB_W + x] == 0xFFFFu) white_label++;
+            for (int y = 221; y < 235; y++)
+                if (fb[y * S1_FB_W + x] == 0xFFFFu) white_value++;
+        }
+        assert(white_label > 20u && white_value > 20u);
+    }
     mix.master_peak_l = 8000u;
     mix.master_hold_l = 20000u;
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 50u);
@@ -1416,10 +1427,22 @@ static void test_ui_controls_leds_and_screens(void) {
     bool found_dim_lp = false;
     for (int y = 57; y < 65; y++)
         for (int x = 68; x < 79; x++)
-            if (fb[y * S1_FB_W + x] == s1_rgb(108, 86, 46)) found_dim_lp = true;
+            if (fb[y * S1_FB_W + x] == s1_rgb(152, 112, 55)) found_dim_lp = true;
     assert(found_dim_lp); /* CH1 bypassed LP tag dimmed */
+    bool found_inactive_hp = false;
+    for (int y = 66; y < 73; y++)
+        for (int x = 68; x < 79; x++)
+            if (fb[y * S1_FB_W + x] == s1_rgb(108, 132, 142)) found_inactive_hp = true;
+    assert(found_inactive_hp); /* Brighter disabled FX */
+    mix.ch[0].fx_bypass = 0u;
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1755u);
+    bool found_neon_lp = false;
+    for (int y = 57; y < 64; y++)
+        for (int x = 68; x < 79; x++)
+            if (fb[y * S1_FB_W + x] == s1_rgb(64, 255, 72)) found_neon_lp = true;
+    assert(found_neon_lp); /* Enabled, unbypassed FX must be neon green */
     bool found_mono_badge = false;
-    for (int y = 132; y < 177; y++)
+    for (int y = 130; y < 162; y++)
         for (int x = 5; x < 44; x++)
             if (fb[y * S1_FB_W + x] == s1_rgb(80, 210, 255)) found_mono_badge = true;
     assert(found_mono_badge); /* Master status area retains mono indication */
@@ -4012,7 +4035,7 @@ static void test_store_scene_persistence_and_tuner(void) {
     {
         bool found_needle = false;
         for (int x = 10; x < 54; x++) {
-            if (fb[199 * S1_FB_W + x] == s1_rgb(40, 220, 175)) { found_needle = true; break; }
+            if (fb[184 * S1_FB_W + x] == s1_rgb(40, 220, 175)) { found_needle = true; break; }
         }
         assert(found_needle);
     }
