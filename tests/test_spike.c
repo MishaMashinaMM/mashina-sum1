@@ -1024,10 +1024,27 @@ static void test_ui_controls_leds_and_screens(void) {
         }
         assert(white_label > 20u && white_value > 20u);
     }
+    /* Every meter, including unplugged channels, has a complete outline. */
+    for (int bus = 0; bus < 5; bus++) {
+        for (int lr = 0; lr < 2; lr++) {
+            int mx = 2 + 47 * bus + 4 + lr * 7;
+            uint16_t frame = s1_rgb(104, 122, 132);
+            for (int px = mx - 1; px <= mx + 5; px++) {
+                assert(fb[56 * S1_FB_W + px] == frame);
+                assert(fb[128 * S1_FB_W + px] == frame);
+            }
+            for (int y = 57; y < 128; y++) {
+                assert(fb[y * S1_FB_W + mx - 1] == frame);
+                assert(fb[y * S1_FB_W + mx + 5] == frame);
+            }
+        }
+    }
     mix.master_peak_l = 8000u;
     mix.master_hold_l = 20000u;
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 50u);
     assert(fb[127 * S1_FB_W + 6] == s1_rgb(40, 232, 120)); /* Vertical meter grows from bottom */
+    assert(fb[56 * S1_FB_W + 6] == s1_rgb(104, 122, 132));
+    assert(fb[128 * S1_FB_W + 6] == s1_rgb(104, 122, 132));
     assert(fb[57 * S1_FB_W + 6] == s1_rgb(20, 30, 36)); /* Quiet top */
     assert(fb[(57 + 71 - 52) * S1_FB_W + 6] == s1_rgb(245, 250, 248)); /* Hold marker */
     mix.master_peak_l = 0u;
