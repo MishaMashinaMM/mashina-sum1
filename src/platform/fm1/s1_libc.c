@@ -95,8 +95,11 @@ int vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap) {
         char pad = ' ';
         int width = 0;
         int prec = -1;
-        if (*fmt == '0') {
-            pad = '0';
+        int plus = 0;
+        /* Flags may appear in either order, e.g. %+03d or %0+3d. */
+        while (*fmt == '+' || *fmt == '0') {
+            if (*fmt == '+') plus = 1;
+            else pad = '0';
             fmt++;
         }
         while (*fmt >= '0' && *fmt <= '9') {
@@ -106,9 +109,14 @@ int vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap) {
         if (*fmt == '.') {
             fmt++;
             prec = 0;
-            while (*fmt >= '0' && *fmt <= '9') {
-                prec = prec * 10 + (*fmt - '0');
+            if (*fmt == '*') {
+                prec = va_arg(ap, int);
                 fmt++;
+            } else {
+                while (*fmt >= '0' && *fmt <= '9') {
+                    prec = prec * 10 + (*fmt - '0');
+                    fmt++;
+                }
             }
         }
         if (*fmt == 'z' || *fmt == 'l') fmt++;
@@ -141,13 +149,22 @@ int vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap) {
         case 'd':
         case 'i': {
             int v = va_arg(ap, int);
-            if (v < 0) {
-                put_ch(buf, cap, &pos, '-');
+            unsigned int mag = (v < 0) ? (unsigned int)(-(v + 1)) + 1u : (unsigned int)v;
+            char sign = (v < 0) ? '-' : (plus ? '+' : '\0');
+            if (sign) {
+                if (pad == ' ') {
+                    unsigned int n = mag;
+                    int digits = 1;
+                    while (n >= 10u) { n /= 10u; digits++; }
+                    while (width > digits + 1) {
+                        put_ch(buf, cap, &pos, ' ');
+                        width--;
+                    }
+                }
+                put_ch(buf, cap, &pos, sign);
                 if (width > 0) width--;
-                put_uint_base(buf, cap, &pos, (unsigned int)(-(v + 1)) + 1u, 10u, 0, width, pad);
-            } else {
-                put_uint_base(buf, cap, &pos, (unsigned int)v, 10u, 0, width, pad);
             }
+            put_uint_base(buf, cap, &pos, mag, 10u, 0, width, pad);
             break;
         }
         default:
