@@ -153,25 +153,6 @@ static void ui_edit_eq_knob(s1_eq_cfg_t *eq, uint8_t p, int8_t d,
     }
 }
 
-static void ui_fmt_eq_cell(const s1_eq_cfg_t *eq, uint8_t p, char *cell, size_t cap,
-                           uint16_t fg, uint16_t acc, uint16_t *col) {
-    *col = fg;
-    if (p == 0u) {
-        snprintf(cell, cap, "LO:%+d", (int)eq->low_db);
-        if (eq->low_db != 0) *col = acc;
-    } else if (p == 1u) {
-        snprintf(cell, cap, "MD:%+d", (int)eq->mid_db);
-        if (eq->mid_db != 0) *col = acc;
-    } else if (p == 2u) {
-        char fbuf[10];
-        s1_eq_format_frq(eq->mid_frq, fbuf, sizeof(fbuf));
-        snprintf(cell, cap, "FQ:%s", fbuf);
-    } else {
-        snprintf(cell, cap, "HI:%+d", (int)eq->hi_db);
-        if (eq->hi_db != 0) *col = acc;
-    }
-}
-
 static inline bool fx_is_ch_only(uint8_t fx) {
     return fx >= S1_FX_MASTER_COUNT;
 }
@@ -1765,6 +1746,38 @@ static void mixer_param_cell(uint16_t *fb, int x, int y, unsigned knob,
     mixer_center_text(fb, x, y + (vs == 2 ? 28 : 31), 54, val, white, vs);
 }
 
+/* EQ controls retain full-size numbers even at +/-12 dB, with explicit
+ * units next to the number in a smaller font. All four live values are
+ * read from the selected bus every frame, independent of the HUD. */
+static void mixer_eq_cell(uint16_t *fb, int x, int y, uint8_t p,
+                          const s1_eq_cfg_t *eq, uint16_t fg, uint16_t acc) {
+    static const char *const names[4] = { "LOW", "MID", "FREQ", "HIGH" };
+    char kid[8], value[10];
+    const char *unit = "dB";
+    int gain = 0;
+    if (p == 2u) {
+        s1_eq_format_frq(eq->mid_frq, value, sizeof(value));
+        size_t n = strlen(value);
+        if (n > 0u) {
+            unit = (value[n - 1u] == 'K') ? "kHz" : "Hz";
+            value[n - 1u] = '\0';
+        }
+    } else {
+        gain = (p == 0u) ? eq->low_db : (p == 1u) ? eq->mid_db : eq->hi_db;
+        snprintf(value, sizeof(value), "%+d", gain);
+    }
+    snprintf(kid, sizeof(kid), "K%u", (unsigned)p + 1u);
+    const uint16_t white = s1_rgb(255, 255, 255);
+    if (p != 2u && gain != 0) s1_fill(fb, x + 5, y + 2, 3, 3, acc);
+    mixer_center_text(fb, x, y, 54, kid, white, 1);
+    mixer_center_text(fb, x, y + 10, 54, names[p], white, 2);
+    int vw = ((int)strlen(value) * 6 - 1) * 2;
+    int uw = (int)strlen(unit) * 6 - 1;
+    int vx = x + (54 - vw - 2 - uw) / 2;
+    s1_text(fb, vx, y + 28, value, white, 2);
+    s1_text(fb, vx + vw + 2, y + 35, unit, fg, 1);
+}
+
 /* Top status bar connectivity icons + BPM + active channel count */
 static void render_top_status_bar(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t *mix,
                                   const s1_sched_t *sched, const s1_sys_status_t *sys,
@@ -2062,10 +2075,12 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
                      (ui->env_held && ui->k_mode != S1_KMODE_LEVELS) ? "LEVELS (HOLD)" : "MIX LEVELS");
             title_col = acc;
         } else if (km == S1_KMODE_EDIT) {
+            bool eq_page = (scope < 0) ? (ui->edit_page == 1u) : (ui->edit_page == 2u);
             if (scope < 0) {
-                snprintf(title, sizeof(title), "MST EDIT %u/3", (unsigned)(ui->edit_page + 1u));
+                snprintf(title, sizeof(title), eq_page ? "MST EQ %u/3" : "MST EDIT %u/3",
+                         (unsigned)(ui->edit_page + 1u));
             } else {
-                snprintf(title, sizeof(title), "CH%d EDIT %u/3",
+                snprintf(title, sizeof(title), eq_page ? "CH%d EQ %u/3" : "CH%d EDIT %u/3",
                          (int)scope + 1, (unsigned)(ui->edit_page + 1u));
             }
             title_col = cyan;
@@ -2172,9 +2187,7 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
                         else              snprintf(cell, sizeof(cell), "OUT:%s", mix->master_mono ? "MNO" : "ST");
                         mixer_param_cell(fb, kx, py + 29, (unsigned)p + 1u, cell, (p < 2u) ? cyan : fg);
                     } else if (ui->edit_page == 1u) {
-                        uint16_t ecol = fg;
-                        ui_fmt_eq_cell(&mix->master_eq, p, cell, sizeof(cell), fg, acc, &ecol);
-                        mixer_param_cell(fb, kx, py + 29, (unsigned)p + 1u, cell, ecol);
+                        mixer_eq_cell(fb, kx, py + 29, p, &mix->master_eq, fg, acc);
                     } else {
                         uint16_t dcol = fg;
                         if (p == 0u) {
@@ -2209,9 +2222,7 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
                     else              snprintf(cell, sizeof(cell), "LC:%s",   s1_low_cut_name(ic->low_cut));
                     mixer_param_cell(fb, kx, py + 29, (unsigned)p + 1u, cell, (p == 0u && ic->pre_db != 0) ? acc : fg);
                 } else {
-                    uint16_t ecol = fg;
-                    ui_fmt_eq_cell(&mix->ch[scope].eq, p, cell, sizeof(cell), fg, acc, &ecol);
-                    mixer_param_cell(fb, kx, py + 29, (unsigned)p + 1u, cell, ecol);
+                    mixer_eq_cell(fb, kx, py + 29, p, &mix->ch[scope].eq, fg, acc);
                 }
                 continue;
             }
