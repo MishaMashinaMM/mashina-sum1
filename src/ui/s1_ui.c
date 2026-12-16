@@ -1933,7 +1933,8 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
         char vbuf[12];
         snprintf(vbuf, sizeof(vbuf), "%u%%", (unsigned)(((int)mix->master_vol * 100 + 127) / 255));
         mixer_center_text(fb, x + 2, 40, 42, vbuf, fg, 1);
-        s1_text(fb, x + 4, 49, "L R", acc, 1);
+        s1_text(fb, x + 4, 49, "L", acc, 1);
+        s1_text(fb, x + 11, 49, "R", acc, 1);
         render_vertical_meter(fb, x + 4, 57, 5, 71, mix->master_peak_l, mix->master_hold_l, m_bg);
         render_vertical_meter(fb, x + 11, 57, 5, 71, mix->master_peak_r, mix->master_hold_r, m_bg);
         uint8_t mst_foc = fx_is_ch_only(ui->focused_fx) ? (uint8_t)S1_FX_LPF : ui->focused_fx;
@@ -1984,7 +1985,8 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
             mixer_center_text(fb, x + 2, 40, 42, vbuf, text_col, 1);
             fmt_pan(mc->pan, pbuf, sizeof(pbuf));
             mixer_center_text(fb, x + 19, 49, 25, pbuf, text_col, 1);
-            s1_text(fb, x + 4, 49, "L R", dim, 1);
+            s1_text(fb, x + 4, 49, "L", dim, 1);
+            s1_text(fb, x + 11, 49, "R", dim, 1);
             render_vertical_meter(fb, x + 4, 57, 5, 71, mc->peak_l, mc->peak_hold_l, m_bg);
             render_vertical_meter(fb, x + 11, 57, 5, 71, mc->peak_r, mc->peak_hold_r, m_bg);
             uint32_t rate = mc->src_rate;
