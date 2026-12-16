@@ -928,6 +928,25 @@ static void test_mixer_fx_stress_and_headroom(void) {
     assert(out[255 * 2] > 6000000 && out[255 * 2 + 1] < -6000000);
 }
 
+/* Compare the rendered EQ labels and values against known glyphs. */
+static void assert_eq_readout(const uint16_t *fb, unsigned knob, const char *label,
+                              const char *value, const char *unit) {
+    static uint16_t expected[S1_FB_W * S1_FB_H];
+    const int x = 8 + (int)knob * 56;
+    const uint16_t bg = s1_rgb(13, 24, 28);
+    s1_fill(expected, x, 203, 54, 32, bg);
+    const int lw = ((int)strlen(label) * 6 - 1) * 2;
+    s1_text(expected, x + (54 - lw) / 2, 203, label, 0xFFFFu, 2);
+    const int vw = ((int)strlen(value) * 6 - 1) * 2;
+    const int uw = (int)strlen(unit) * 6 - 1;
+    const int vx = x + (54 - vw - 2 - uw) / 2;
+    s1_text(expected, vx, 221, value, 0xFFFFu, 2);
+    s1_text(expected, vx + vw + 2, 228, unit, s1_rgb(235, 248, 244), 1);
+    for (int y = 203; y < 235; y++)
+        for (int px = x; px < x + 54; px++)
+            assert(fb[y * S1_FB_W + px] == expected[y * S1_FB_W + px]);
+}
+
 static void test_ui_controls_leds_and_screens(void) {
     static s1_mixer_t mix;
     static s1_sched_t sched;
@@ -1238,16 +1257,33 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1496u, &act);
     assert(s1_ui_active_kmode(&ui) == S1_KMODE_EDIT && ui.edit_page == 1u);
     in.enc[S1_ENC_K1] = +4; /* MST EQ LO +4 */
+    in.enc[S1_ENC_K2] = -12;
     in.enc[S1_ENC_K3] = +2; /* MST EQ FQ 128+32=160 */
+    in.enc[S1_ENC_K4] = +12;
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1496u, &act);
     assert(mix.master_eq.low_db == 4 && mix.master_eq.mid_frq == 160u);
+    assert(mix.master_eq.mid_db == -12 && mix.master_eq.hi_db == 12);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1496u);
+    assert_eq_readout(fb, 0u, "LOW", "+4", "dB");
+    assert_eq_readout(fb, 1u, "MID", "-12", "dB");
+    assert_eq_readout(fb, 2u, "FREQ", "1.6", "kHz");
+    assert_eq_readout(fb, 3u, "HIGH", "+12", "dB");
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, ui.hud_until_ms + 1u);
+    assert_eq_readout(fb, 0u, "LOW", "+4", "dB");
+    assert_eq_readout(fb, 1u, "MID", "-12", "dB");
+    assert_eq_readout(fb, 2u, "FREQ", "1.6", "kHz");
+    assert_eq_readout(fb, 3u, "HIGH", "+12", "dB");
     /* Long-press EDIT on Page 2/3 resets Master EQ WITHOUT advancing to Page 3/3 */
     memset(&in, 0, sizeof(in));
     in.buttons = (1u << S1_BTN_EDIT);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1497u, &act);
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1497u + S1_LONG_PRESS_MS, &act);
     assert(mix.master_eq.low_db == 0 && ui.edit_page == 1u && s1_ui_active_kmode(&ui) == S1_KMODE_EDIT);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1497u + S1_LONG_PRESS_MS);
+    assert_eq_readout(fb, 0u, "LOW", "+0", "dB");
+    assert_eq_readout(fb, 1u, "MID", "+0", "dB");
+    assert_eq_readout(fb, 2u, "FREQ", "1.1", "kHz");
+    assert_eq_readout(fb, 3u, "HIGH", "+0", "dB");
     memset(&in, 0, sizeof(in));
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 2060u, &act);
     assert(ui.edit_page == 1u);
@@ -1303,10 +1339,19 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 2072u, &act);
     assert(s1_ui_active_kmode(&ui) == S1_KMODE_EDIT && ui.edit_page == 2u);
     in.enc[S1_ENC_K1] = +3; /* CH1 EQ LO +3 */
+    in.enc[S1_ENC_K2] = -6;
+    in.enc[S1_ENC_K3] = -4; /* 128-64=64 -> 524 Hz */
     in.enc[S1_ENC_K4] = -5; /* CH1 EQ HI -5 */
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 2073u, &act);
     assert(mix.ch[0].eq.low_db == 3 && mix.ch[0].eq.hi_db == -5);
+    assert(mix.ch[0].eq.mid_db == -6 && mix.ch[0].eq.mid_frq == 64u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 2073u);
+    assert_eq_readout(fb, 0u, "LOW", "+3", "dB");
+    assert_eq_readout(fb, 1u, "MID", "-6", "dB");
+    assert_eq_readout(fb, 2u, "FREQ", "524", "Hz");
+    assert_eq_readout(fb, 3u, "HIGH", "-5", "dB");
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, ui.hud_until_ms + 1u);
+    assert_eq_readout(fb, 2u, "FREQ", "524", "Hz");
     s1_mixer_reset_eq(&mix.ch[0].eq);
     /* Tap EDIT again -> exits cleanly; long-press EDIT resets current page */
     memset(&in, 0, sizeof(in));
