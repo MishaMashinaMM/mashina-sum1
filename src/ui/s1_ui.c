@@ -1642,6 +1642,9 @@ static void render_vertical_meter(uint16_t *fb, int x, int y, int w, int h,
     if (v > 96u && fill < 2) fill = 2;
     int mid = (h * 65) / 100;
     int hi_span = h - mid;
+    /* One-pixel frame outside the full meter range, including at silence.
+     * Keep the existing interior dimensions, gradient and peak mapping. */
+    s1_rect(fb, x - 1, y - 1, w + 2, h + 2, s1_rgb(104, 122, 132));
     s1_fill(fb, x, y, w, h, bg);
     for (int dy = 0; dy < fill; dy++) {
         uint8_t r, g, b;
@@ -2029,8 +2032,8 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
                 mc->in_cfg.phase_inv != 0u || mc->in_cfg.low_cut != 0u)
                 mixer_status_badge(fb, x + 3, 137, &n, "IN", cyan, bg);
         } else {
-            s1_fill(fb, x + 4, 57, 5, 71, s1_rgb(20, 24, 28));
-            s1_fill(fb, x + 11, 57, 5, 71, s1_rgb(20, 24, 28));
+            render_vertical_meter(fb, x + 4, 57, 5, 71, 0u, 0u, s1_rgb(20, 24, 28));
+            render_vertical_meter(fb, x + 11, 57, 5, 71, 0u, 0u, s1_rgb(20, 24, 28));
             if (sys->midi_ports[ch].connected) {
                 const char *nm = sys->midi_ports[ch].name[0] ? sys->midi_ports[ch].name : "DEV";
                 char line[8];
