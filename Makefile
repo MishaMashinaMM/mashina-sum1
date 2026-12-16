@@ -21,8 +21,13 @@ $(BUILD_DIR)/test_spike: tests/test_spike.c src/mix/s1_dsp.h src/mix/s1_stream.c
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) tests/test_spike.c src/mix/s1_stream.c src/mix/s1_vocoder.c src/mix/s1_autotune.c src/mix/s1_choir.c src/mix/s1_mixer.c src/midi/s1_midi_ctrl.c src/store/s1_store.c src/ui/s1_text.c src/ui/s1_splash.c src/ui/s1_ui.c src/debug/s1_diag.c src/debug/s1_rpc.c src/core/s1_proto.c src/net/s1_mini_tcp.c src/net/s1_usb_ncm.c -o $@
 
-test: bbs $(BUILD_DIR)/test_spike
+$(BUILD_DIR)/test_fm1_printf: tests/test_fm1_printf.c src/platform/fm1/s1_libc.c
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_fm1_printf.c -o $@
+
+test: bbs $(BUILD_DIR)/test_spike $(BUILD_DIR)/test_fm1_printf
 	./$(BUILD_DIR)/test_spike
+	./$(BUILD_DIR)/test_fm1_printf
 	node tests/test_bbs.mjs
 
 # Flashable FM-1 package (run inside the WL82 Docker image, see README)
