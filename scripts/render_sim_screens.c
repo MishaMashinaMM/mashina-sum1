@@ -198,6 +198,33 @@ int main(int argc, char **argv) {
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1000u);
     if (write_rgb565(out_dir, "sim-vocoder.rgb565", fb) != 0) return 1;
 
+    /* Master EQ: demonstrate both signed extremes, a kHz value and zero. */
+    init_demo_state(&mix, &sched, &ui, &sys);
+    ui.screen = S1_SCR_MIXER;
+    ui.selected_ch = -1;
+    ui.k_mode = S1_KMODE_EDIT;
+    ui.edit_page = 1u;
+    mix.master_eq.low_db = -12;
+    mix.master_eq.mid_db = 5;
+    mix.master_eq.mid_frq = 160u;
+    mix.master_eq.hi_db = 0;
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1000u);
+    if (write_rgb565(out_dir, "sim-master-eq.rgb565", fb) != 0) return 1;
+
+    /* Channel EQ: different settings, Hz frequency and active HUD. */
+    init_demo_state(&mix, &sched, &ui, &sys);
+    ui.screen = S1_SCR_MIXER;
+    ui.selected_ch = 0;
+    ui.k_mode = S1_KMODE_EDIT;
+    ui.edit_page = 2u;
+    mix.ch[0].eq.low_db = 3;
+    mix.ch[0].eq.mid_db = -6;
+    mix.ch[0].eq.mid_frq = 64u;
+    mix.ch[0].eq.hi_db = 12;
+    s1_ui_hud(&ui, "CH1 EQ HI:+12dB", 1000u);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1000u);
+    if (write_rgb565(out_dir, "sim-channel-eq.rgb565", fb) != 0) return 1;
+
     /* 4. GLO Settings & Connectivity screen */
     init_demo_state(&mix, &sched, &ui, &sys);
     ui.screen  = S1_SCR_GLO;
