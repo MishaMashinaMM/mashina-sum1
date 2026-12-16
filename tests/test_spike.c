@@ -4011,8 +4011,8 @@ static void test_store_scene_persistence_and_tuner(void) {
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 120u);
     {
         bool found_needle = false;
-        for (int x = 64; x < 108; x++) {
-            if (fb[214 * S1_FB_W + x] == s1_rgb(40, 220, 175)) { found_needle = true; break; }
+        for (int x = 10; x < 54; x++) {
+            if (fb[199 * S1_FB_W + x] == s1_rgb(40, 220, 175)) { found_needle = true; break; }
         }
         assert(found_needle);
     }
