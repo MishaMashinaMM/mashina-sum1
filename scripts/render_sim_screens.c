@@ -202,8 +202,7 @@ int main(int argc, char **argv) {
     init_demo_state(&mix, &sched, &ui, &sys);
     ui.screen = S1_SCR_MIXER;
     ui.selected_ch = -1;
-    ui.k_mode = S1_KMODE_EDIT;
-    ui.edit_page = 1u;
+    ui.k_mode = S1_KMODE_EQ;
     mix.master_eq.low_db = -12;
     mix.master_eq.mid_db = 5;
     mix.master_eq.mid_frq = 160u;
@@ -215,8 +214,8 @@ int main(int argc, char **argv) {
     init_demo_state(&mix, &sched, &ui, &sys);
     ui.screen = S1_SCR_MIXER;
     ui.selected_ch = 0;
-    ui.k_mode = S1_KMODE_EDIT;
-    ui.edit_page = 2u;
+    ui.k_mode = S1_KMODE_EQ;
+    mix.ch[1].eq.hi_db = -3; /* nonflat, unfocused EQ is green */
     mix.ch[0].eq.low_db = 3;
     mix.ch[0].eq.mid_db = -6;
     mix.ch[0].eq.mid_frq = 64u;

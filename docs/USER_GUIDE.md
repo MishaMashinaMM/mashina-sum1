@@ -68,6 +68,7 @@ Selected scope is always shown as a pill in the **top bar** (`MST` or `CH2`…).
   bus hits full scale.
 - **Effect row** under each meter shows the 2-letter names of all 16 white-key
   effects; ones switched **on** highlight brightly, while off ones stay faded.
+- **EQ tag** below each audio meter: grey = flat, green = nonflat, cyan = focused for K1–K4 editing.
 - **Bottom strip:** what **K1–K4** currently control — by default **Mix Levels**
   (`C1`–`C4` volumes); switches to effect parameters (`FX` / white key),
   Song/Channel setup (`EDIT`), or Vocoder (`LFO`).
@@ -91,8 +92,9 @@ See [Settings (GLO screen)](#settings-glo-screen).
 | **Black keys 1–4** (`F♯3`–`C♯4`) | Select an input (hold = peek, tap = lock) | — |
 | **Black keys 5–8** (`D♯4, F♯4, G♯4, A♯4`) | Direct mute toggle for **CH1–CH4** without changing scope | Same |
 | **Black keys 9–10** (`C♯5, D♯5`) | **Quick Mix Scenes 1–2**: hold (~½ s) to save, tap to recall, **REC + tap** to clear | Same |
+| **Rightmost black key (F♯5)** | Direct Master EQ: tap to focus K1–K4, hold (~½ s) without other controls to reset | Same, for the selected input |
 | **White keys 1–16** (`F3`…`G5`) | Pick one of the 13 effects on **Master** (`F3`–`D5`; `E5` Auto-Tune / `F5` Choir / `G5` Anti-Feedback jump to first input) and switch K1–K4 to FX mode | Pick any of the 16 effects (`F3`–`G5`) on **that input only** |
-| **K1–K4** | Default (`ENV`): adjust **CH1–CH4 levels simultaneously** (faster turns accelerate); in `FX`: edit the focused effect; in `EDIT`: Song Key, Limiter & Mono | Same (`ENV` = CH1–CH4 levels, `FX` = that input's effect, `EDIT` = Key/Scale or Input Strip) |
+| **K1–K4** | Default (`ENV`): adjust **CH1–CH4 levels simultaneously** (faster turns accelerate); in `FX`: edit the focused effect; in `EQ`: three-band EQ; in `EDIT`: Song Key, Limiter & Mono | Same (`ENV` = CH1–CH4 levels, `FX` = that input's effect, `EQ` = that input’s EQ, `EDIT` = Key/Scale or Input Strip) |
 | **ENV** | Tap to toggle/latch K1–K4 between 4-channel levels and FX; **hold** while turning K1–K4 to peek levels and snap back on release | Same |
 | **FX** | Return K1–K4 directly to the last focused effect | Same |
 | **LFO** | Toggle Vocoder mode on the first active input | Toggle **Vocoder** mode on this input |
@@ -209,6 +211,17 @@ Long-press `G5` (~½ s) resets Anti-Feedback for that input.
 > [!TIP]
 > Best results: move the mic away from the speakers or lower the volume first;
 > then use `GAT` and a few Hz of `SHF` to stabilise the rest.
+
+## Direct EQ (rightmost black key, F♯5)
+
+On the Home Mixer, tap **F♯5** to place the four K knobs directly on the selected Master or channel EQ. The key glows bright while editing, and its EQ tag lights cyan below the focused meter (grey = flat, green = nonflat when unfocused). No EDIT page cycling is required.
+
+- **K1 (LOW):** Low shelf (±12 dB).
+- **K2 (MID):** Mid band gain (±12 dB).
+- **K3 (FREQ):** Mid frequency (250 Hz–4 kHz).
+- **K4 (HIGH):** High shelf (±12 dB).
+
+Tap or hold a channel selection key to edit a different channel without leaving EQ mode. Hold F♯5 for ~½ s without moving any control to reset only that scope's EQ; turning a knob or changing scope cancels the reset gesture. Press a white FX key or FX to return to effect editing; ENV still provides level control/peek. F♯5 retains its normal HOLD/keyboard behavior in Vocoder and USB-MIDI Controller modes. EQ remains available through the original EDIT pages and SAVE.
 
 ## Multi-page EDIT (Key/Scale & Input Strip)
 

@@ -16,7 +16,8 @@ typedef enum {
     S1_KMODE_LEVELS = 0, /* ENV:  K1..K4 = CH1..CH4 volumes (default on boot) */
     S1_KMODE_FX     = 1, /* FX:   K1..K4 = focused FX params */
     S1_KMODE_EDIT   = 2, /* EDIT: K1..K4 = multi-page Song/Ch Key & Input Strip */
-    S1_KMODE_VOC    = 3  /* LFO:  Polyphonic channel vocoder + white-key melody */
+    S1_KMODE_VOC    = 3, /* LFO:  Polyphonic channel vocoder + white-key melody */
+    S1_KMODE_EQ     = 4  /* F#5: direct EQ for the active mixer scope */
 } s1_kmode_t;
 
 enum {
@@ -50,11 +51,13 @@ enum {
 };
 
 #define S1_KEY_COUNT        27u
+#define S1_EQ_KEY           25u   /* F#5 in Mixer; HOLD in Vocoder/MIDI modes */
 #define S1_BK_HOLD_MS       350u   /* black key held >= 350 ms -> momentary peek */
 #define S1_LONG_PRESS_MS    550u   /* white key / EDIT / REC / SEL / scene held >= 550 ms */
 
 /* First 4 black keys select inputs CH1..CH4; black keys 5..8 toggle CH1..CH4 mute;
- * black keys 9..10 hold/recall Quick Mix scenes; white keys focus/reset FX 0..S1_FX_COUNT-1;
+ * black keys 9..10 hold/recall Quick Mix scenes; black key 11 = direct EQ;
+ * white keys focus/reset FX 0..S1_FX_COUNT-1;
  * all 16 white keys play notes/chords when Vocoder mode (LFO) is active */
 extern const uint8_t s1_ch_black_keys[S1_MAX_CH];
 extern const uint8_t s1_mute_black_keys[S1_MAX_CH];
@@ -184,7 +187,7 @@ typedef struct {
     uint32_t    bk_down_ms;
     uint8_t     bk_used_while_held;
 
-    /* K1..K4 bank mode (ENV = 4-ch levels default, FX = focused FX, EDIT = Song/Ch setup, LFO = Vocoder) */
+    /* K1..K4 bank mode (ENV = 4-ch levels default, FX = focused FX, EDIT = Song/Ch setup, F#5 = EQ, LFO = Vocoder) */
     s1_kmode_t  k_mode;
     s1_kmode_t  env_prev_mode;
     uint8_t     env_held;
@@ -202,6 +205,11 @@ typedef struct {
     uint8_t     edit_just_entered;
     uint32_t    edit_down_ms;
     uint8_t     edit_reset_fired;
+
+    /* Direct EQ focus; hold F#5 motionless to reset the same scope. */
+    uint8_t     eq_held;
+    int8_t      eq_scope;
+    uint32_t    eq_down_ms;
 
     /* Vocoder mode state (LFO button + HOLD right-most black key + 16 white keys) */
     uint8_t     voc_hold;

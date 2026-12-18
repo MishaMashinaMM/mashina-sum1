@@ -157,7 +157,11 @@ size_t s1_proto_pack_meters(uint8_t out[S1_PKT_METERS_LEN],
                         ((scode & 0x07u) << 5));
 
     uint8_t ffx = ui ? (uint8_t)(ui->focused_fx & 0x0Fu) : 0u;
-    uint8_t km  = ui ? (uint8_t)((uint8_t)s1_ui_active_kmode(ui) & 0x03u) : 0u;
+    /* Direct EQ is an additional local knob mode. The legacy snapshot has
+     * two bits for K mode; report it as EDIT to preserve BBS compatibility. */
+    uint8_t km  = ui ? (uint8_t)s1_ui_active_kmode(ui) : 0u;
+    if (km == S1_KMODE_EQ) km = S1_KMODE_EDIT;
+    km &= 0x03u;
     uint8_t vh  = (ui && ui->voc_hold) ? 1u : 0u;
     uint8_t uih = (sys && sys->usb_in_host) ? 1u : 0u;
     out[19] = (uint8_t)(ffx | (km << 4) | (vh << 6) | (uih << 7));

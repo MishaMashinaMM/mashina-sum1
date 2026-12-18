@@ -948,6 +948,124 @@ static void assert_eq_readout(const uint16_t *fb, unsigned knob, const char *lab
             assert(fb[y * S1_FB_W + px] == expected[y * S1_FB_W + px]);
 }
 
+static void test_quick_eq_shortcut(void) {
+    static s1_mixer_t mix;
+    static s1_sched_t sched;
+    static s1_ui_t ui;
+    static uint16_t fb[S1_FB_W * S1_FB_H];
+    s1_sys_status_t sys = {0};
+    s1_input_t in = {0};
+    s1_ui_actions_t act;
+    s1_leds_t leds;
+    s1_mixer_init(&mix);
+    s1_sched_init(&sched, S1_POLL_BULK_EMU);
+    s1_ui_init(&ui);
+    sys.usb_in_host = 1u;
+    for (uint8_t ch = 0; ch < S1_MAX_CH; ch++)
+        s1_mixer_set_channel_source(&mix, ch, true, 48000u);
+
+#define EQ_TICK(ms) s1_ui_process_input(&ui, &in, &mix, &sched, &sys, (ms), &act)
+#define EQ_CLEAR() memset(&in, 0, sizeof(in))
+    assert(S1_EQ_KEY == S1_VOC_HOLD_KEY); /* contextual keyboard role */
+    s1_ui_compute_leds(&ui, &mix, 0u, &leds);
+    assert(leds.key[S1_EQ_KEY] == 1u);
+
+    /* Tap F#5 directly from the default mixer. Focus changes, EQ doesn't. */
+    in.keys = 1u << S1_EQ_KEY;
+    EQ_TICK(10u);
+    assert(ui.k_mode == S1_KMODE_EQ && s1_ui_active_scope(&ui) == -1);
+    assert(mix.master_eq.low_db == 0 && mix.master_eq.mid_frq == 128u);
+    EQ_CLEAR(); EQ_TICK(20u);
+    s1_ui_compute_leds(&ui, &mix, 20u, &leds);
+    assert(leds.key[S1_EQ_KEY] == 2u && leds.btn[S1_BTN_FX] == 1u &&
+           leds.btn[S1_BTN_EDIT] == 1u && leds.btn[S1_BTN_ENV] == 1u);
+    in.enc[S1_ENC_K1] = 4; in.enc[S1_ENC_K2] = -12;
+    in.enc[S1_ENC_K3] = 2; in.enc[S1_ENC_K4] = 12;
+    EQ_TICK(30u);
+    assert(mix.master_eq.low_db == 4 && mix.master_eq.mid_db == -12 &&
+           mix.master_eq.mid_frq == 160u && mix.master_eq.hi_db == 12);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 30u);
+    assert(fb[153u * S1_FB_W + 5u] == s1_rgb(80, 210, 255));
+    assert_eq_readout(fb, 0u, "LOW", "+4", "dB");
+    assert_eq_readout(fb, 1u, "MID", "-12", "dB");
+    assert_eq_readout(fb, 2u, "FREQ", "1.6", "kHz");
+    assert_eq_readout(fb, 3u, "HIGH", "+12", "dB");
+
+    /* The same EQ mode follows all five scopes with tap/hold channel selection. */
+    for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+        uint32_t now = 100u + ch * 100u;
+        EQ_CLEAR(); in.keys = 1u << s1_ch_black_keys[ch]; EQ_TICK(now);
+        EQ_CLEAR(); EQ_TICK(now + 10u);
+        assert(ui.selected_ch == (int8_t)ch && ui.k_mode == S1_KMODE_EQ);
+        in.enc[S1_ENC_K1] = (int8_t)(ch + 1u);
+        in.enc[S1_ENC_K2] = -6;
+        in.enc[S1_ENC_K3] = -4;
+        in.enc[S1_ENC_K4] = -5;
+        EQ_TICK(now + 20u);
+        assert(mix.ch[ch].eq.low_db == (int8_t)(ch + 1u) && mix.ch[ch].eq.mid_db == -6 &&
+               mix.ch[ch].eq.mid_frq == 64u && mix.ch[ch].eq.hi_db == -5);
+        s1_ui_render(&ui, fb, &mix, &sched, &sys, now + 20u);
+        assert(fb[153u*S1_FB_W + 5u + (ch+1u)*47u] == s1_rgb(80, 210, 255));
+        assert_eq_readout(fb, 2u, "FREQ", "524", "Hz");
+    }
+    assert(mix.master_eq.low_db == 4 && mix.ch[0].eq.low_db == 1 &&
+           mix.ch[1].eq.low_db == 2 && mix.ch[2].eq.low_db == 3 && mix.ch[3].eq.low_db == 4);
+
+    /* Hold CH1 as a temporary scope, adjust EQ, release -> CH4 EQ. */
+    EQ_CLEAR(); in.keys = 1u << s1_ch_black_keys[0]; EQ_TICK(510u);
+    in.enc[S1_ENC_K1] = 2; EQ_TICK(520u);
+    assert(mix.ch[0].eq.low_db == 3);
+    EQ_CLEAR(); EQ_TICK(530u);
+    assert(ui.selected_ch == 3 && ui.k_mode == S1_KMODE_EQ);
+
+    /* Long hold with a knob movement cancels reset. A clean hold resets
+     * only the selected bus, never another track or the Master. */
+    in.keys = 1u << S1_EQ_KEY; EQ_TICK(600u);
+    in.enc[S1_ENC_K4] = 2; EQ_TICK(620u);
+    in.enc[S1_ENC_K4] = 0; EQ_TICK(1200u);
+    assert(mix.ch[3].eq.hi_db == -3);
+    EQ_CLEAR(); EQ_TICK(1210u);
+    in.keys = 1u << S1_EQ_KEY; EQ_TICK(1220u);
+    EQ_TICK(1220u + S1_LONG_PRESS_MS);
+    assert(mix.ch[3].eq.low_db == 0 && mix.ch[3].eq.mid_db == 0 &&
+           mix.ch[3].eq.mid_frq == 128u && mix.ch[3].eq.hi_db == 0 &&
+           mix.ch[0].eq.low_db == 3 && mix.master_eq.low_db == 4);
+
+    /* FX key leaves direct EQ, F#5 restores it; ENV peek temporarily levels. */
+    EQ_CLEAR(); EQ_TICK(1800u);
+    in.keys = 1u << s1_fx_white_keys[S1_FX_DRIVE]; EQ_TICK(1810u);
+    assert(ui.k_mode == S1_KMODE_FX && ui.focused_fx == S1_FX_DRIVE);
+    EQ_CLEAR(); EQ_TICK(1820u);
+    in.keys = 1u << S1_EQ_KEY; EQ_TICK(1830u);
+    assert(ui.k_mode == S1_KMODE_EQ);
+    EQ_CLEAR(); EQ_TICK(1840u);
+    in.buttons = 1u << S1_BTN_ENV; EQ_TICK(1850u);
+    in.enc[S1_ENC_K1] = 1; EQ_TICK(1860u);
+    assert(mix.ch[0].level == 208u && mix.ch[3].eq.low_db == 0);
+    EQ_CLEAR(); EQ_TICK(1870u);
+    assert(ui.k_mode == S1_KMODE_EQ);
+
+    /* Existing BBS 2-bit mode encoding stays EDIT; no incompatible packet changes. */
+    uint8_t pkt[S1_PKT_METERS_LEN];
+    assert(s1_proto_pack_meters(pkt, 1u, &mix, &ui, &sys) == S1_PKT_METERS_LEN);
+    assert(((pkt[19] >> 4) & 3u) == S1_KMODE_EDIT && s1_proto_verify_crc(pkt, S1_PKT_METERS_LEN));
+
+    /* LFO consumes the same key as HOLD, returning safely to EQ on exit. */
+    in.buttons = 1u << S1_BTN_LFO; EQ_TICK(1880u);
+    assert(ui.k_mode == S1_KMODE_VOC);
+    EQ_CLEAR(); EQ_TICK(1890u);
+    in.keys = 1u << S1_EQ_KEY; EQ_TICK(1900u);
+    assert(ui.k_mode == S1_KMODE_VOC && ui.voc_hold == 1u);
+    EQ_CLEAR(); EQ_TICK(1910u);
+    in.buttons = 1u << S1_BTN_LFO; EQ_TICK(1920u);
+    assert(ui.k_mode == S1_KMODE_EQ && ui.voc_hold == 0u);
+    EQ_CLEAR(); EQ_TICK(1930u);
+    in.buttons = 1u << S1_BTN_HOME; EQ_TICK(1940u);
+    assert(ui.k_mode == S1_KMODE_LEVELS && ui.selected_ch == -1);
+#undef EQ_TICK
+#undef EQ_CLEAR
+}
+
 static void test_ui_controls_leds_and_screens(void) {
     static s1_mixer_t mix;
     static s1_sched_t sched;
@@ -4830,6 +4948,7 @@ int main(void) {
     test_mixer_eq_and_ducker();
     test_fx_bypass_and_master_fade();
     test_ui_controls_leds_and_screens();
+    test_quick_eq_shortcut();
     test_ui_mutes_scenes_rec_sel();
     test_store_persistence_and_usb_profiles();
     test_store_scene_persistence_and_tuner();
