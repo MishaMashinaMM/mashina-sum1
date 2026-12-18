@@ -231,6 +231,12 @@ int main(int argc, char **argv) {
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1000u);
     if (write_rgb565(out_dir, "sim-glo.rgb565", fb) != 0) return 1;
 
+    /* USB Tech monitor uses the same panel, text and status palette. */
+    init_demo_state(&mix, &sched, &ui, &sys);
+    ui.screen = S1_SCR_USB_TECH;
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1000u);
+    if (write_rgb565(out_dir, "sim-usb-tech.rgb565", fb) != 0) return 1;
+
     /* 5. USB-MIDI Controller screen (SEQ mode) */
     init_demo_state(&mix, &sched, &ui, &sys);
     ui.screen = S1_SCR_MIDI;

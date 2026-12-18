@@ -103,6 +103,7 @@ static uint32_t g_flash_jedec;
 #include "../../midi/s1_midi_remote.h"
 #include "../../store/s1_store.h"
 #include "../../ui/s1_text.h"
+#include "../../ui/s1_palette.h"
 #include "../../ui/s1_splash.h"
 #include "../../ui/s1_ui.h"
 #include "../../debug/s1_diag.h"
@@ -1377,14 +1378,14 @@ static void s1_fault(const fm1_crash_t *c) {
         fm1_lcd_backlight(1);
     }
     char line[40];
-    s1_fill(g_fb, 0, 0, S1_FB_W, S1_FB_H, s1_rgb(128, 0, 0));
-    s1_text(g_fb, 12, 10, "SUM-1 FAULT", 0xFFFFu, 2);
+    s1_fill(g_fb, 0, 0, S1_FB_W, S1_FB_H, S1_COL_FAULT_BG);
+    s1_text(g_fb, 12, 10, "SUM-1 FAULT", S1_COL_WHITE, 2);
     if (c) {
-        snprintf(line, sizeof(line), "VEC %u", (unsigned)c->vec);         s1_text(g_fb, 12, 50, line, 0xFFFFu, 1);
-        snprintf(line, sizeof(line), "PC  %08x", (unsigned)c->pc);        s1_text(g_fb, 12, 62, line, 0xFFFFu, 1);
-        snprintf(line, sizeof(line), "UP  %u MS", (unsigned)c->uptime_ms); s1_text(g_fb, 12, 74, line, 0xFFFFu, 1);
+        snprintf(line, sizeof(line), "VEC %u", (unsigned)c->vec);         s1_text(g_fb, 12, 50, line, S1_COL_WHITE, 1);
+        snprintf(line, sizeof(line), "PC  %08x", (unsigned)c->pc);        s1_text(g_fb, 12, 62, line, S1_COL_WHITE, 1);
+        snprintf(line, sizeof(line), "UP  %u MS", (unsigned)c->uptime_ms); s1_text(g_fb, 12, 74, line, S1_COL_WHITE, 1);
     }
-    s1_text(g_fb, 12, 210, "REBOOTING...", 0xFFFFu, 1);
+    s1_text(g_fb, 12, 210, "REBOOTING...", S1_COL_WHITE, 1);
     s1_flush_bands(false, true);
     for (uint32_t i = 0; i < 30u; i++) {
         fm1_wdt_feed();
@@ -1448,9 +1449,9 @@ static void s1_run_deferred_action(void) {
         g_boot_guard.failed = 0;
         fm1_enter_uboot();
     } else if (act == S1_ACT_OTA_COMMIT) {
-        s1_fill(g_fb, 0, 0, S1_FB_W, S1_FB_H, s1_rgb(8, 24, 32));
-        s1_text(g_fb, 12, 80, "WIFI OTA FLASHING", s1_rgb(40, 220, 175), 2);
-        s1_text(g_fb, 12, 114, "DO NOT POWER OFF...", 0xFFFFu, 1);
+        s1_fill(g_fb, 0, 0, S1_FB_W, S1_FB_H, S1_COL_BG);
+        s1_text(g_fb, 12, 80, "WIFI OTA FLASHING", S1_COL_TEAL, 2);
+        s1_text(g_fb, 12, 114, "DO NOT POWER OFF...", S1_COL_WHITE, 1);
         s1_flush_bands(false, true);
         s1_ble_stop();
         s1w_radio_gate_off();

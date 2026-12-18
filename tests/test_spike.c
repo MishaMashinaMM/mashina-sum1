@@ -14,6 +14,7 @@
 #include "midi/s1_midi_remote.h"
 #include "store/s1_store.h"
 #include "ui/s1_text.h"
+#include "ui/s1_palette.h"
 #include "ui/s1_splash.h"
 #include "ui/s1_ui.h"
 #include "debug/s1_wifi_cfg.h"
@@ -1064,6 +1065,66 @@ static void test_quick_eq_shortcut(void) {
     assert(ui.k_mode == S1_KMODE_LEVELS && ui.selected_ch == -1);
 #undef EQ_TICK
 #undef EQ_CLEAR
+}
+
+static void test_shared_ui_palette(void) {
+    s1_mixer_t mix;
+    s1_sched_t sched;
+    s1_ui_t ui;
+    s1_sys_status_t sys = {0};
+    static uint16_t fb[S1_FB_W * S1_FB_H];
+    s1_mixer_init(&mix);
+    s1_sched_init(&sched, S1_POLL_BULK_EMU);
+    s1_ui_init(&ui);
+    sys.usb_in_host = 1u;
+    sys.battery_pct = 80u;
+    s1_ch_cfg_t cfg = { .addr = 2u, .ep = 4u, .interval = 1u,
+        .channels = 2u, .subframe = 2u, .mps = 196u, .rate = 48000u,
+        .hub_port = 1u, .dev_id = 0x1001u };
+    s1_sched_set_slot(&sched, 0u, &cfg);
+    s1_mixer_set_channel_source(&mix, 0u, true, 48000u);
+
+    /* Exact approved HOME base palette; these are independent references. */
+    assert(S1_COL_BG == s1_rgb(8, 12, 16));
+    assert(S1_COL_PANEL == s1_rgb(14, 25, 30));
+    assert(S1_COL_PANEL_OFF == s1_rgb(12, 15, 18));
+    assert(S1_COL_PARAM_PANEL == s1_rgb(13, 24, 28));
+    assert(S1_COL_BORDER == s1_rgb(36, 96, 94));
+    assert(S1_COL_TEXT_DIM == s1_rgb(104, 122, 132));
+    assert(S1_COL_CYAN == s1_rgb(80, 210, 255));
+
+    ui.screen = S1_SCR_MIXER;
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1000u);
+    assert(fb[59 * S1_FB_W + 48] == S1_COL_BG);
+    assert(fb[61 * S1_FB_W + 3] == S1_COL_PANEL);
+    assert(fb[86 * S1_FB_W + 3] == S1_COL_PANEL_OFF);
+    assert(fb[165 * S1_FB_W + 7] == S1_COL_PARAM_PANEL);
+
+    ui.screen = S1_SCR_GLO;
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1000u);
+    assert(fb[0] == S1_COL_BG);
+    assert(fb[3 * S1_FB_W + 3] == S1_COL_HEADER);
+    assert(fb[25 * S1_FB_W + 7] == S1_COL_BORDER);
+    assert(fb[26 * S1_FB_W + 8] == S1_COL_PANEL);
+    assert(fb[215 * S1_FB_W + 4] == S1_COL_PARAM_PANEL);
+
+    ui.screen = S1_SCR_USB_TECH;
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1000u);
+    assert(fb[23 * S1_FB_W + 2] == S1_COL_BG);
+    assert(fb[54 * S1_FB_W + 6] == S1_COL_BORDER);
+    assert(fb[55 * S1_FB_W + 7] == S1_COL_PANEL);
+    assert(fb[88 * S1_FB_W + 6] == S1_COL_BORDER_OFF);
+    assert(fb[89 * S1_FB_W + 7] == S1_COL_PANEL_OFF);
+    assert(fb[220 * S1_FB_W + 7] == S1_COL_PARAM_PANEL);
+
+    ui.screen = S1_SCR_MIDI;
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1000u);
+    assert(fb[23 * S1_FB_W + 2] == S1_COL_BG);
+    assert(fb[24 * S1_FB_W + 6] == S1_COL_CYAN);
+    assert(fb[24 * S1_FB_W + 64] == S1_COL_BORDER_OFF);
+    assert(fb[56 * S1_FB_W + 6] == S1_COL_BORDER);
+    assert(fb[57 * S1_FB_W + 7] == S1_COL_PANEL);
+    assert(fb[210 * S1_FB_W + 7] == S1_COL_PARAM_PANEL);
 }
 
 static void test_horizontal_home_fx_matrix(void) {
@@ -5004,6 +5065,7 @@ int main(void) {
     test_fx_bypass_and_master_fade();
     test_ui_controls_leds_and_screens();
     test_quick_eq_shortcut();
+    test_shared_ui_palette();
     test_horizontal_home_fx_matrix();
     test_ui_mutes_scenes_rec_sel();
     test_store_persistence_and_usb_profiles();

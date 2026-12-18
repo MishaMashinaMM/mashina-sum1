@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "s1_splash.h"
 #include "s1_text.h"
+#include "s1_palette.h"
 #include "s1_splash_glyphs.inc"
 
 #define SPLASH_LOGO_Y         98
@@ -73,10 +74,10 @@ static void render_glyph(uint16_t *fb, const s1_splash_glyph_t *g, uint32_t loca
         int py = SPLASH_LOGO_Y + row;
         bool in_cut_y = cut_stripe && (py >= SPLASH_STRIPE_Y0 && py < SPLASH_STRIPE_Y1);
 
-        /* Vertical gradient: #ffb400 (255,180,0) -> #7800ff (120,0,255) */
-        uint8_t gr = (uint8_t)(255u - ((135u * (uint32_t)row) / (uint32_t)(SPLASH_LOGO_H - 1)));
-        uint8_t gg = (uint8_t)(180u - ((180u * (uint32_t)row) / (uint32_t)(SPLASH_LOGO_H - 1)));
-        uint8_t gb = (uint8_t)((255u * (uint32_t)row) / (uint32_t)(SPLASH_LOGO_H - 1));
+        /* Original logo's RGB888 gradient, before applying overall fade. */
+        uint8_t gr = s1_palette_lerp(S1_RGB_R(S1_BOOT_TOP_RGB), S1_RGB_R(S1_BOOT_BOTTOM_RGB), row, SPLASH_LOGO_H - 1);
+        uint8_t gg = s1_palette_lerp(S1_RGB_G(S1_BOOT_TOP_RGB), S1_RGB_G(S1_BOOT_BOTTOM_RGB), row, SPLASH_LOGO_H - 1);
+        uint8_t gb = s1_palette_lerp(S1_RGB_B(S1_BOOT_TOP_RGB), S1_RGB_B(S1_BOOT_BOTTOM_RGB), row, SPLASH_LOGO_H - 1);
         if (master_a < 255u) {
             gr = (uint8_t)(((uint32_t)gr * master_a) / 255u);
             gg = (uint8_t)(((uint32_t)gg * master_a) / 255u);
@@ -111,10 +112,10 @@ static void apply_one_halo(uint16_t *fb) {
             uint8_t ha4 = (x & 1) ? (uint8_t)(byte & 0x0Fu) : (uint8_t)(byte >> 4);
             if (ha4 == 0u) continue;
             if (ha4 == 15u) {
-                dst_row[px] = 0x0000u;
+                dst_row[px] = S1_COL_BOOT_BLACK;
             } else {
                 uint8_t ha8 = (uint8_t)(ha4 * 17u);
-                dst_row[px] = blend_rgb565(dst_row[px], 0u, 0u, 0u, ha8);
+                dst_row[px] = blend_rgb565(dst_row[px], S1_RGB_R(S1_BOOT_BLACK_RGB), S1_RGB_G(S1_BOOT_BLACK_RGB), S1_RGB_B(S1_BOOT_BLACK_RGB), ha8);
             }
         }
     }
@@ -126,7 +127,7 @@ bool s1_splash_render(uint16_t *fb, uint32_t elapsed_ms) {
 
     /* Pure black background */
     for (int i = 0; i < S1_FB_W * S1_FB_H; i++) {
-        fb[i] = 0x0000u;
+        fb[i] = S1_COL_BOOT_BLACK;
     }
 
     uint8_t master_a = 255u;
@@ -157,14 +158,14 @@ bool s1_splash_render(uint16_t *fb, uint32_t elapsed_ms) {
         render_glyph(fb, &k_glyphs[i], elapsed_ms - start, stripe_active, head_x, master_a);
     }
 
-    /* 2. Render purple stripe (#7a02fc) traveling over SUM and settling behind 1 */
+    /* 2. Render purple stripe traveling over SUM and settling behind 1 */
     if (stripe_active && head_x > 0) {
         int x0 = (tail_x < 0) ? 0 : tail_x;
         int x1 = (head_x > S1_FB_W) ? S1_FB_W : head_x;
         if (x1 > x0) {
-            uint8_t pr = (uint8_t)((0x7Au * (uint32_t)master_a) / 255u);
-            uint8_t pg = (uint8_t)((0x02u * (uint32_t)master_a) / 255u);
-            uint8_t pb = (uint8_t)((0xFCu * (uint32_t)master_a) / 255u);
+            uint8_t pr = (uint8_t)((S1_RGB_R(S1_BOOT_STRIPE_RGB) * (uint32_t)master_a) / 255u);
+            uint8_t pg = (uint8_t)((S1_RGB_G(S1_BOOT_STRIPE_RGB) * (uint32_t)master_a) / 255u);
+            uint8_t pb = (uint8_t)((S1_RGB_B(S1_BOOT_STRIPE_RGB) * (uint32_t)master_a) / 255u);
             uint16_t pcol = s1_rgb(pr, pg, pb);
             s1_fill(fb, x0, SPLASH_STRIPE_Y0, x1 - x0, SPLASH_STRIPE_Y1 - SPLASH_STRIPE_Y0, pcol);
         }

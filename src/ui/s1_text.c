@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "s1_text.h"
+#include "s1_palette.h"
 
 /* 5x7 font, printable ASCII 32..95 (lowercase is folded to uppercase) */
 static const uint8_t k_font5x7[64][5] = {
@@ -95,17 +96,15 @@ void s1_meter(uint16_t *fb, int x, int y, int w, int h, uint16_t value, uint16_t
     for (int dx = 0; dx < fill; dx++) {
         uint8_t r, g, b;
         if (dx <= mid) {
-            /* Smooth gradient: emerald green (40,232,120) -> studio yellow (255,224,48) */
             int t = (dx * 255) / mid;
-            r = (uint8_t)(40  + ((215 * t) >> 8));
-            g = (uint8_t)(232 - ((8   * t) >> 8));
-            b = (uint8_t)(120 - ((72  * t) >> 8));
+            r = s1_palette_lerp(S1_RGB_R(S1_METER_GREEN_RGB), S1_RGB_R(S1_METER_YELLOW_RGB), t, 256);
+            g = s1_palette_lerp(S1_RGB_G(S1_METER_GREEN_RGB), S1_RGB_G(S1_METER_YELLOW_RGB), t, 256);
+            b = s1_palette_lerp(S1_RGB_B(S1_METER_GREEN_RGB), S1_RGB_B(S1_METER_YELLOW_RGB), t, 256);
         } else {
-            /* Smooth gradient: studio yellow (255,224,48) -> hot red (255,56,56) */
             int t = ((dx - mid) * 255) / hi_span;
-            r = 255u;
-            g = (uint8_t)(224 - ((168 * t) >> 8));
-            b = (uint8_t)(48  + ((8   * t) >> 8));
+            r = s1_palette_lerp(S1_RGB_R(S1_METER_YELLOW_RGB), S1_RGB_R(S1_METER_RED_RGB), t, 256);
+            g = s1_palette_lerp(S1_RGB_G(S1_METER_YELLOW_RGB), S1_RGB_G(S1_METER_RED_RGB), t, 256);
+            b = s1_palette_lerp(S1_RGB_B(S1_METER_YELLOW_RGB), S1_RGB_B(S1_METER_RED_RGB), t, 256);
         }
         s1_fill(fb, x + dx, y, 1, h, s1_rgb(r, g, b));
     }

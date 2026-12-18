@@ -7,6 +7,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  SUM1_VERSION: 0.9.5-mashina-dev
 jobs:
   host-tests:
     runs-on: ubuntu-latest
@@ -19,7 +21,7 @@ jobs:
       - name: Render firmware UI screenshots
         run: |
           mkdir -p build/screens
-          cc -std=c11 -Wall -Wextra -Werror -O2 -Isrc scripts/render_sim_screens.c src/mix/s1_stream.c src/mix/s1_vocoder.c src/mix/s1_autotune.c src/mix/s1_choir.c src/mix/s1_mixer.c src/midi/s1_midi_ctrl.c src/ui/s1_text.c src/ui/s1_ui.c -o build/render_sim_screens
+          cc -std=c11 -Wall -Wextra -Werror -O2 -Isrc -DS1_VERSION=\"${SUM1_VERSION}\" scripts/render_sim_screens.c src/mix/s1_stream.c src/mix/s1_vocoder.c src/mix/s1_autotune.c src/mix/s1_choir.c src/mix/s1_mixer.c src/midi/s1_midi_ctrl.c src/ui/s1_text.c src/ui/s1_ui.c -o build/render_sim_screens
           build/render_sim_screens build/screens
           python3 - <<'PY'
           import pathlib, struct, zlib
@@ -48,7 +50,7 @@ jobs:
         run: docker build -f docker/Dockerfile.wl82 -t sum1-wl82:ci .
       - name: Compile flashable firmware
         run: |
-          docker run --rm -u "$(id -u):$(id -g)" -v "${PWD}:/work" -w /work -e SUM1_VERSION=0.9.4-mashina-dev sum1-wl82:ci make firmware
+          docker run --rm -u "$(id -u):$(id -g)" -v "${PWD}:/work" -w /work -e SUM1_VERSION sum1-wl82:ci make firmware
           test -s build/fm1/sum1.fwsc
           test -s build/fm1/sum1.bin
       - uses: actions/upload-artifact@v4

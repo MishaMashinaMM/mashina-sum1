@@ -29,6 +29,17 @@ scheduler, PCM peaks, bus budget, stats, text/icon rendering, Wi-Fi config and m
 diagnostics/capture, RPC/OTA staging, the 4-channel multi-rate mixer, FX, Anti-Feedback
 and limiter, and the UI/GLO/LED state machine.
 
+## Display palette
+
+All firmware displays use the shared semantic colors in
+[`src/ui/s1_palette.h`](../src/ui/s1_palette.h). The approved HOME display is
+the reference for screen and panel backgrounds, borders, readable text, focus,
+active states and warning colors. GLO, USB Tech, MIDI and the OTA screen use the
+same color roles; FX cells and shared status-bar icons have their own deliberate
+semantic shades. Meter gradient endpoints and the distinct animated boot-logo
+and fault-screen colors are also defined here. New UI code should reuse these
+roles rather than declaring new local RGB literals.
+
 ## Building the firmware
 
 The firmware is cross-compiled with JieLi's `pi32v2` Clang inside a Docker image

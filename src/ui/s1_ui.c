@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "s1_ui.h"
 #include "s1_text.h"
+#include "s1_palette.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -1696,7 +1697,7 @@ static void render_horizontal_meter(uint16_t *fb, int x, int y, int w, int h,
         if (pos < 1) pos = 1;
         if (pos > w) pos = w;
         s1_fill(fb, x + pos - 1, y, 1, h,
-                v >= 28000u ? s1_rgb(255, 76, 76) : s1_rgb(245, 250, 248));
+                v >= 28000u ? S1_COL_RED : S1_COL_PEAK_HOLD);
     }
 }
 
@@ -1708,11 +1709,11 @@ static int mixer_fx_x(uint8_t fx) {
 
 static void mixer_fx_cell(uint16_t *fb, int x, int y,
                            bool available, bool on, bool bypassed, bool focused) {
-    uint16_t c = !available ? s1_rgb(17, 22, 26) :
-                 on ? (bypassed ? s1_rgb(220, 160, 65) : s1_rgb(64, 245, 104)) :
-                 s1_rgb(40, 55, 62);
+    uint16_t c = !available ? S1_COL_FX_UNAVAILABLE :
+                 on ? (bypassed ? S1_COL_FX_BYPASS : S1_COL_FX_ON) :
+                 S1_COL_FX_OFF;
     s1_fill(fb, x, y, 13, 5, c);
-    if (focused && available) s1_rect(fb, x, y, 13, 5, s1_rgb(255, 184, 77));
+    if (focused && available) s1_rect(fb, x, y, 13, 5, S1_COL_AMBER);
 }
 
 /* Center text within a strip/cell without changing the original bitmap font. */
@@ -1759,11 +1760,11 @@ static void mixer_status_tags(uint16_t *fb, int y, const mixer_status_t *tags,
 static void mixer_eq_tag(uint16_t *fb, int x, int y, const s1_eq_cfg_t *eq,
                          bool focused, bool bus_active) {
     bool nonflat = eq->low_db != 0 || eq->mid_db != 0 || eq->hi_db != 0;
-    uint16_t col = focused ? s1_rgb(80, 210, 255) :
-                   nonflat && bus_active ? s1_rgb(40, 220, 175) : s1_rgb(86, 106, 116);
+    uint16_t col = focused ? S1_COL_CYAN :
+                   nonflat && bus_active ? S1_COL_TEAL : S1_COL_EQ_FLAT;
     if (focused) {
         s1_fill(fb, x, y, 13, 8, col);
-        s1_text(fb, x + 1, y, "EQ", s1_rgb(8, 12, 16), 1);
+        s1_text(fb, x + 1, y, "EQ", S1_COL_BG, 1);
     } else {
         s1_text(fb, x + 1, y, "EQ", col, 1);
     }
@@ -1781,8 +1782,8 @@ static void mixer_param_cell(uint16_t *fb, int x, int y, unsigned knob,
     if (n > 8) n = 8;
     snprintf(label, sizeof(label), "%.*s", n, cell);
     snprintf(kid, sizeof(kid), "K%u", knob);
-    uint16_t white = s1_rgb(255, 255, 255);
-    if (col != s1_rgb(235, 248, 244)) s1_fill(fb, x + 5, y + 2, 3, 3, col);
+    uint16_t white = S1_COL_WHITE;
+    if (col != S1_COL_TEXT) s1_fill(fb, x + 5, y + 2, 3, 3, col);
     mixer_center_text(fb, x, y, 54, kid, white, 1);
     int ls = (strlen(label) <= 4u) ? 2 : 1;
     mixer_center_text(fb, x, y + (ls == 2 ? 10 : 13), 54, label, white, ls);
@@ -1811,7 +1812,7 @@ static void mixer_eq_cell(uint16_t *fb, int x, int y, uint8_t p,
         snprintf(value, sizeof(value), "%+d", gain);
     }
     snprintf(kid, sizeof(kid), "K%u", (unsigned)p + 1u);
-    const uint16_t white = s1_rgb(255, 255, 255);
+    const uint16_t white = S1_COL_WHITE;
     if (p != 2u && gain != 0) s1_fill(fb, x + 5, y + 2, 3, 3, acc);
     mixer_center_text(fb, x, y, 54, kid, white, 1);
     mixer_center_text(fb, x, y + 10, 54, names[p], white, 2);
@@ -1826,15 +1827,15 @@ static void mixer_eq_cell(uint16_t *fb, int x, int y, uint8_t p,
 static void render_top_status_bar(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t *mix,
                                   const s1_sched_t *sched, const s1_sys_status_t *sys,
                                   uint32_t now_ms) {
-    uint16_t bar_bg    = s1_rgb(12, 24, 28);
-    uint16_t bar_line  = s1_rgb(28, 66, 66);
-    uint16_t fg        = s1_rgb(235, 248, 244);
-    uint16_t col_off   = s1_rgb(72, 86, 94);
-    uint16_t col_green = s1_rgb(64, 245, 140);
-    uint16_t col_cyan  = s1_rgb(64, 225, 255);
-    uint16_t col_blue  = s1_rgb(82, 150, 255);
-    uint16_t col_amber = s1_rgb(255, 184, 77);
-    uint16_t col_red   = s1_rgb(255, 72, 72);
+    uint16_t bar_bg    = S1_COL_HEADER;
+    uint16_t bar_line  = S1_COL_HEADER_BORDER;
+    uint16_t fg        = S1_COL_TEXT;
+    uint16_t col_off   = S1_COL_ICON_OFF;
+    uint16_t col_green = S1_COL_ICON_GREEN;
+    uint16_t col_cyan  = S1_COL_ICON_CYAN;
+    uint16_t col_blue  = S1_COL_ICON_BLUE;
+    uint16_t col_amber = S1_COL_AMBER;
+    uint16_t col_red   = S1_COL_ICON_RED;
 
     s1_fill(fb, 0, 0, S1_FB_W, 22, bar_bg);
     s1_fill(fb, 0, 22, S1_FB_W, 1, bar_line);
@@ -1850,14 +1851,14 @@ static void render_top_status_bar(const s1_ui_t *ui, uint16_t *fb, const s1_mixe
     int8_t scope = s1_ui_active_scope(ui);
     if (ui->screen == S1_SCR_MIDI) {
         s1_fill(fb, 38, 4, 24, 13, col_cyan);
-        s1_text(fb, 41, 7, "MID", s1_rgb(10, 14, 16), 1);
+        s1_text(fb, 41, 7, "MID", S1_COL_TEXT_ON_BRIGHT, 1);
     } else if (scope >= 0) {
         char pill[8];
         snprintf(pill, sizeof(pill), "CH%d", (int)scope + 1);
         s1_fill(fb, 38, 4, 24, 13, col_amber);
-        s1_text(fb, 41, 7, pill, s1_rgb(10, 14, 16), 1);
+        s1_text(fb, 41, 7, pill, S1_COL_TEXT_ON_BRIGHT, 1);
     } else {
-        s1_fill(fb, 38, 4, 24, 13, s1_rgb(22, 62, 58));
+        s1_fill(fb, 38, 4, 24, 13, S1_COL_SELECT_BG);
         s1_text(fb, 41, 7, "MST", col_green, 1);
     }
 
@@ -1888,7 +1889,7 @@ static void render_top_status_bar(const s1_ui_t *ui, uint16_t *fb, const s1_mixe
         static const uint8_t k_softap[5] = { 0x22u, 0x49u, 0x5Du, 0x49u, 0x22u };
         s1_icon_2x(fb, 132, 6, k_softap, 7, 5, col_amber);
         if (sys->wifi_clients > 0u) {
-            s1_fill(fb, 138, 10, 2, 2, s1_rgb(255, 240, 180));
+            s1_fill(fb, 138, 10, 2, 2, S1_COL_ICON_WIFI_SPARK);
         }
     } else {
         static const uint8_t k_wifi_outer[2] = { 0x3Eu, 0x41u };
@@ -1911,8 +1912,8 @@ static void render_top_status_bar(const s1_ui_t *ui, uint16_t *fb, const s1_mixe
             s1_icon_2x(fb, 132, 6,  k_wifi_outer, 7, 2, col_red);
             s1_icon_2x(fb, 132, 10, k_wifi_mid,   7, 1, col_red);
             s1_icon_2x(fb, 132, 14, k_wifi_dot,   7, 1, col_red);
-            s1_fill(fb, 144, 4,  2, 8, s1_rgb(255, 220, 120));
-            s1_fill(fb, 144, 14, 2, 2, s1_rgb(255, 220, 120));
+            s1_fill(fb, 144, 4,  2, 8, S1_COL_ICON_WIFI_ALERT);
+            s1_fill(fb, 144, 14, 2, 2, S1_COL_ICON_WIFI_ALERT);
         }
     }
 
@@ -1929,8 +1930,8 @@ static void render_top_status_bar(const s1_ui_t *ui, uint16_t *fb, const s1_mixe
         uint8_t pct = (sys->battery_pct > 100u) ? 100u : sys->battery_pct;
         bool on_usb = (sys->usb_vbus != 0u);
         bool low_crit = (!on_usb && pct < 15u);
-        uint16_t frame_col = on_usb   ? s1_rgb(135, 225, 250) :
-                             low_crit ? col_red : s1_rgb(185, 205, 212);
+        uint16_t frame_col = on_usb   ? S1_COL_BATTERY_CHARGE :
+                             low_crit ? col_red : S1_COL_BATTERY_FRAME;
         uint16_t fill_col  = (pct >= 50u) ? col_green : (pct >= 20u) ? col_amber : col_red;
 
         s1_rect(fb, 172, 5, 18, 12, frame_col);
@@ -1946,12 +1947,12 @@ static void render_top_status_bar(const s1_ui_t *ui, uint16_t *fb, const s1_mixe
     }
 
     /* Divider + active channel count badge (0/4 .. 4/4) */
-    s1_fill(fb, 198, 4, 2, 14, s1_rgb(52, 70, 76));
+    s1_fill(fb, 198, 4, 2, 14, S1_COL_HEADER_DIVIDER);
     {
         char ccnt[8];
         uint8_t n = (sched->n > S1_MAX_CH) ? (uint8_t)S1_MAX_CH : sched->n;
         snprintf(ccnt, sizeof(ccnt), "%u/%u", (unsigned)n, (unsigned)S1_MAX_CH);
-        s1_fill(fb, 204, 4, 31, 13, (n > 0u) ? s1_rgb(18, 52, 46) : s1_rgb(20, 28, 32));
+        s1_fill(fb, 204, 4, 31, 13, (n > 0u) ? S1_COL_CHANNEL_COUNT_ON : S1_COL_CHANNEL_COUNT_OFF);
         s1_text(fb, 211, 7, ccnt, (n > 0u) ? col_green : col_off, 1);
     }
 }
@@ -1959,19 +1960,19 @@ static void render_top_status_bar(const s1_ui_t *ui, uint16_t *fb, const s1_mixe
 static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t *mix,
                                 const s1_sched_t *sched, const s1_sys_status_t *sys,
                                 uint32_t now_ms) {
-    uint16_t bg       = s1_rgb(8, 12, 16);
-    uint16_t card_on  = s1_rgb(14, 25, 30);
-    uint16_t card_off = s1_rgb(12, 15, 18);
-    uint16_t brd_on   = s1_rgb(36, 96, 94);
-    uint16_t brd_off  = s1_rgb(30, 38, 44);
-    uint16_t fg       = s1_rgb(235, 248, 244);
-    uint16_t dim      = s1_rgb(104, 122, 132);
-    uint16_t grey     = s1_rgb(64, 76, 84);
-    uint16_t acc      = s1_rgb(40, 220, 175);
-    uint16_t amber    = s1_rgb(255, 184, 77);
-    uint16_t cyan     = s1_rgb(80, 210, 255);
-    uint16_t red      = s1_rgb(255, 76, 76);
-    uint16_t m_bg     = s1_rgb(20, 30, 36);
+    uint16_t bg       = S1_COL_BG;
+    uint16_t card_on  = S1_COL_PANEL;
+    uint16_t card_off = S1_COL_PANEL_OFF;
+    uint16_t brd_on   = S1_COL_BORDER;
+    uint16_t brd_off  = S1_COL_BORDER_OFF;
+    uint16_t fg       = S1_COL_TEXT;
+    uint16_t dim      = S1_COL_TEXT_DIM;
+    uint16_t grey     = S1_COL_TEXT_DISABLED;
+    uint16_t acc      = S1_COL_TEAL;
+    uint16_t amber    = S1_COL_AMBER;
+    uint16_t cyan     = S1_COL_CYAN;
+    uint16_t red      = S1_COL_RED;
+    uint16_t m_bg     = S1_COL_METER_BG;
 
     int8_t scope = s1_ui_active_scope(ui);
     s1_kmode_t km = s1_ui_active_kmode(ui);
@@ -2048,7 +2049,7 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
                     TAG(scene_tag, amber);
                 }
             } else {
-                if (mix->voc_ch == (int8_t)bus - 1) TAG("VC", s1_rgb(210, 120, 255));
+                if (mix->voc_ch == (int8_t)bus - 1) TAG("VC", S1_COL_VIOLET);
                 if (mc->in_cfg.pre_db != 0 || mc->in_cfg.low_cut ||
                     mc->in_cfg.in_mode || mc->in_cfg.phase_inv) TAG("IN", cyan);
             }
@@ -2081,11 +2082,11 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
     {
         int py = 164;
         bool hud_on = (ui->hud_msg[0] != '\0' && (int32_t)(ui->hud_until_ms - now_ms) > 0);
-        uint16_t mag = s1_rgb(210, 120, 255);
+        uint16_t mag = S1_COL_VIOLET;
         uint16_t strip_brd = (km == S1_KMODE_VOC) ? mag :
                              (km == S1_KMODE_EDIT || km == S1_KMODE_EQ) ? cyan :
                              (km == S1_KMODE_LEVELS || hud_on) ? acc : brd_on;
-        s1_fill(fb, 6, py, 228, 74, s1_rgb(13, 24, 28));
+        s1_fill(fb, 6, py, 228, 74, S1_COL_PARAM_PANEL);
         s1_rect(fb, 6, py, 228, 74, strip_brd);
 
         int8_t vch = (mix->voc_ch >= 0 && mix->voc_ch < (int8_t)S1_MAX_CH) ? mix->voc_ch : 0;
@@ -2148,7 +2149,7 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
             int tx = 10;
             if (voiced) {
                 int cents = clamp_i((int)mc->at_st.last_cents, -50, 50);
-                s1_fill(fb, 10, py + 20, 44, 5, s1_rgb(20, 32, 38));
+                s1_fill(fb, 10, py + 20, 44, 5, S1_COL_TUNER_BG);
                 s1_fill(fb, 32, py + 19, 1, 7, dim);
                 int nx = 10 + ((cents + 50) * 41) / 100;
                 uint16_t ncol = (cents >= -5 && cents <= 5) ? acc : amber;
@@ -2288,13 +2289,13 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
 static void render_usb_tech_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t *mix,
                                    const s1_sched_t *sched, const s1_sys_status_t *sys,
                                    uint32_t now_ms) {
-    uint16_t bg    = s1_rgb(8, 12, 16);
-    uint16_t card  = s1_rgb(14, 24, 28);
-    uint16_t fg    = s1_rgb(235, 248, 244);
-    uint16_t acc   = s1_rgb(40, 220, 175);
-    uint16_t amber = s1_rgb(255, 184, 77);
-    uint16_t dim   = s1_rgb(120, 140, 150);
-    uint16_t red   = s1_rgb(255, 76, 76);
+    uint16_t bg    = S1_COL_BG;
+    uint16_t card  = S1_COL_PANEL;
+    uint16_t fg    = S1_COL_TEXT;
+    uint16_t acc   = S1_COL_TEAL;
+    uint16_t amber = S1_COL_AMBER;
+    uint16_t dim   = S1_COL_TEXT_DIM;
+    uint16_t red   = S1_COL_RED;
 
     s1_fill(fb, 0, 0, S1_FB_W, S1_FB_H, bg);
     render_top_status_bar(ui, fb, mix, sched, sys, now_ms);
@@ -2312,8 +2313,8 @@ static void render_usb_tech_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mix
 
     for (uint8_t i = 0; i < S1_MAX_CH; i++) {
         int y = 54 + (int)i * 34;
-        s1_fill(fb, 6, y, 228, 30, card);
-        s1_rect(fb, 6, y, 228, 30, sched->occupied[i] ? s1_rgb(34, 82, 80) : s1_rgb(28, 36, 42));
+        s1_fill(fb, 6, y, 228, 30, sched->occupied[i] ? card : S1_COL_PANEL_OFF);
+        s1_rect(fb, 6, y, 228, 30, sched->occupied[i] ? S1_COL_BORDER : S1_COL_BORDER_OFF);
         if (sched->occupied[i]) {
             const s1_ch_cfg_t *c = &sched->cfg[i];
             const s1_ch_stats_t *st = &sched->st[i];
@@ -2345,7 +2346,7 @@ static void render_usb_tech_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mix
     s1_text(fb, 8, 206, line, dim, 1);
 
     bool hud_on = (ui->hud_msg[0] != '\0' && (int32_t)(ui->hud_until_ms - now_ms) > 0);
-    s1_fill(fb, 6, 219, 228, 17, s1_rgb(14, 34, 32));
+    s1_fill(fb, 6, 219, 228, 17, S1_COL_PARAM_PANEL);
     if (hud_on) {
         int hx = (S1_FB_W - (int)strlen(ui->hud_msg) * 6) / 2;
         if (hx < 10) hx = 10;
@@ -2359,19 +2360,19 @@ static void render_usb_tech_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mix
 static void render_glo_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t *mix,
                               const s1_sched_t *sched, const s1_sys_status_t *sys,
                               uint32_t now_ms) {
-    uint16_t bg    = s1_rgb(8, 12, 16);
-    uint16_t card  = s1_rgb(13, 22, 27);
-    uint16_t selbg = s1_rgb(22, 62, 58);
-    uint16_t fg    = s1_rgb(235, 248, 244);
-    uint16_t acc   = s1_rgb(40, 220, 175);
-    uint16_t amber = s1_rgb(255, 184, 77);
-    uint16_t cyan  = s1_rgb(80, 210, 255);
-    uint16_t red   = s1_rgb(255, 84, 84);
-    uint16_t dim   = s1_rgb(120, 140, 150);
+    uint16_t bg    = S1_COL_BG;
+    uint16_t card  = S1_COL_PANEL;
+    uint16_t selbg = S1_COL_SELECT_BG;
+    uint16_t fg    = S1_COL_TEXT;
+    uint16_t acc   = S1_COL_TEAL;
+    uint16_t amber = S1_COL_AMBER;
+    uint16_t cyan  = S1_COL_CYAN;
+    uint16_t red   = S1_COL_RED;
+    uint16_t dim   = S1_COL_TEXT_DIM;
 
     s1_fill(fb, 0, 0, S1_FB_W, S1_FB_H, bg);
     s1_rect(fb, 2, 2, 236, 236, acc);
-    s1_fill(fb, 2, 2, 236, 20, s1_rgb(18, 48, 44));
+    s1_fill(fb, 2, 2, 236, 20, S1_COL_HEADER);
     s1_text(fb, 10, 8, "SUM", fg, 1);
     s1_text(fb, 28, 8, "-1", amber, 1);
     {
@@ -2390,7 +2391,7 @@ static void render_glo_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t 
 
     /* ---- Always-Visible Reachable Endpoints Strip ---- */
     s1_fill(fb, 7, 25, 226, 48, card);
-    s1_rect(fb, 7, 25, 226, 48, s1_rgb(32, 68, 66));
+    s1_rect(fb, 7, 25, 226, 48, S1_COL_BORDER);
 
     char line[48];
     if (sys->usb_in_host) {
@@ -2493,7 +2494,7 @@ static void render_glo_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t 
 
     /* ---- Bottom Control Hint Bar (or active HUD banner) ---- */
     bool hud_on = (ui->hud_msg[0] != '\0' && (int32_t)(ui->hud_until_ms - now_ms) > 0);
-    s1_fill(fb, 3, 214, 234, 22, s1_rgb(14, 34, 32));
+    s1_fill(fb, 3, 214, 234, 22, S1_COL_PARAM_PANEL);
     if (hud_on) {
         int hx = (S1_FB_W - (int)strlen(ui->hud_msg) * 6) / 2;
         if (hx < 8) hx = 8;
@@ -2506,17 +2507,17 @@ static void render_glo_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t 
 static void render_midi_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t *mix,
                                const s1_sched_t *sched, const s1_sys_status_t *sys,
                                uint32_t now_ms) {
-    uint16_t bg     = s1_rgb(8, 12, 16);
-    uint16_t card   = s1_rgb(13, 22, 28);
-    uint16_t brd    = s1_rgb(34, 78, 86);
-    uint16_t fg     = s1_rgb(235, 248, 244);
-    uint16_t dim    = s1_rgb(104, 124, 134);
-    uint16_t grey   = s1_rgb(56, 68, 76);
-    uint16_t acc    = s1_rgb(40, 220, 175);
-    uint16_t cyan   = s1_rgb(70, 215, 255);
-    uint16_t amber  = s1_rgb(255, 184, 77);
-    uint16_t violet = s1_rgb(185, 120, 255);
-    uint16_t green  = s1_rgb(64, 245, 140);
+    uint16_t bg     = S1_COL_BG;
+    uint16_t card   = S1_COL_PANEL;
+    uint16_t brd    = S1_COL_BORDER;
+    uint16_t fg     = S1_COL_TEXT;
+    uint16_t dim    = S1_COL_TEXT_DIM;
+    uint16_t grey   = S1_COL_TEXT_DISABLED;
+    uint16_t acc    = S1_COL_TEAL;
+    uint16_t cyan   = S1_COL_CYAN;
+    uint16_t amber  = S1_COL_AMBER;
+    uint16_t violet = S1_COL_VIOLET;
+    uint16_t green  = S1_COL_ICON_GREEN;
 
     s1_fill(fb, 0, 0, S1_FB_W, S1_FB_H, bg);
     render_top_status_bar(ui, fb, mix, sched, sys, now_ms);
@@ -2531,9 +2532,9 @@ static void render_midi_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t
         bool conn = (sys->midi_ports[p].connected != 0u);
         bool is_ap = (p == ap);
         bool is_lyr = (!is_ap && (mc->target_mask & (1u << p)) != 0u);
-        uint16_t tbg = is_ap ? cyan : (is_lyr ? s1_rgb(46, 26, 72) : (conn ? s1_rgb(15, 36, 42) : s1_rgb(12, 16, 20)));
-        uint16_t tbd = is_ap ? cyan : (is_lyr ? violet : (conn ? brd : s1_rgb(28, 36, 42)));
-        uint16_t tfg = is_ap ? s1_rgb(10, 14, 16) : (is_lyr ? fg : (conn ? cyan : grey));
+        uint16_t tbg = is_ap ? cyan : (is_lyr ? S1_COL_LAYER_BG : (conn ? S1_COL_PANEL : S1_COL_PANEL_OFF));
+        uint16_t tbd = is_ap ? cyan : (is_lyr ? violet : (conn ? brd : S1_COL_BORDER_OFF));
+        uint16_t tfg = is_ap ? S1_COL_TEXT_ON_BRIGHT : (is_lyr ? fg : (conn ? cyan : grey));
         s1_fill(fb, tx, 24, 54, 14, tbg);
         s1_rect(fb, tx, 24, 54, 14, tbd);
 
@@ -2549,7 +2550,7 @@ static void render_midi_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t
 
     /* ---- 2. Target Summary Strip (y=40..53) ---- */
     s1_fill(fb, 6, 40, 228, 13, card);
-    s1_rect(fb, 6, 40, 228, 13, s1_rgb(28, 56, 64));
+    s1_rect(fb, 6, 40, 228, 13, S1_COL_BORDER);
     {
         char pgb[8], sum[36];
         if (mp->cfg.pgm >= 128u) snprintf(pgb, sizeof(pgb), "---");
@@ -2561,21 +2562,21 @@ static void render_midi_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t
         int bx = 231;
         if (!mp->cfg.clk_en) {
             bx -= 17;
-            s1_fill(fb, bx, 42, 15, 9, s1_rgb(76, 30, 30));
+            s1_fill(fb, bx, 42, 15, 9, S1_COL_ERROR_BG);
             s1_text(fb, bx + 2, 43, "NC", amber, 1);
         }
         bx -= 23;
-        s1_fill(fb, bx, 42, 21, 9, mp->cfg.key_mode ? s1_rgb(56, 42, 16) : s1_rgb(20, 32, 38));
+        s1_fill(fb, bx, 42, 21, 9, mp->cfg.key_mode ? S1_COL_WARNING_BG : S1_COL_TUNER_BG);
         s1_text(fb, bx + 2, 43, mp->cfg.key_mode ? "SCL" : "CHR", mp->cfg.key_mode ? amber : dim, 1);
         if (mc->layer_all || ((mc->target_mask & (uint8_t)~(1u << ap)) != 0u)) {
             bx -= 23;
             s1_fill(fb, bx, 42, 21, 9, violet);
-            s1_text(fb, bx + 2, 43, "LYR", s1_rgb(10, 14, 16), 1);
+            s1_text(fb, bx + 2, 43, "LYR", S1_COL_TEXT_ON_BRIGHT, 1);
         }
         if (mp->hold_on) {
             bx -= 23;
             s1_fill(fb, bx, 42, 21, 9, green);
-            s1_text(fb, bx + 2, 43, "HLD", s1_rgb(10, 14, 16), 1);
+            s1_text(fb, bx + 2, 43, "HLD", S1_COL_TEXT_ON_BRIGHT, 1);
         }
     }
 
@@ -2597,7 +2598,7 @@ static void render_midi_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t
             unsigned pct = (unsigned)(((int)mix->ch[k].level * 100 + 100) / 200);
             snprintf(big, sizeof(big), "%3u%%", pct);
             bar_val = (uint16_t)(((uint32_t)mix->ch[k].level * 32767u) / 255u);
-            bar_col = mix->ch[k].mute ? s1_rgb(255, 76, 76) : acc;
+            bar_col = mix->ch[k].mute ? S1_COL_RED : acc;
         } else if (mc->edit_open) {
             bar_col = amber;
             if (mc->edit_page == 0u) {
@@ -2662,12 +2663,12 @@ static void render_midi_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t
         int rx = cx + 107 - (int)strlen(top_r) * 6;
         s1_text(fb, rx, cy + 4, top_r, dim, 1);
         s1_text(fb, cx + 6, cy + 16, big, fg, 2);
-        s1_bar(fb, cx + 6, cy + 38, 100, 7, bar_val, bar_col, s1_rgb(20, 30, 36));
+        s1_bar(fb, cx + 6, cy + 38, 100, 7, bar_val, bar_col, S1_COL_METER_BG);
     }
 
     /* ---- 4. Mini 27-Key Strip + Active Notes + Master Mini Meter (y=163..206) ---- */
     s1_fill(fb, 6, 163, 228, 43, card);
-    s1_rect(fb, 6, 163, 228, 43, s1_rgb(28, 56, 64));
+    s1_rect(fb, 6, 163, 228, 43, S1_COL_BORDER);
     {
         uint32_t act_k = s1_midi_ctrl_active_key_mask(mc, ui->prev_keys, mix->song_root, mix->song_scale);
         s1_voc_cfg_t tmp_v;
@@ -2683,7 +2684,7 @@ static void render_midi_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t
             bool mark = (mp->cfg.key_mode == S1_MIDI_KEY_SCL)
                             ? s1_voc_is_root_wkey(&tmp_v, w)
                             : (k == 7u || k == 19u);
-            uint16_t kwc = down ? cyan : (mark ? s1_rgb(46, 98, 106) : s1_rgb(168, 186, 190));
+            uint16_t kwc = down ? cyan : (mark ? S1_COL_BORDER : S1_COL_KEY_WHITE);
             s1_fill(fb, kx, 165, 13, 22, kwc);
         }
         /* 11 black keys drawn over white key gaps */
@@ -2693,9 +2694,9 @@ static void render_midi_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t
             uint8_t k = k_bk_idx[b];
             int bx = 8 + (int)k_bk_wpos[b] * 14 + 10;
             bool down = ((act_k & (1u << k)) != 0u);
-            uint16_t bkc = down ? amber : (mp->cfg.key_mode == S1_MIDI_KEY_SCL ? s1_rgb(26, 32, 36) : s1_rgb(12, 18, 22));
+            uint16_t bkc = down ? amber : (mp->cfg.key_mode == S1_MIDI_KEY_SCL ? S1_COL_METER_BG : S1_COL_PANEL_OFF);
             s1_fill(fb, bx, 165, 8, 13, bkc);
-            s1_rect(fb, bx, 165, 8, 13, down ? fg : s1_rgb(30, 44, 52));
+            s1_rect(fb, bx, 165, 8, 13, down ? fg : S1_COL_BORDER_OFF);
         }
 
         /* Active note readout + compact Master L/R meter */
@@ -2727,8 +2728,8 @@ static void render_midi_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t
         s1_text(fb, 10, 193, shown ? notes_str : "READY", shown ? cyan : dim, 1);
 
         s1_text(fb, 118, 193, "MST", dim, 1);
-        s1_meter(fb, 140, 192, 90, 3, mix->master_peak_l, s1_rgb(16, 26, 30));
-        s1_meter(fb, 140, 197, 90, 3, mix->master_peak_r, s1_rgb(16, 26, 30));
+        s1_meter(fb, 140, 192, 90, 3, mix->master_peak_l, S1_COL_METER_BG);
+        s1_meter(fb, 140, 197, 90, 3, mix->master_peak_r, S1_COL_METER_BG);
     }
 
     /* ---- 5. Bottom Status Strip (y=209..238) ---- */
@@ -2736,7 +2737,7 @@ static void render_midi_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t
         int py = 209;
         bool hud_on = (ui->hud_msg[0] != '\0' && (int32_t)(ui->hud_until_ms - now_ms) > 0);
         uint16_t sbrd = ui->env_held ? acc : (mc->edit_open ? amber : cyan);
-        s1_fill(fb, 6, py, 228, 29, s1_rgb(13, 24, 28));
+        s1_fill(fb, 6, py, 228, 29, S1_COL_PARAM_PANEL);
         s1_rect(fb, 6, py, 228, 29, sbrd);
 
         char title[24];
