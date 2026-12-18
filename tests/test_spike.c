@@ -11,6 +11,7 @@
 #include "mix/s1_autotune.h"
 #include "mix/s1_choir.h"
 #include "mix/s1_mixer.h"
+#include "midi/s1_midi_remote.h"
 #include "store/s1_store.h"
 #include "ui/s1_text.h"
 #include "ui/s1_splash.h"
@@ -4574,6 +4575,196 @@ static void test_midi_proto(void) {
     assert(act.midi_out.cnt == 1u && act.midi_out.evts[0].ump == s1_midi_ump_note_on(2u, 9u, 60u, 127u));
 }
 
+static s1_remote_result_t remote_cc(s1_midi_remote_t *r, s1_mixer_t *mix, uint8_t cc, uint8_t val) {
+    s1_remote_result_t res;
+    assert(s1_midi_remote_apply(r, mix, s1_midi_ump_cc(0u, 15u, cc, val), &res));
+    return res;
+}
+
+static void test_incoming_mixer_remote(void) {
+    static s1_mixer_t mix;
+    s1_mixer_init(&mix);
+    s1_midi_remote_t ble, usb;
+    s1_midi_remote_reset(&ble);
+    s1_midi_remote_reset(&usb);
+    s1_remote_result_t res;
+
+    /* Only channel 16 and Control Change CIN/status/data are accepted. */
+    assert(!s1_midi_remote_apply(&ble, &mix, s1_midi_ump_cc(0u, 0u, 81u, 127u), &res));
+    assert(!s1_midi_remote_apply(&ble, &mix, s1_midi_ump3(0u, 9u, 0xBFu, 81u, 127u), &res));
+    assert(!s1_midi_remote_apply(&ble, &mix, s1_midi_ump3(0u, 0xBu, 0xBFu, 81u, 128u), &res));
+    assert(!s1_midi_remote_apply(&ble, &mix, s1_midi_ump3(0u, 0xBu, 0xBFu, 128u, 127u), &res));
+    assert(!s1_midi_remote_apply(&ble, &mix, s1_midi_ump_note_on(0u, 15u, 45u, 127u), &res));
+    assert(!s1_midi_remote_apply(&ble, &mix, s1_midi_ump_cc(0u, 15u, 64u, 127u), &res));
+    assert(ble.bus == 0u && res.dirty_mask == 0u);
+
+    /* Each independent bus and all 77 supported FX instances. */
+    for (uint8_t bus = 0u; bus <= S1_MAX_CH; bus++) {
+        res = remote_cc(&ble, &mix, (uint8_t)(80u + bus), 127u);
+        assert(res.notice == S1_REMOTE_SELECT && res.bus == bus && res.dirty_mask == 0u);
+        assert(ble.bus == bus && usb.bus == 0u);
+        res = remote_cc(&ble, &mix, (uint8_t)(80u + bus), 0u);
+        assert(ble.bus == bus && res.notice == S1_REMOTE_NONE);
+        s1_fx_slot_t *slots = s1_mixer_bus_fx(&mix, (int8_t)bus - 1);
+        uint8_t count = bus ? S1_FX_COUNT : S1_FX_MASTER_COUNT;
+        uint16_t expected_dirty = (uint16_t)(1u << (bus ? bus - 1u : 4u));
+        for (uint8_t f = 0u; f < count; f++) {
+            uint8_t amount = (uint8_t)(10u + 20u * bus + f);
+            uint8_t p1 = slots[f].p[1], p2 = slots[f].p[2], p3 = slots[f].p[3];
+            slots[f].p[0] = amount;
+            uint8_t cc = (uint8_t)(42u + f);
+            res = remote_cc(&ble, &mix, cc, 127u);
+            assert(res.dirty_mask == 0u && slots[f].p[0] == amount);
+            res = remote_cc(&ble, &mix, cc, 0u);
+            assert(res.dirty_mask == expected_dirty && res.notice == S1_REMOTE_FX &&
+                   res.fx == f && res.enabled == 0u && slots[f].p[0] == 0u);
+            assert(remote_cc(&ble, &mix, cc, 0u).dirty_mask == 0u);
+            res = remote_cc(&ble, &mix, cc, 64u);
+            assert(res.dirty_mask == expected_dirty && res.enabled == 1u && slots[f].p[0] == amount);
+            assert(slots[f].p[1] == p1 && slots[f].p[2] == p2 && slots[f].p[3] == p3);
+        }
+    }
+    /* Different amounts remained isolated across all buses. */
+    for (uint8_t bus = 0u; bus <= S1_MAX_CH; bus++) {
+        s1_fx_slot_t *slots = s1_mixer_bus_fx(&mix, (int8_t)bus - 1);
+        uint8_t count = bus ? S1_FX_COUNT : S1_FX_MASTER_COUNT;
+        for (uint8_t f = 0u; f < count; f++) assert(slots[f].p[0] == (uint8_t)(10u + 20u * bus + f));
+    }
+
+    assert(remote_cc(&usb, &mix, 55u, 127u).dirty_mask == 0u);
+    assert(remote_cc(&usb, &mix, 56u, 127u).dirty_mask == 0u);
+    assert(remote_cc(&usb, &mix, 57u, 127u).dirty_mask == 0u);
+    assert(mix.master_fx[S1_FX_TUNE].p[0] == 0u && mix.master_fx[S1_FX_CHOIR].p[0] == 0u &&
+           mix.master_fx[S1_FX_AFB].p[0] == 0u);
+    assert(ble.bus == 4u && usb.bus == 0u);
+    remote_cc(&ble, &mix, 80u, 0u);
+    assert(ble.bus == 4u);
+
+    /* Amount recall survives switching bus/transport, not reset or a new device. */
+    remote_cc(&ble, &mix, 81u, 127u);
+    mix.ch[0].fx[S1_FX_DRIVE].p[0] = 89u;
+    remote_cc(&ble, &mix, 45u, 0u);
+    remote_cc(&ble, &mix, 82u, 127u);
+    remote_cc(&usb, &mix, 81u, 127u);
+    remote_cc(&usb, &mix, 45u, 127u);
+    assert(mix.ch[0].fx[S1_FX_DRIVE].p[0] == 89u);
+    remote_cc(&usb, &mix, 45u, 0u);
+    s1_mixer_reset_fx(&mix, 0, S1_FX_DRIVE);
+    remote_cc(&usb, &mix, 45u, 127u);
+    assert(mix.ch[0].fx[S1_FX_DRIVE].p[0] == 128u);
+    remote_cc(&usb, &mix, 45u, 0u);
+    mix.remote_fx_amount[1][S1_FX_DRIVE] = 33u;
+    s1_mixer_reset_channel(&mix, 0u);
+    assert(mix.remote_fx_amount[1][S1_FX_DRIVE] == 0u);
+    mix.remote_fx_amount[1][S1_FX_DRIVE] = 44u;
+    assert(!s1_store_apply_channel(NULL, &mix, 0u, 0u));
+    assert(mix.remote_fx_amount[1][S1_FX_DRIVE] == 0u);
+    assert(!s1_mixer_set_fx_enabled(&mix, -2, S1_FX_DRIVE, true));
+    assert(!s1_mixer_set_fx_enabled(&mix, 4, S1_FX_DRIVE, true));
+    assert(!s1_mixer_set_fx_enabled(&mix, -1, S1_FX_TUNE, true));
+    assert(!s1_mixer_set_fx_enabled(&mix, 0, S1_FX_COUNT, true));
+
+    /* Selected-scope controls, including center/end points and Master trim. */
+    remote_cc(&ble, &mix, 83u, 127u);
+    remote_cc(&ble, &mix, 85u, 100u);
+    remote_cc(&ble, &mix, 86u, 64u);
+    remote_cc(&ble, &mix, 87u, 127u);
+    remote_cc(&ble, &mix, 88u, 127u);
+    remote_cc(&ble, &mix, 89u, 127u);
+    remote_cc(&ble, &mix, 90u, 0u);
+    remote_cc(&ble, &mix, 91u, 64u);
+    remote_cc(&ble, &mix, 92u, 127u);
+    remote_cc(&ble, &mix, 93u, 127u);
+    assert(mix.ch[2].level == 200u && mix.ch[2].pan == 0 && mix.ch[2].mute == 1u &&
+           mix.ch[2].solo == 1u && mix.ch[2].fx_bypass == 1u &&
+           mix.ch[2].eq.low_db == -12 && mix.ch[2].eq.mid_db == 0 &&
+           mix.ch[2].eq.hi_db == 12 && mix.ch[2].eq.mid_frq == 255u);
+    assert(remote_cc(&ble, &mix, 87u, 127u).dirty_mask == 0u);
+    assert(remote_cc(&ble, &mix, 87u, 0u).dirty_mask == 4u);
+    remote_cc(&ble, &mix, 86u, 0u);
+    assert(mix.ch[2].pan == -64);
+    remote_cc(&ble, &mix, 86u, 127u);
+    assert(mix.ch[2].pan == 64);
+    remote_cc(&ble, &mix, 80u, 127u);
+    uint8_t vol = mix.master_vol;
+    remote_cc(&ble, &mix, 85u, 127u);
+    assert(mix.master_trim == 255u && mix.master_vol == vol);
+    assert(remote_cc(&ble, &mix, 88u, 0u).dirty_mask == 0u && mix.ch[2].solo == 1u);
+    remote_cc(&ble, &mix, 90u, 127u);
+    assert(mix.master_eq.low_db == 12 && mix.ch[2].eq.low_db == -12);
+
+    /* Direct CCs always address their documented bus, with no scope change. */
+    remote_cc(&ble, &mix, 84u, 127u);
+    for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
+        remote_cc(&ble, &mix, (uint8_t)(20u + ch), (uint8_t)(10u + ch));
+        remote_cc(&ble, &mix, (uint8_t)(24u + ch), 0u);
+        remote_cc(&ble, &mix, (uint8_t)(28u + ch), 127u);
+        remote_cc(&ble, &mix, (uint8_t)(102u + ch), 0u);
+        remote_cc(&ble, &mix, (uint8_t)(106u + ch), 127u);
+        assert(mix.ch[ch].level == 2u * (10u + ch) && mix.ch[ch].pan == -64 &&
+               mix.ch[ch].mute == 1u && mix.ch[ch].solo == 0u && mix.ch[ch].fx_bypass == 1u);
+    }
+    remote_cc(&ble, &mix, 7u, 127u);
+    remote_cc(&ble, &mix, 10u, 64u);
+    remote_cc(&ble, &mix, 11u, 50u);
+    remote_cc(&ble, &mix, 12u, 127u);
+    remote_cc(&ble, &mix, 14u, 127u);
+    remote_cc(&ble, &mix, 15u, 127u);
+    assert(ble.bus == 4u && mix.master_vol == 255u && mix.master_pan == 0 &&
+           mix.master_trim == 100u && mix.master_fx_bypass == 1u && mix.master_mute == 1u &&
+           mix.master_fade_out == 1u);
+    assert(remote_cc(&ble, &mix, 9u, 127u).notice == S1_REMOTE_TAP);
+    assert(remote_cc(&ble, &mix, 9u, 127u).notice == S1_REMOTE_NONE);
+    assert(remote_cc(&ble, &mix, 9u, 0u).notice == S1_REMOTE_NONE);
+    assert(remote_cc(&ble, &mix, 9u, 64u).notice == S1_REMOTE_TAP);
+    s1_midi_remote_reset(&ble);
+    assert(ble.bus == 0u && ble.tap_high == 0u);
+    assert(remote_cc(&ble, &mix, 9u, 127u).notice == S1_REMOTE_TAP);
+}
+
+static void test_trs_mixer_remote_parser(void) {
+    s1_remote_uart_t parser;
+    s1_remote_uart_reset(&parser);
+    static s1_mixer_t mix;
+    s1_mixer_init(&mix);
+    s1_midi_remote_t trs;
+    s1_midi_remote_reset(&trs);
+    s1_remote_result_t res;
+    uint32_t pkt = 0u;
+
+    /* Running status and realtime clock interleaving: select CH2, enable Drive,
+     * repeat the same CC with value 0, then re-enable. */
+    const uint8_t stream[] = {0xBFu, 82u, 0xF8u, 127u, 45u, 127u, 45u, 0u, 0xFAu, 45u, 127u};
+    unsigned accepted = 0u;
+    for (size_t i = 0u; i < sizeof(stream); i++) {
+        if (s1_remote_uart_byte(&parser, stream[i], &pkt)) {
+            assert(s1_midi_remote_apply(&trs, &mix, pkt, &res));
+            accepted++;
+        }
+    }
+    assert(accepted == 4u && trs.bus == 2u);
+    assert(mix.ch[1].fx[S1_FX_DRIVE].p[0] == 128u && mix.ch[0].fx[S1_FX_DRIVE].p[0] == 0u);
+    /* SysEx and System Common cancel running status, Note On/PC/Pitch Bend
+     * and their running status may not be reinterpreted as mixer commands. */
+    const uint8_t ignored[] = {0xF0u, 45u, 0u, 0xF8u, 0xF7u, 45u, 0u,
+        0x9Fu, 45u, 0u, 45u, 0u, 0xCFu, 45u, 0u, 0xEFu, 45u, 0u,
+        0xF2u, 45u, 0u, 45u, 0u};
+    for (size_t i = 0u; i < sizeof(ignored); i++)
+        assert(!s1_remote_uart_byte(&parser, ignored[i], &pkt));
+    assert(mix.ch[1].fx[S1_FX_DRIVE].p[0] == 128u);
+    assert(!s1_remote_uart_byte(&parser, 0xB0u, &pkt));
+    assert(!s1_remote_uart_byte(&parser, 45u, &pkt));
+    assert(s1_remote_uart_byte(&parser, 0u, &pkt));
+    assert(!s1_midi_remote_apply(&trs, &mix, pkt, &res)); /* MIDI Ch1 ignored */
+    assert(!s1_remote_uart_byte(&parser, 0xBFu, &pkt));
+    assert(!s1_remote_uart_byte(&parser, 45u, &pkt));
+    s1_remote_uart_reset(&parser); /* DMA overrun/restart loses partial packet */
+    assert(!s1_remote_uart_byte(&parser, 0u, &pkt));
+    assert(!s1_remote_uart_byte(&parser, 45u, &pkt));
+    assert(!s1_remote_uart_byte(&parser, 0u, &pkt));
+    assert(mix.ch[1].fx[S1_FX_DRIVE].p[0] == 128u);
+}
+
 int main(void) {
     test_fm1_descriptor();
     test_scheduler_round_robin();
@@ -4602,8 +4793,10 @@ int main(void) {
     test_midi_ctrl_and_ui();
     test_midi_store_fl_auto();
     test_midi_proto();
+    test_incoming_mixer_remote();
+    test_trs_mixer_remote_parser();
     test_mini_tcp();
     test_usb_ncm_net();
-    printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX, UI/GLO/LEDs, flash persistence, vocoder, autotune, choir, boot splash, s1_proto, mini_tcp, usb_ncm)\n");
+    printf("PASS: SUM-1 host tests (UAC1, scheduler, peaks, budget, stats, text, Wi-Fi cfg/mDNS, diag/capture, RPC/OTA, 4-ch mixer/FX, UI/GLO/LEDs, flash persistence, vocoder, autotune, choir, boot splash, s1_proto, mixer MIDI remote/TRS parser, mini_tcp, usb_ncm)\n");
     return 0;
 }

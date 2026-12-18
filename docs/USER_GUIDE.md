@@ -282,6 +282,52 @@ Press **SEQ** from any screen to switch into **USB-MIDI Control** mode (`LED`: o
 - **Edit routing & CC numbers (`EDIT`):** Press **EDIT** to toggle `1/2 ROUT` (Channel `1..16`, Velocity `1..127`, `CHR`/`SCL`, per-port Clock Enable) and `2/2 MAP` (assign MIDI CC# `0..127` per knob, or pick which CC slot each port exposes in `MULTI`).
 - **BBS MIDI Deck & templates:** Click **MIDI** in the top bar of BBS for a visual 4-port configurator with one-click synth templates, custom 4-character CC labels, cable/channel routing, and a clickable keyboard. Up to 16 USB-MIDI device configs auto-save in dedicated flash memory (`FL_AUTO`).
 
+## MASHINA SUM1 MIDI mixer remote (incoming CCs)
+
+Send Control Change messages on **MIDI channel 16** using the FM-1 TRS MIDI IN, BLE-MIDI (from a central/host such as a phone or computer), or USB-MIDI when SUM1 is in PC DEVICE mode. TRS and BLE can be used while audio devices are wired to the USB hub. USB MIDI behind the audio hub is output-only; this feature does not enable USB-host MIDI input or audio over Bluetooth/Wi-Fi.
+
+Each incoming transport has an independent remote target (Master by default); the FM-1 panel and BBS can keep their own display/FX focus. Select a target once, then send any number of per-effect or selected-bus controls. The remote target remains selected when a pad sends a release of 0. Targets reset on reboot; USB/BLE selectors also reset on disconnect.
+
+| CC | Remote target (value 64–127 selects) |
+| --- | --- |
+| 80 | Master |
+| 81 | Track 1 |
+| 82 | Track 2 |
+| 83 | Track 3 |
+| 84 | Track 4 |
+
+| CC | Effect (0–63 = OFF, 64–127 = ON) |
+| --- | --- |
+| 42, 43, 44, 45 | LPF, HPF, CRUSH, DRIVE |
+| 46, 47, 48, 49 | GATE, TREM, MONO/WIDTH, KILL |
+| 50, 51, 52, 53 | ECHO, REVERB, COMP, PHASER |
+| 54, 55, 56, 57 | STUT, TUNE, CHOIR, ANTI-FB |
+
+Example: send CC81=127, then CC45=127 to enable DRIVE on Track 1. Send CC45=0 to disable it. ON restores its previous amount saved by a remote OFF command (50% if no amount was remembered); repeated ON/OFF messages are idempotent. K2–K4 are never changed. TUNE, CHOIR and ANTI-FB are ignored on Master. The amount memory is per bus/effect and lives in RAM: effects and normal settings are saved as before by SAVE, but a remembered nonzero amount while OFF is not retained after reboot, reset, scene recall or attaching a new device.
+
+| CC | Selected bus control |
+| --- | --- |
+| 85 | Level (Master = Trim) |
+| 86 | Pan/balance, 64 = centre |
+| 87, 88, 89 | Mute, solo (channel only), FX-chain bypass |
+| 90, 91, 92 | EQ low, mid, high (-12 to +12 dB, 64 = flat) |
+| 93 | EQ mid frequency |
+
+The following direct mappings also work on MIDI channel 16 regardless of remote selection; they are compatible with the author's documented mixer CC numbers.
+
+| CC | Fixed target |
+| --- | --- |
+| 20–23 | CH1–CH4 level |
+| 24–27 | CH1–CH4 pan |
+| 28–31 | CH1–CH4 mute |
+| 102–105 | CH1–CH4 solo |
+| 106–109 | CH1–CH4 FX-chain bypass |
+| 7, 10, 11 | Master output level, balance, trim |
+| 12, 14, 15 | Master FX-chain bypass, mute, fade |
+| 9 | Tap tempo (rising edge: 64–127; release to re-arm) |
+
+Continuous controls accept 0–127; mute, solo, fade and bypass use 0–63 OFF / 64–127 ON. If a physical MASTER pot is moved after CC7, the pot takes over. Ordinary MIDI controllers do not receive BBS SysEx meter telemetry unless they initiate the BBS protocol. Outgoing SEQ controller banks and USB-MIDI clock remain unchanged.
+
 ## Tempo (BPM) and MIDI clock
 
 - The tempo shown in the top bar drives `GT`, `TR`, `EC`, `CP` (`PMP`), and `ST`.

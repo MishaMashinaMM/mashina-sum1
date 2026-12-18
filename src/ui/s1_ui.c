@@ -54,6 +54,7 @@ static void s1_scene_capture(s1_scene_t *sc, const s1_mixer_t *mix) {
 
 static void s1_scene_recall(const s1_scene_t *sc, s1_mixer_t *mix) {
     if (!sc || !sc->valid || !mix) return;
+    memset(mix->remote_fx_amount[0], 0, S1_FX_MASTER_COUNT);
     mix->master_trim = sc->master_trim;
     mix->master_pan  = sc->master_pan;
     mix->master_mute = sc->master_mute;
@@ -73,6 +74,7 @@ static void s1_scene_recall(const s1_scene_t *sc, s1_mixer_t *mix) {
     for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++) {
         s1_mix_ch_t *mc        = &mix->ch[ch];
         const s1_scene_ch_t *s = &sc->ch[ch];
+        memset(mix->remote_fx_amount[ch + 1u], 0, S1_SCENE_CH_FX_CNT);
         mc->level      = s->level;
         mc->pan        = s->pan;
         mc->mute       = s->mute;

@@ -464,6 +464,7 @@ static int8_t clamp_pan(int8_t p) {
 
 void s1_store_apply_master(const s1_store_t *st, s1_mixer_t *m) {
     if (!st || !m || !st->has_valid) return;
+    memset(m->remote_fx_amount[0], 0, S1_FX_COUNT);
     m->bpm         = clamp_u16(st->blob.bpm, S1_BPM_MIN, S1_BPM_MAX);
     m->master_vol  = st->blob.master_vol;
     m->master_trim = st->blob.master_trim;
@@ -629,6 +630,7 @@ bool s1_store_apply_channel(s1_store_t *st, s1_mixer_t *m, uint8_t ch, uint64_t 
 
     /* Always start a newly attached device clean instead of inheriting stale FX/mute */
     reset_channel_user_controls(c);
+    memset(m->remote_fx_amount[ch + 1u], 0, S1_FX_COUNT);
 
     if (!st || dev_id == 0ULL) return false;
     int idx = s1_store_find_profile(st, dev_id);

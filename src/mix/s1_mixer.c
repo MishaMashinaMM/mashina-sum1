@@ -844,10 +844,29 @@ uint16_t s1_mixer_bus_fx_mask(const s1_mixer_t *m, int8_t ch_or_master) {
     return mask;
 }
 
+bool s1_mixer_set_fx_enabled(s1_mixer_t *m, int8_t scope, uint8_t fx_id, bool enabled) {
+    if (!m || scope < -1 || scope >= (int8_t)S1_MAX_CH ||
+        fx_id >= (scope < 0 ? S1_FX_MASTER_COUNT : S1_FX_COUNT)) return false;
+    s1_fx_slot_t *slot = &s1_mixer_bus_fx(m, scope)[fx_id];
+    uint8_t *saved = &m->remote_fx_amount[(uint8_t)(scope + 1)][fx_id];
+    uint8_t amount = slot->p[0];
+    if (enabled) {
+        if (amount != 0u) return false;
+        slot->p[0] = *saved != 0u ? *saved : 128u;
+    } else {
+        if (amount == 0u) return false;
+        *saved = amount;
+        slot->p[0] = 0u;
+    }
+    return true;
+}
+
 void s1_mixer_reset_fx(s1_mixer_t *m, int8_t ch_or_master, uint8_t fx_id) {
     s1_fx_slot_t *arr = s1_mixer_bus_fx(m, ch_or_master);
     if (!arr || fx_id >= S1_FX_COUNT) return;
     s1_mixer_reset_fx_slot(&arr[fx_id], fx_id);
+    if (ch_or_master >= -1 && ch_or_master < (int8_t)S1_MAX_CH)
+        m->remote_fx_amount[(uint8_t)(ch_or_master + 1)][fx_id] = 0u;
     if (ch_or_master >= 0 && ch_or_master < (int8_t)S1_MAX_CH) {
         if (fx_id == S1_FX_TUNE)       s1_at_reset_state(&m->ch[ch_or_master].at_st);
         else if (fx_id == S1_FX_CHOIR) s1_cho_reset_state(&m->ch[ch_or_master].cho_st);
@@ -868,6 +887,7 @@ void s1_mixer_reset_fx(s1_mixer_t *m, int8_t ch_or_master, uint8_t fx_id) {
 void s1_mixer_reset_channel(s1_mixer_t *m, uint8_t idx) {
     if (!m || idx >= S1_MAX_CH) return;
     s1_mix_ch_t *c = &m->ch[idx];
+    memset(m->remote_fx_amount[idx + 1u], 0, S1_FX_COUNT);
     c->level = 200u; /* ~0 dB unity */
     c->pan   = 0;
     c->mute  = 0u;
@@ -893,6 +913,7 @@ void s1_mixer_reset_channel(s1_mixer_t *m, uint8_t idx) {
 
 void s1_mixer_reset_master(s1_mixer_t *m) {
     if (!m) return;
+    memset(m->remote_fx_amount[0], 0, S1_FX_COUNT);
     m->master_vol  = 200u;
     m->master_trim = 200u;
     m->master_mute = 0u;

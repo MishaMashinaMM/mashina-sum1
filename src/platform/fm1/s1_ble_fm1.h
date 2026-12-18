@@ -172,6 +172,10 @@ static bool s1_ble_is_enabled(void) {
     return g_ble_enabled;
 }
 
+static bool s1_ble_has_link(void) {
+    return g_ble_enabled && ble_ll_connected() != 0;
+}
+
 static bool s1_ble_is_connected(void) {
     return g_ble_enabled && g_ble_ready != 0u;
 }

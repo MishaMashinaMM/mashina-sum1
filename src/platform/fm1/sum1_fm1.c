@@ -76,6 +76,7 @@ static uint32_t g_flash_jedec;
 #include "fm1_guard.h"
 #include "fm1_timer.h"
 #include "fm1_input.h"
+#include "fm1_uart.h"
 #include "fm1_adc.h"
 #include "fm1_lcd.h"
 #include "fm1_audio.h"
@@ -99,6 +100,7 @@ static uint32_t g_flash_jedec;
 #include "../../core/s1_proto.h"
 #include "../../mix/s1_mixer.h"
 #include "../../midi/s1_midi_ctrl.h"
+#include "../../midi/s1_midi_remote.h"
 #include "../../store/s1_store.h"
 #include "../../ui/s1_text.h"
 #include "../../ui/s1_splash.h"
@@ -183,6 +185,15 @@ static uint16_t g_bbs_meter_seq;
 static uint32_t g_last_ble_meters_ms;
 static uint8_t  g_ble_boot_started;
 static uint8_t  g_midi_bbs_active;
+static uint8_t  g_ble_bbs_active;
+static s1_midi_remote_t g_usb_remote;
+static s1_midi_remote_t g_ble_remote;
+static s1_midi_remote_t g_trs_remote;
+static s1_remote_uart_t g_trs_parser;
+/* ~164 ms of DMA slack at 31250 baud; no additional IRQ. */
+#define S1_TRS_DMA_N 512u
+static volatile uint8_t g_trs_dma[S1_TRS_DMA_N] __attribute__((aligned(16)));
+static uint32_t g_trs_rd;
 static s1_sx_rx_t g_usb_sx_rx;
 static s1_sx_rx_t g_ble_sx_rx;
 
@@ -309,7 +320,7 @@ static bool s1_bbs_has_clients(void) {
     if (s1_mini_tcp_ws_client_count(&g_s1w.tcp) > 0u) return true;
     if (!s1h_active() && usb_ncm_ready() && s1_usb_ncm_ws_client_count(&g_s1_ncm) > 0u) return true;
     if (!s1h_active() && g_midi_bbs_active && usb.config && !usb.suspended) return true;
-    if (s1_ble_is_connected()) return true;
+    if (g_ble_bbs_active && s1_ble_is_connected()) return true;
     return false;
 }
 
@@ -323,7 +334,7 @@ static void s1_bbs_broadcast_all(const uint8_t *pkt, uint16_t len, uint32_t now_
     if (!s1h_active() && g_midi_bbs_active) {
         (void)s1_usb_midi_send_raw(pkt, len);
     }
-    if (s1_ble_is_connected()) {
+    if (g_ble_bbs_active && s1_ble_is_connected()) {
         (void)s1_ble_send_raw(pkt, len);
     }
 }
@@ -347,7 +358,7 @@ static void s1_bbs_broadcast_except(s1_bbs_src_t src, uint8_t conn_id,
     if (!s1h_active() && g_midi_bbs_active && src != S1_BBS_SRC_MIDI) {
         (void)s1_usb_midi_send_raw(pkt, len);
     }
-    if (s1_ble_is_connected() && src != S1_BBS_SRC_BLE) {
+    if (g_ble_bbs_active && s1_ble_is_connected() && src != S1_BBS_SRC_BLE) {
         (void)s1_ble_send_raw(pkt, len);
     }
 }
@@ -444,7 +455,7 @@ static void s1_bbs_pump_sync(uint32_t now_ms) {
         }
     }
     if (g_ble_sync_mask) {
-        if (!s1_ble_is_connected()) {
+        if (!g_ble_bbs_active || !s1_ble_is_connected()) {
             g_ble_sync_mask = 0u;
         } else if (s1_ble_tx_queued() <= 16u) {
             for (uint8_t b = 0u; b < 10u; b++) {
@@ -655,6 +666,10 @@ static void s1_exec_ui_actions(const s1_ui_actions_t *act, uint32_t now) {
 static void s1_bbs_on_packet(s1_bbs_src_t src, uint8_t conn_id,
                              const uint8_t *data, size_t len, uint32_t now_ms) {
     if (!s1_proto_verify_crc(data, len)) return;
+    /* A standard MIDI controller should not receive BBS meter/SysEx traffic.
+     * Enable it only once a real BBS protocol packet is received. */
+    if (src == S1_BBS_SRC_MIDI) g_midi_bbs_active = 1u;
+    if (src == S1_BBS_SRC_BLE) g_ble_bbs_active = 1u;
     uint8_t ptype = data[3];
 
     if (ptype == S1_PKT_PARAM_SET) {
@@ -809,7 +824,6 @@ static void s1_sx_rx_feed_pkt(s1_sx_rx_t *rx, uint32_t pkt, s1_bbs_src_t src, ui
                     uint8_t raw[128];
                     size_t rlen = s1_sysex_decode(rx->buf, rx->len, raw, sizeof(raw));
                     if (rlen > 0u) {
-                        if (src == S1_BBS_SRC_MIDI) g_midi_bbs_active = 1u;
                         s1_bbs_on_packet(src, 0u, raw, rlen, now_ms);
                     }
                 }
@@ -826,23 +840,96 @@ static void s1_sx_rx_feed_pkt(s1_sx_rx_t *rx, uint32_t pkt, s1_bbs_src_t src, ui
     }
 }
 
-static void s1_drain_usb_midi_bbs(uint32_t now_ms) {
-    while (g_midi_rx_r != g_midi_rx_w) {
-        uint32_t pkt = g_midi_rx_ring[g_midi_rx_r & (S1_MIDI_RX_RING_N - 1u)];
-        g_midi_rx_r++;
-        s1_sx_rx_feed_pkt(&g_usb_sx_rx, pkt, S1_BBS_SRC_MIDI, now_ms);
+/* The transport IRQs only enqueue packets; mixer writes run in the same main
+ * loop as hardware UI edits and BBS parameter writes. No audio ISR work. */
+static void s1_apply_midi_remote(s1_midi_remote_t *remote, uint32_t pkt, uint32_t now_ms) {
+    s1_remote_result_t res;
+    if (!s1_midi_remote_apply(remote, &g_s1_mixer, pkt, &res)) return;
+    g_hw_dirty_mask |= res.dirty_mask;
+    char msg[40];
+    if (res.notice == S1_REMOTE_SELECT) {
+        if (res.bus == 0u) snprintf(msg, sizeof(msg), "MIDI SCOPE: MASTER");
+        else snprintf(msg, sizeof(msg), "MIDI SCOPE: CH%u", (unsigned)res.bus);
+        s1_ui_hud(&g_s1_ui, msg, now_ms);
+    } else if (res.notice == S1_REMOTE_FX) {
+        if (res.bus == 0u) snprintf(msg, sizeof(msg), "MIDI MST %s %s", s1_fx_tag(res.fx), res.enabled ? "ON" : "OFF");
+        else snprintf(msg, sizeof(msg), "MIDI CH%u %s %s", (unsigned)res.bus, s1_fx_tag(res.fx), res.enabled ? "ON" : "OFF");
+        s1_ui_hud(&g_s1_ui, msg, now_ms);
+    } else if (res.notice == S1_REMOTE_TAP) {
+        uint16_t prev = g_s1_mixer.bpm;
+        s1_ui_tap_tempo(&g_s1_ui, &g_s1_mixer, now_ms);
+        if (prev != g_s1_mixer.bpm) g_hw_dirty_mask |= (1u << 4);
     }
 }
 
-static void s1_drain_ble_midi_bbs(uint32_t now_ms) {
-    uint32_t pkt;
-    while (s1_ble_poll_rx(&pkt)) {
-        s1_sx_rx_feed_pkt(&g_ble_sx_rx, pkt, S1_BBS_SRC_BLE, now_ms);
+static void s1_receive_midi_pkt(s1_sx_rx_t *rx, s1_midi_remote_t *remote,
+                               uint32_t pkt, s1_bbs_src_t src, uint32_t now_ms) {
+    if ((pkt & 0x0Fu) == 0x0Bu) {
+        /* A channel status aborts an unfinished SysEx message. */
+        rx->in = 0u;
+        rx->len = 0u;
+        s1_apply_midi_remote(remote, pkt, now_ms);
+        return; /* mixer-channel CCs are never forwarded to synths */
     }
-    if (!s1_ble_is_connected()) {
-        g_ble_sx_rx.in  = 0u;
+    s1_sx_rx_feed_pkt(rx, pkt, src, now_ms);
+}
+
+/* UART1 is independent of USB host/USB-device mode. DMA is polled only from
+ * the main loop. The older pinned BSP's count is valid only with a pending
+ * RX/timeout event: do not replay an old HRXCNT when no bytes arrived. */
+static void s1_drain_trs_midi(uint32_t now_ms) {
+    if (!(FM1_UT1_CON0 & 0x4800u)) return;
+    uint32_t n = fm1_uart1_rx_take();
+    if (n > S1_TRS_DMA_N) {
+        g_trs_rd = (g_trs_rd + n) & (S1_TRS_DMA_N - 1u);
+        s1_remote_uart_reset(&g_trs_parser);
+        return; /* DMA overrun: never interpret overwritten bytes as commands */
+    }
+    while (n--) {
+        uint8_t b = g_trs_dma[g_trs_rd];
+        g_trs_rd = (g_trs_rd + 1u) & (S1_TRS_DMA_N - 1u);
+        uint32_t pkt;
+        if (s1_remote_uart_byte(&g_trs_parser, b, &pkt))
+            s1_apply_midi_remote(&g_trs_remote, pkt, now_ms);
+    }
+}
+
+static void s1_drain_usb_midi(uint32_t now_ms) {
+    while (g_midi_rx_r != g_midi_rx_w) {
+        uint32_t pkt = g_midi_rx_ring[g_midi_rx_r & (S1_MIDI_RX_RING_N - 1u)];
+        g_midi_rx_r++;
+        s1_receive_midi_pkt(&g_usb_sx_rx, &g_usb_remote, pkt, S1_BBS_SRC_MIDI, now_ms);
+    }
+}
+
+static void s1_reset_usb_midi_rx(void) {
+    g_midi_rx_r = g_midi_rx_w;
+    g_usb_sx_rx.in = 0u;
+    g_usb_sx_rx.len = 0u;
+    g_midi_bbs_active = 0u;
+    g_midi_sync_mask = 0u;
+    s1_midi_remote_reset(&g_usb_remote);
+}
+
+static void s1_drain_ble_midi(uint32_t now_ms) {
+    /* Receiving MIDI writes does not require the peer to subscribe to outgoing
+     * notifications. Distinguish a radio link from BBS transport readiness. */
+    if (!s1_ble_has_link()) {
+        while (s1_ble_poll_rx(NULL)) {} /* discard packets from a closed link */
+        g_ble_sx_rx.in = 0u;
         g_ble_sx_rx.len = 0u;
         g_ble_sync_mask = 0u;
+        g_ble_bbs_active = 0u;
+        s1_midi_remote_reset(&g_ble_remote);
+        return;
+    }
+    uint32_t pkt;
+    while (s1_ble_poll_rx(&pkt)) {
+        s1_receive_midi_pkt(&g_ble_sx_rx, &g_ble_remote, pkt, S1_BBS_SRC_BLE, now_ms);
+    }
+    if (!s1_ble_is_connected()) {
+        g_ble_sync_mask = 0u;
+        g_ble_bbs_active = 0u;
     }
 }
 
@@ -1444,6 +1531,10 @@ static void s1_main(void) {
     (void)fm1_audio_init_checked(g_alnk_buf,
                                  (uint32_t)(sizeof(g_alnk_buf) / sizeof(g_alnk_buf[0])),
                                  S1_AUDIO_HALF_WORDS, FM1_AUDIO_RATE, isr_alnk0, 3);
+    /* UART1 MIDI IN: set PH8 before TIMER5 can access the input GPIO bank.
+     * RXCNT is the event threshold, RXEADR specifies the DMA wrap. */
+    fm1_uart1_midi_init(g_trs_dma, S1_TRS_DMA_N);
+    FM1_UT1_RXCNT = 32u;
     fm1_timer5_start(isr_timer5, 4);
     fm1_guard_lock_top();
     g_top_locked = true;
@@ -1557,10 +1648,9 @@ static void s1_main(void) {
             midi_in_overflow = 0u;
             while (s1_ota_service()) fm1_wdt_feed();
             if (!usb.config || usb.suspended || usb.ota_req) {
-                g_midi_bbs_active = 0u;
-                g_midi_sync_mask  = 0u;
+                s1_reset_usb_midi_rx();
             } else {
-                s1_drain_usb_midi_bbs(now);
+                s1_drain_usb_midi(now);
             }
             if (usb.uboot_req) {
                 s1_ble_stop();
@@ -1574,11 +1664,7 @@ static void s1_main(void) {
                 if (g_flash_ok) ota_session();
             }
         } else {
-            g_midi_rx_r = g_midi_rx_w;
-            g_usb_sx_rx.in  = 0u;
-            g_usb_sx_rx.len = 0u;
-            g_midi_bbs_active = 0u;
-            g_midi_sync_mask  = 0u;
+            s1_reset_usb_midi_rx();
         }
 
         if (!g_boots_ok && now > 2000u) {
@@ -1609,7 +1695,8 @@ static void s1_main(void) {
         /* Cooperative Wi-Fi + USB CDC-NCM + BLE-MIDI + paced BBS snapshot sync */
         s1_usb_ncm_service();
         s1_wifi_poll();
-        s1_drain_ble_midi_bbs(now);
+        s1_drain_ble_midi(now);
+        s1_drain_trs_midi(now);
         s1_bbs_pump_sync(now);
 
         if (g_defer_act != S1_ACT_NONE && (int32_t)(now - g_defer_at_ms) >= 0) {
@@ -1701,7 +1788,7 @@ static void s1_main(void) {
                             if (!s1h_active() && g_midi_bbs_active && g_midi_sync_mask == 0u) {
                                 (void)s1_usb_midi_send_raw(snap, slen);
                             }
-                            if (s1_ble_is_connected() && g_ble_sync_mask == 0u) {
+                            if (g_ble_bbs_active && s1_ble_is_connected() && g_ble_sync_mask == 0u) {
                                 (void)s1_ble_send_raw(snap, slen);
                             }
                         }
@@ -1724,7 +1811,7 @@ static void s1_main(void) {
                         s1_usb_midi_tx_free_pkts() >= 32u) {
                         (void)s1_usb_midi_send_raw(mpkt, S1_PKT_METERS_LEN);
                     }
-                    if (s1_ble_is_connected() && g_ble_sync_mask == 0u &&
+                    if (g_ble_bbs_active && s1_ble_is_connected() && g_ble_sync_mask == 0u &&
                         (uint32_t)(now - g_last_ble_meters_ms) >= 90u &&
                         s1_ble_tx_queued() <= 24u) {
                         if (s1_ble_send_raw(mpkt, S1_PKT_METERS_LEN)) {
@@ -1748,7 +1835,7 @@ static void s1_main(void) {
                             s1_usb_midi_tx_free_pkts() >= 48u) {
                             (void)s1_usb_midi_send_raw(dpkt, S1_PKT_DIAG_LEN);
                         }
-                        if (s1_ble_is_connected() && g_ble_sync_mask == 0u &&
+                        if (g_ble_bbs_active && s1_ble_is_connected() && g_ble_sync_mask == 0u &&
                             s1_ble_tx_free_slots() >= 64u) {
                             (void)s1_ble_send_raw(dpkt, S1_PKT_DIAG_LEN);
                         }

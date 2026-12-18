@@ -316,6 +316,10 @@ typedef struct {
 
     /* Shared YIN analysis scratch for per-channel Auto-Tune (used inside ALNK0 ISR) */
     s1_at_scratch_t   at_scratch;
+
+    /* Control-side RAM only: last nonzero amount when an incoming CC turns an
+     * effect off (bus 0 = Master, 1..4 = inputs). No flash layout change. */
+    uint8_t           remote_fx_amount[S1_MAX_CH + 1u][S1_FX_COUNT];
 } s1_mixer_t;
 
 void s1_mixer_init(s1_mixer_t *m);
@@ -336,6 +340,10 @@ s1_fx_slot_t *s1_mixer_bus_fx(s1_mixer_t *m, int8_t ch_or_master);
 
 /* Bitmask of enabled FX (p[0] > 0) for ch (0..3) or Master (ch < 0) */
 uint16_t s1_mixer_bus_fx_mask(const s1_mixer_t *m, int8_t ch_or_master);
+
+/* Explicit FX ON/OFF: OFF remembers p[0]; ON restores it or 128 if never set.
+ * Returns true only on a change. Does not change the other three parameters. */
+bool s1_mixer_set_fx_enabled(s1_mixer_t *m, int8_t ch_or_master, uint8_t fx_id, bool enabled);
 
 /* Producer (USB ISR): decode raw UAC1 PCM packet (16/24-bit LE, 1..8 ch) into channel ring */
 void s1_mixer_push_pcm(s1_mixer_t *m, uint8_t idx, const uint8_t *p, uint32_t n,
