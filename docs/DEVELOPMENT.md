@@ -32,9 +32,10 @@ and limiter, and the UI/GLO/LED state machine.
 ## Display palette
 
 All firmware displays use the shared semantic colors in
-[`src/ui/s1_palette.h`](../src/ui/s1_palette.h). The approved HOME display is
-the reference for screen and panel backgrounds, borders, readable text, focus,
-active states and warning colors. GLO, USB Tech, MIDI and the OTA screen use the
+[`src/ui/s1_palette.h`](../src/ui/s1_palette.h). The HOME display uses literal RGB565 black (0x0000) for the screen, header and
+panel interiors because dark blue/green values rendered noticeably brighter on
+the real FM-1 display than in the simulator. Meter tracks and inactive FX use
+neutral grays; teal, amber, cyan, green and red retain their semantic roles. GLO, USB Tech, MIDI and the OTA screen use the
 same color roles; FX cells and shared status-bar icons have their own deliberate
 semantic shades. Meter gradient endpoints and the distinct animated boot-logo
 and fault-screen colors are also defined here. New UI code should reuse these

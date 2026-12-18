@@ -935,7 +935,7 @@ static void assert_eq_readout(const uint16_t *fb, unsigned knob, const char *lab
                               const char *value, const char *unit) {
     static uint16_t expected[S1_FB_W * S1_FB_H];
     const int x = 8 + (int)knob * 56;
-    const uint16_t bg = s1_rgb(13, 24, 28);
+    const uint16_t bg = s1_rgb(0, 0, 0);
     s1_fill(expected, x, 203, 54, 32, bg);
     const int lw = ((int)strlen(label) * 6 - 1) * 2;
     s1_text(expected, x + (54 - lw) / 2, 203, label, 0xFFFFu, 2);
@@ -943,7 +943,7 @@ static void assert_eq_readout(const uint16_t *fb, unsigned knob, const char *lab
     const int uw = (int)strlen(unit) * 6 - 1;
     const int vx = x + (54 - vw - 2 - uw) / 2;
     s1_text(expected, vx, 221, value, 0xFFFFu, 2);
-    s1_text(expected, vx + vw + 2, 228, unit, s1_rgb(235, 248, 244), 1);
+    s1_text(expected, vx + vw + 2, 228, unit, s1_rgb(255, 255, 255), 1);
     for (int y = 203; y < 235; y++)
         for (int px = x; px < x + 54; px++)
             assert(fb[y * S1_FB_W + px] == expected[y * S1_FB_W + px]);
@@ -1084,21 +1084,28 @@ static void test_shared_ui_palette(void) {
     s1_sched_set_slot(&sched, 0u, &cfg);
     s1_mixer_set_channel_source(&mix, 0u, true, 48000u);
 
-    /* Exact approved HOME base palette; these are independent references. */
-    assert(S1_COL_BG == s1_rgb(8, 12, 16));
-    assert(S1_COL_PANEL == s1_rgb(14, 25, 30));
-    assert(S1_COL_PANEL_OFF == s1_rgb(12, 15, 18));
-    assert(S1_COL_PARAM_PANEL == s1_rgb(13, 24, 28));
+    /* Independent RGB565 checks: broad surfaces must emit true black.
+     * A visually dark simulator RGB value is not adequate on the LCD. */
+    assert(S1_COL_BG == s1_rgb(0, 0, 0));
+    assert(S1_COL_PANEL == s1_rgb(0, 0, 0));
+    assert(S1_COL_PANEL_OFF == s1_rgb(0, 0, 0));
+    assert(S1_COL_PARAM_PANEL == 0x0000u);
+    assert(S1_COL_HEADER == 0x0000u);
+    assert(S1_COL_METER_BG == s1_rgb(16, 16, 16));
+    assert(S1_COL_FX_OFF == s1_rgb(48, 48, 48));
+    assert(S1_COL_FX_UNAVAILABLE == s1_rgb(8, 8, 8));
+    assert(S1_COL_TEXT == 0xFFFFu);
     assert(S1_COL_BORDER == s1_rgb(36, 96, 94));
-    assert(S1_COL_TEXT_DIM == s1_rgb(104, 122, 132));
+    assert(S1_COL_TEXT_DIM == s1_rgb(112, 112, 112));
     assert(S1_COL_CYAN == s1_rgb(80, 210, 255));
 
     ui.screen = S1_SCR_MIXER;
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1000u);
-    assert(fb[59 * S1_FB_W + 48] == S1_COL_BG);
-    assert(fb[61 * S1_FB_W + 3] == S1_COL_PANEL);
-    assert(fb[86 * S1_FB_W + 3] == S1_COL_PANEL_OFF);
-    assert(fb[165 * S1_FB_W + 7] == S1_COL_PARAM_PANEL);
+    assert(fb[59 * S1_FB_W + 48] == 0x0000u);
+    assert(fb[1 * S1_FB_W + 1] == 0x0000u);
+    assert(fb[61 * S1_FB_W + 3] == 0x0000u);
+    assert(fb[86 * S1_FB_W + 3] == 0x0000u);
+    assert(fb[165 * S1_FB_W + 7] == 0x0000u);
 
     ui.screen = S1_SCR_GLO;
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1000u);
@@ -1139,8 +1146,8 @@ static void test_horizontal_home_fx_matrix(void) {
     sys.usb_in_host = 1u;
     for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++)
         s1_mixer_set_channel_source(&mix, ch, true, 48000u);
-    const uint16_t on = s1_rgb(64, 245, 104), off = s1_rgb(40, 55, 62);
-    const uint16_t unavailable = s1_rgb(17, 22, 26), bypass = s1_rgb(220, 160, 65);
+    const uint16_t on = s1_rgb(64, 245, 104), off = s1_rgb(48, 48, 48);
+    const uint16_t unavailable = s1_rgb(8, 8, 8), bypass = s1_rgb(220, 160, 65);
     const uint16_t focus = s1_rgb(255, 184, 77);
     /* For each FX and bus, a single enable must affect exactly its cell. */
     for (uint8_t bus = 0u; bus <= S1_MAX_CH; bus++) {
@@ -1257,14 +1264,14 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 50u, &act);
     assert(mix.ch[0].level == 208u && mix.ch[2].level == 176u && mix.ch[3].level == 248u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 50u);
-    assert(fb[220 * S1_FB_W + 20] != 0u);
+    assert(fb[164 * S1_FB_W + 6] == S1_COL_TEAL); /* rendered levels panel */
     assert(fb[35 * S1_FB_W + 2] == s1_rgb(255, 184, 77)); /* selected Master */
     assert(fb[58 * S1_FB_W + 2] == s1_rgb(255, 184, 77));
-    assert(fb[59 * S1_FB_W + 48] == s1_rgb(8, 12, 16)); /* row gap */
+    assert(fb[59 * S1_FB_W + 48] == s1_rgb(0, 0, 0)); /* row gap */
     assert(fb[60 * S1_FB_W + 2] == s1_rgb(36, 96, 94)); /* CH1 */
     assert(fb[85 * S1_FB_W + 2] == s1_rgb(36, 96, 94)); /* CH2 */
-    assert(fb[110 * S1_FB_W + 2] == s1_rgb(30, 38, 44)); /* CH3 unplugged */
-    assert(fb[135 * S1_FB_W + 2] == s1_rgb(30, 38, 44)); /* CH4 unplugged */
+    assert(fb[110 * S1_FB_W + 2] == s1_rgb(24, 24, 24)); /* CH3 unplugged */
+    assert(fb[135 * S1_FB_W + 2] == s1_rgb(24, 24, 24)); /* CH4 unplugged */
     assert(fb[164 * S1_FB_W + 6] == s1_rgb(40, 220, 175)); /* Enlarged levels panel */
     assert(fb[237 * S1_FB_W + 6] == s1_rgb(40, 220, 175));
     for (int k = 0; k < 4; k++) {
@@ -1284,14 +1291,14 @@ static void test_ui_controls_leds_and_screens(void) {
         int y = 35 + 25 * bus;
         for (int lr = 0; lr < 2; lr++)
             for (int x = 79; x < 236; x++)
-                assert(fb[(y + 2 + lr * 7) * S1_FB_W + x] == s1_rgb(20, 30, 36));
+                assert(fb[(y + 2 + lr * 7) * S1_FB_W + x] == s1_rgb(16, 16, 16));
     }
     mix.master_peak_l = 8000u;
     mix.master_hold_l = 20000u;
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 50u);
     assert(fb[37 * S1_FB_W + 79] == s1_rgb(40, 232, 120)); /* grows left-to-right */
-    assert(fb[37 * S1_FB_W + 235] == s1_rgb(20, 30, 36)); /* unlit end */
-    assert(fb[44 * S1_FB_W + 79] == s1_rgb(20, 30, 36)); /* independent right meter */
+    assert(fb[37 * S1_FB_W + 235] == s1_rgb(16, 16, 16)); /* unlit end */
+    assert(fb[44 * S1_FB_W + 79] == s1_rgb(16, 16, 16)); /* independent right meter */
     int hold_x = 79 + (int)((16384u + ((20000u - 8192u) * 2u) / 3u) * 157u / 32767u) - 1;
     assert(fb[37 * S1_FB_W + hold_x] == s1_rgb(245, 250, 248));
     mix.master_peak_l = 0u;
@@ -1698,7 +1705,7 @@ static void test_ui_controls_leds_and_screens(void) {
     sys.ncm_ready     = 1u;
     s1_ui_hud(&ui, "SAVED", 1690u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1700u); /* GLO with active HUD */
-    assert(fb[2 * S1_FB_W + 2] != 0u);
+    assert(fb[100 * S1_FB_W + 2] == S1_COL_TEAL); /* GLO outer border */
     {
         bool found_amber_hud = false;
         for (int x = 90; x < 150 && !found_amber_hud; x++) {
@@ -1716,9 +1723,9 @@ static void test_ui_controls_leds_and_screens(void) {
     sys.ble_enabled   = 0u;
     sys.ble_connected = 0u;
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1750u); /* MIXER: BT off + dirty dot */
-    assert(fb[10 * S1_FB_W + 10] != 0u);
+    assert(fb[8 * S1_FB_W + 4] == S1_COL_WHITE); /* rendered S in SUM */
     assert(fb[6 * S1_FB_W + 35] == s1_rgb(255, 184, 77));
-    assert(fb[6 * S1_FB_W + 157] == s1_rgb(72, 86, 94));
+    assert(fb[6 * S1_FB_W + 157] == s1_rgb(80, 80, 80));
 
     /* Verify solo dimming, bypassed FX tag dimming, and Master/Ch hidden-state badges */
     mix.ch[0].solo = 1u;
@@ -1732,9 +1739,9 @@ static void test_ui_controls_leds_and_screens(void) {
     mix.master_eq.hi_db = 2;
     ui.selected_ch = 0;
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1755u);
-    assert(fb[85 * S1_FB_W + 2] == s1_rgb(30, 38, 44)); /* CH2 dimmed border */
+    assert(fb[85 * S1_FB_W + 2] == s1_rgb(24, 24, 24)); /* CH2 dimmed border */
     assert(fb[79 * S1_FB_W + 10] == s1_rgb(220, 160, 65)); /* bypassed LP amber */
-    assert(fb[79 * S1_FB_W + 24] == s1_rgb(40, 55, 62)); /* disabled HP dark */
+    assert(fb[79 * S1_FB_W + 24] == s1_rgb(48, 48, 48)); /* disabled HP dark */
     mix.ch[0].fx_bypass = 0u;
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1755u);
     assert(fb[79 * S1_FB_W + 10] == s1_rgb(64, 245, 104)); /* enabled LP green */
@@ -1795,7 +1802,7 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_compute_leds(&ui, &mix, 400u, &leds);
     assert(leds.btn[S1_BTN_GLO] == 1u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1800u); /* USB TECH */
-    assert(fb[10 * S1_FB_W + 10] != 0u);
+    assert(fb[8 * S1_FB_W + 4] == S1_COL_WHITE); /* rendered S in SUM */
 
     memset(&in, 0, sizeof(in));
     s1_ui_process_input(&ui, &in, &mix, &sched, &sys, 1805u, &act);
@@ -2619,7 +2626,13 @@ static void test_vocoder_dsp_and_ui(void) {
 
     /* Render TFT in Vocoder mode (verifies badge + bottom K1-4 strip cleanly) */
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 260u);
-    assert(fb[215 * S1_FB_W + 20] != 0u);
+    {
+        unsigned ink = 0u;
+        for (int y = 203; y < 235; y++)
+            for (int x = 8; x < 62; x++)
+                if (fb[y * S1_FB_W + x] == S1_COL_WHITE) ink++;
+        assert(ink > 20u); /* K1 label and value, not background color */
+    }
 
     /* Black key BK1 switches vocoder target to CH1 directly */
     memset(&in, 0, sizeof(in));
@@ -2802,7 +2815,13 @@ static void test_autotune_dsp_and_ui(void) {
     s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.key[s1_fx_white_keys[S1_FX_TUNE]] == 2u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 160u);
-    assert(fb[215 * S1_FB_W + 20] != 0u);
+    {
+        unsigned ink = 0u;
+        for (int y = 203; y < 235; y++)
+            for (int x = 8; x < 62; x++)
+                if (fb[y * S1_FB_W + x] == S1_COL_WHITE) ink++;
+        assert(ink > 20u); /* K1 label and value, not background color */
+    }
 
     /* HOME returns to Master scope where TUN is unavailable/off */
     memset(&in, 0, sizeof(in));
@@ -2964,7 +2983,13 @@ static void test_choir_dsp_and_ui(void) {
     s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.key[s1_fx_white_keys[S1_FX_CHOIR]] == 2u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 160u);
-    assert(fb[215 * S1_FB_W + 20] != 0u);
+    {
+        unsigned ink = 0u;
+        for (int y = 203; y < 235; y++)
+            for (int x = 8; x < 62; x++)
+                if (fb[y * S1_FB_W + x] == S1_COL_WHITE) ink++;
+        assert(ink > 20u); /* K1 label and value, not background color */
+    }
 
     /* HOME returns to Master scope where CHO is off/inaccessible */
     memset(&in, 0, sizeof(in));

@@ -2286,6 +2286,18 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
     }
 }
 
+/* Compact screen headers show the release number; GLO's diagnostic footer
+ * retains the full build string. This avoids clipping long dev suffixes. */
+static void fmt_short_version(const char *ver, char out[12]) {
+    if (!ver || !ver[0]) ver = "0.4.0";
+    if (ver[0] == 'v' || ver[0] == 'V') ver++;
+    out[0] = 'v';
+    unsigned n = 1u;
+    while (*ver && *ver != '-' && *ver != '+' && n < 11u)
+        out[n++] = *ver++;
+    out[n] = '\0';
+}
+
 static void render_usb_tech_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t *mix,
                                    const s1_sched_t *sched, const s1_sys_status_t *sys,
                                    uint32_t now_ms) {
@@ -2340,9 +2352,10 @@ static void render_usb_tech_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mix
              sys->usb_err ? sys->usb_err : "OK");
     s1_text(fb, 8, 194, line, (sys->isr_overruns > 0u) ? red : dim, 1);
 
-    snprintf(line, sizeof(line), "WIFI:%s  FW:%s",
-             sys->wifi_ip_str ? sys->wifi_ip_str : "OFF",
-             sys->version ? sys->version : "SUM1");
+    char vtag[12];
+    fmt_short_version(sys->version, vtag);
+    snprintf(line, sizeof(line), "WIFI:%.15s FW:%s",
+             sys->wifi_ip_str ? sys->wifi_ip_str : "OFF", vtag);
     s1_text(fb, 8, 206, line, dim, 1);
 
     bool hud_on = (ui->hud_msg[0] != '\0' && (int32_t)(ui->hud_until_ms - now_ms) > 0);
@@ -2376,9 +2389,8 @@ static void render_glo_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_t 
     s1_text(fb, 10, 8, "SUM", fg, 1);
     s1_text(fb, 28, 8, "-1", amber, 1);
     {
-        const char *ver = (sys->version && sys->version[0]) ? sys->version : "0.4.0";
-        char vtag[16];
-        snprintf(vtag, sizeof(vtag), (ver[0] == 'v' || ver[0] == 'V') ? "%.12s" : "v%.12s", ver);
+        char vtag[12];
+        fmt_short_version(sys->version, vtag);
         s1_text(fb, 44, 8, vtag, acc, 1);
         int hdr_x = 44 + (int)(strlen(vtag) + 1u) * 6;
         if (hdr_x > 118) hdr_x = 118;
