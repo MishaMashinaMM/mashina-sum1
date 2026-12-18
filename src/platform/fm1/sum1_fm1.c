@@ -852,8 +852,9 @@ static void s1_apply_midi_remote(s1_midi_remote_t *remote, uint32_t pkt, uint32_
         else snprintf(msg, sizeof(msg), "MIDI SCOPE: CH%u", (unsigned)res.bus);
         s1_ui_hud(&g_s1_ui, msg, now_ms);
     } else if (res.notice == S1_REMOTE_FX) {
-        if (res.bus == 0u) snprintf(msg, sizeof(msg), "MIDI MST %s %s", s1_fx_tag(res.fx), res.enabled ? "ON" : "OFF");
-        else snprintf(msg, sizeof(msg), "MIDI CH%u %s %s", (unsigned)res.bus, s1_fx_tag(res.fx), res.enabled ? "ON" : "OFF");
+        unsigned pct = ((unsigned)res.amount * 100u + 127u) / 255u;
+        if (res.bus == 0u) snprintf(msg, sizeof(msg), "MIDI MST %s %u%%", s1_fx_tag(res.fx), pct);
+        else snprintf(msg, sizeof(msg), "MIDI CH%u %s %u%%", (unsigned)res.bus, s1_fx_tag(res.fx), pct);
         s1_ui_hud(&g_s1_ui, msg, now_ms);
     } else if (res.notice == S1_REMOTE_TAP) {
         uint16_t prev = g_s1_mixer.bpm;

@@ -284,11 +284,11 @@ Press **SEQ** from any screen to switch into **USB-MIDI Control** mode (`LED`: o
 
 ## MASHINA SUM1 MIDI mixer remote (incoming CCs)
 
-Send Control Change messages on **MIDI channel 16** using the FM-1 TRS MIDI IN, BLE-MIDI (from a central/host such as a phone or computer), or USB-MIDI when SUM1 is in PC DEVICE mode. TRS and BLE can be used while audio devices are wired to the USB hub. USB MIDI behind the audio hub is output-only; this feature does not enable USB-host MIDI input or audio over Bluetooth/Wi-Fi.
+Send Control Change messages on **MIDI channels 11–16** using the FM-1 TRS MIDI IN, BLE-MIDI (from a central/host such as a phone or computer), or USB-MIDI when SUM1 is in PC DEVICE mode. TRS and BLE can be used while audio devices are wired to the USB hub. USB MIDI behind the audio hub is output-only; this feature does not enable USB-host MIDI input or audio over Bluetooth/Wi-Fi.
 
-Each incoming transport has an independent remote target (Master by default); the FM-1 panel and BBS can keep their own display/FX focus. Select a target once, then send any number of per-effect or selected-bus controls. The remote target remains selected when a pad sends a release of 0. Targets reset on reboot; USB/BLE selectors also reset on disconnect.
+On MIDI channel 16, each incoming transport has an independent remote target (Master by default); the FM-1 panel and BBS can keep their own display/FX focus. Select a target once, then send any number of per-effect or selected-bus controls. The remote target remains selected when a pad sends a release of 0. Targets reset on reboot; USB/BLE selectors also reset on disconnect.
 
-| CC | Remote target (value 64–127 selects) |
+| CC on MIDI channel 16 | Remote target (value 64–127 selects) |
 | --- | --- |
 | 80 | Master |
 | 81 | Track 1 |
@@ -296,16 +296,29 @@ Each incoming transport has an independent remote target (Master by default); th
 | 83 | Track 3 |
 | 84 | Track 4 |
 
-| CC | Effect (0–63 = OFF, 64–127 = ON) |
+Alternatively, address the target directly using the message's MIDI channel. No selection message is required and direct messages never change the channel-16 selection.
+
+| MIDI channel | Target |
+| --- | --- |
+| 11 | Master |
+| 12 | Track 1 |
+| 13 | Track 2 |
+| 14 | Track 3 |
+| 15 | Track 4 |
+| 16 | Currently selected target |
+
+| CC on channels 11–16 | Effect (0 = OFF, 1–127 = amount) |
 | --- | --- |
 | 42, 43, 44, 45 | LPF, HPF, CRUSH, DRIVE |
 | 46, 47, 48, 49 | GATE, TREM, MONO/WIDTH, KILL |
 | 50, 51, 52, 53 | ECHO, REVERB, COMP, PHASER |
 | 54, 55, 56, 57 | STUT, TUNE, CHOIR, ANTI-FB |
 
-Example: send CC81=127, then CC45=127 to enable DRIVE on Track 1. Send CC45=0 to disable it. ON restores its previous amount saved by a remote OFF command (50% if no amount was remembered); repeated ON/OFF messages are idempotent. K2–K4 are never changed. TUNE, CHOIR and ANTI-FB are ignored on Master. The amount memory is per bus/effect and lives in RAM: effects and normal settings are saved as before by SAVE, but a remembered nonzero amount while OFF is not retained after reboot, reset, scene recall or attaching a new device.
+Example: on MIDI channel 16 send CC81=127, then CC45=64 to set Track 1 DRIVE to approximately 50%. Or send CC45=64 on MIDI channel 12 to achieve the same result with a single message. CC45=0 turns it off; 127 sets the maximum amount. All 128 values set K1 (AMT, SND or MIX) directly; K2–K4 are never changed. Values are not binary ON/OFF and do not restore a previous amount. The current values are saved using SAVE as before. Echo/reverb tails decay naturally after the send is set to zero. TUNE, CHOIR and ANTI-FB are ignored on Master.
 
-| CC | Selected bus control |
+For momentary pads, send the desired FX amount on press and zero on release. Using a direct MIDI channel (11–15) guarantees the release addresses the same bus even if you change the channel-16 selection. Use fixed-value pads or continuous knobs/faders for precise amounts; controllers must support per-pad/knob MIDI channels to mix direct targets on one controller. On channel 16, both press and release act on whichever bus is selected at the time.
+
+| CC on channels 11–16 | Selected or directly addressed bus control |
 | --- | --- |
 | 85 | Level (Master = Trim) |
 | 86 | Pan/balance, 64 = centre |

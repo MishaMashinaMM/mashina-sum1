@@ -58,11 +58,16 @@ bool s1_midi_remote_apply(s1_midi_remote_t *remote, s1_mixer_t *mix,
     uint8_t status = (uint8_t)(pkt >> 8);
     uint8_t cc = (uint8_t)(pkt >> 16);
     uint8_t val = (uint8_t)(pkt >> 24);
-    if (status != (0xB0u | S1_REMOTE_MIDI_CH) || cc > 127u || val > 127u) return false;
+    uint8_t midi_ch = status & 0x0Fu;
+    if ((status & 0xF0u) != 0xB0u || midi_ch < S1_REMOTE_DIRECT_FIRST_CH ||
+        cc > 127u || val > 127u) return false;
+    bool direct = midi_ch != S1_REMOTE_MIDI_CH;
     uint8_t on = val >= 64u ? 1u : 0u;
-    uint8_t bus = remote->bus <= S1_MAX_CH ? remote->bus : 0u;
+    uint8_t bus = direct ? (uint8_t)(midi_ch - S1_REMOTE_DIRECT_FIRST_CH)
+                         : (remote->bus <= S1_MAX_CH ? remote->bus : 0u);
 
     if (cc >= S1_REMOTE_SELECT_FIRST && cc <= S1_REMOTE_SELECT_FIRST + S1_MAX_CH) {
+        if (direct) return false; /* selection only on Ch16 */
         if (on) {
             remote->bus = (uint8_t)(cc - S1_REMOTE_SELECT_FIRST);
             result->bus = remote->bus;
@@ -74,20 +79,23 @@ bool s1_midi_remote_apply(s1_midi_remote_t *remote, s1_mixer_t *mix,
     if (cc >= S1_REMOTE_FX_FIRST && cc < S1_REMOTE_FX_FIRST + S1_FX_COUNT) {
         uint8_t fx = (uint8_t)(cc - S1_REMOTE_FX_FIRST);
         if (bus == 0u && fx >= S1_FX_MASTER_COUNT) return true;
-        if (s1_mixer_set_fx_enabled(mix, (int8_t)bus - 1, fx, on != 0u)) {
+        uint8_t amount = cc_u8(val);
+        if (s1_mixer_set_fx_amount(mix, (int8_t)bus - 1, fx, amount)) {
             result->dirty_mask = dirty_bit(bus);
             result->notice = S1_REMOTE_FX;
             result->bus = bus;
             result->fx = fx;
-            result->enabled = on;
+            result->amount = amount;
         }
         return true;
     }
 
-    /* Direct factory-compatible CCs retain their fixed bus regardless of selection.
-     * CC85..93 are the same controls directed at the selected bus.
+    /* Ch11..15 accept FX and scope-dependent mixer controls only. Fixed
+     * factory-compatible CCs and tap tempo stay on Ch16.
+     * CC85..93 address the selected bus or the direct channel's bus.
      * Master selected volume adjusts trim (not the physical MASTER pot level).
      */
+    if (direct && (cc < 85u || cc > 93u)) return false;
     enum { LEVEL, PAN, MUTE, SOLO, BYPASS, EQ_LOW, EQ_MID, EQ_HIGH, EQ_FREQ, VOLUME, FADE } control;
     if (cc >= 20u && cc <= 23u) { bus = (uint8_t)(cc - 19u); control = LEVEL; }
     else if (cc >= 24u && cc <= 27u) { bus = (uint8_t)(cc - 23u); control = PAN; }

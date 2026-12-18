@@ -36,7 +36,7 @@ together and plays the result out of the FM-1's **3.5 mm headphone/line jack**.
   **Layer All**, tweak 3 × 4 CC banks plus a 4-port `MULTI` bank, send debounced
   Program Changes, adjust per-port channel volume directly, and customize CC
   maps/templates in the browser.
-- **MASHINA MIDI mixer remote:** Incoming channel-16 CCs select Master or CH1–CH4 and independently switch 16 effects on/off, plus levels, pan, mutes, solo, EQ and bypass. Control from TRS MIDI IN, BLE-MIDI or USB-device MIDI. See the [incoming CC map](docs/USER_GUIDE.md#mashina-sum1-midi-mixer-remote-incoming-ccs).
+- **MASHINA MIDI mixer remote:** Incoming CCs on channels 11–15 directly address Master or CH1–CH4; channel 16 controls the selected bus. Set all supported FX amounts with values 0–127, plus levels, pan, mutes, solo, EQ and bypass. Control from TRS MIDI IN, BLE-MIDI or USB-device MIDI. See the [incoming CC map](docs/USER_GUIDE.md#mashina-sum1-midi-mixer-remote-incoming-ccs).
 - **Keep other gear in time:** SUM-1 sends a tempo clock (BPM, hold **ARP**) to
   connected USB-MIDI devices such as a second FM-1 running Sloop.
 - **Update the firmware like any other FM-1** — over USB from a computer, or

@@ -4575,10 +4575,16 @@ static void test_midi_proto(void) {
     assert(act.midi_out.cnt == 1u && act.midi_out.evts[0].ump == s1_midi_ump_note_on(2u, 9u, 60u, 127u));
 }
 
-static s1_remote_result_t remote_cc(s1_midi_remote_t *r, s1_mixer_t *mix, uint8_t cc, uint8_t val) {
+/* MIDI channel argument here is human-readable, 1..16. */
+static s1_remote_result_t remote_cc_ch(s1_midi_remote_t *r, s1_mixer_t *mix,
+                                       uint8_t ch, uint8_t cc, uint8_t val) {
     s1_remote_result_t res;
-    assert(s1_midi_remote_apply(r, mix, s1_midi_ump_cc(0u, 15u, cc, val), &res));
+    assert(s1_midi_remote_apply(r, mix, s1_midi_ump_cc(0u, ch - 1u, cc, val), &res));
     return res;
+}
+
+static s1_remote_result_t remote_cc(s1_midi_remote_t *r, s1_mixer_t *mix, uint8_t cc, uint8_t val) {
+    return remote_cc_ch(r, mix, 16u, cc, val);
 }
 
 static void test_incoming_mixer_remote(void) {
@@ -4589,7 +4595,7 @@ static void test_incoming_mixer_remote(void) {
     s1_midi_remote_reset(&usb);
     s1_remote_result_t res;
 
-    /* Only channel 16 and Control Change CIN/status/data are accepted. */
+    /* Only channels 11..16 and valid Control Change CIN/status/data are accepted. */
     assert(!s1_midi_remote_apply(&ble, &mix, s1_midi_ump_cc(0u, 0u, 81u, 127u), &res));
     assert(!s1_midi_remote_apply(&ble, &mix, s1_midi_ump3(0u, 9u, 0xBFu, 81u, 127u), &res));
     assert(!s1_midi_remote_apply(&ble, &mix, s1_midi_ump3(0u, 0xBu, 0xBFu, 81u, 128u), &res));
@@ -4598,7 +4604,8 @@ static void test_incoming_mixer_remote(void) {
     assert(!s1_midi_remote_apply(&ble, &mix, s1_midi_ump_cc(0u, 15u, 64u, 127u), &res));
     assert(ble.bus == 0u && res.dirty_mask == 0u);
 
-    /* Each independent bus and all 77 supported FX instances. */
+    /* Exhaust every MIDI value on all 77 supported FX instances, both
+     * selected and direct addressing. Every other parameter stays intact. */
     for (uint8_t bus = 0u; bus <= S1_MAX_CH; bus++) {
         res = remote_cc(&ble, &mix, (uint8_t)(80u + bus), 127u);
         assert(res.notice == S1_REMOTE_SELECT && res.bus == bus && res.dirty_mask == 0u);
@@ -4609,60 +4616,69 @@ static void test_incoming_mixer_remote(void) {
         uint8_t count = bus ? S1_FX_COUNT : S1_FX_MASTER_COUNT;
         uint16_t expected_dirty = (uint16_t)(1u << (bus ? bus - 1u : 4u));
         for (uint8_t f = 0u; f < count; f++) {
-            uint8_t amount = (uint8_t)(10u + 20u * bus + f);
             uint8_t p1 = slots[f].p[1], p2 = slots[f].p[2], p3 = slots[f].p[3];
-            slots[f].p[0] = amount;
             uint8_t cc = (uint8_t)(42u + f);
-            res = remote_cc(&ble, &mix, cc, 127u);
-            assert(res.dirty_mask == 0u && slots[f].p[0] == amount);
-            res = remote_cc(&ble, &mix, cc, 0u);
-            assert(res.dirty_mask == expected_dirty && res.notice == S1_REMOTE_FX &&
-                   res.fx == f && res.enabled == 0u && slots[f].p[0] == 0u);
-            assert(remote_cc(&ble, &mix, cc, 0u).dirty_mask == 0u);
-            res = remote_cc(&ble, &mix, cc, 64u);
-            assert(res.dirty_mask == expected_dirty && res.enabled == 1u && slots[f].p[0] == amount);
-            assert(slots[f].p[1] == p1 && slots[f].p[2] == p2 && slots[f].p[3] == p3);
+            for (uint8_t v = 0u; v < 128u; v++) {
+                uint8_t amount = (uint8_t)((unsigned)v * 255u / 127u);
+                uint8_t prev = slots[f].p[0];
+                res = remote_cc(&ble, &mix, cc, v);
+                assert(slots[f].p[0] == amount);
+                assert(res.dirty_mask == (prev != amount ? expected_dirty : 0u));
+                if (prev != amount) {
+                    assert(res.notice == S1_REMOTE_FX && res.bus == bus &&
+                           res.fx == f && res.amount == amount);
+                }
+                assert(remote_cc_ch(&usb, &mix, (uint8_t)(11u + bus), cc, v).dirty_mask == 0u);
+                /* Exercise actual direct writes, including zero and low amounts. */
+                uint8_t alt = (uint8_t)(127u - v);
+                res = remote_cc_ch(&usb, &mix, (uint8_t)(11u + bus), cc, alt);
+                assert(res.dirty_mask == expected_dirty && res.notice == S1_REMOTE_FX &&
+                       res.bus == bus && res.fx == f && res.amount == (unsigned)alt * 255u / 127u);
+                assert(slots[f].p[0] == res.amount && usb.bus == 0u && ble.bus == bus);
+                assert(slots[f].p[1] == p1 && slots[f].p[2] == p2 && slots[f].p[3] == p3);
+            }
+            uint8_t v = (uint8_t)(10u + 20u * bus + f);
+            remote_cc_ch(&usb, &mix, (uint8_t)(11u + bus), cc, v);
         }
     }
     /* Different amounts remained isolated across all buses. */
     for (uint8_t bus = 0u; bus <= S1_MAX_CH; bus++) {
         s1_fx_slot_t *slots = s1_mixer_bus_fx(&mix, (int8_t)bus - 1);
         uint8_t count = bus ? S1_FX_COUNT : S1_FX_MASTER_COUNT;
-        for (uint8_t f = 0u; f < count; f++) assert(slots[f].p[0] == (uint8_t)(10u + 20u * bus + f));
+        for (uint8_t f = 0u; f < count; f++) assert(slots[f].p[0] == 2u * (10u + 20u * bus + f));
     }
-
-    assert(remote_cc(&usb, &mix, 55u, 127u).dirty_mask == 0u);
-    assert(remote_cc(&usb, &mix, 56u, 127u).dirty_mask == 0u);
-    assert(remote_cc(&usb, &mix, 57u, 127u).dirty_mask == 0u);
+    for (uint8_t cc = 55u; cc <= 57u; cc++) {
+        assert(remote_cc(&usb, &mix, cc, 127u).dirty_mask == 0u);
+        assert(remote_cc_ch(&usb, &mix, 11u, cc, 127u).dirty_mask == 0u);
+    }
     assert(mix.master_fx[S1_FX_TUNE].p[0] == 0u && mix.master_fx[S1_FX_CHOIR].p[0] == 0u &&
            mix.master_fx[S1_FX_AFB].p[0] == 0u);
     assert(ble.bus == 4u && usb.bus == 0u);
     remote_cc(&ble, &mix, 80u, 0u);
     assert(ble.bus == 4u);
-
-    /* Amount recall survives switching bus/transport, not reset or a new device. */
-    remote_cc(&ble, &mix, 81u, 127u);
-    mix.ch[0].fx[S1_FX_DRIVE].p[0] = 89u;
-    remote_cc(&ble, &mix, 45u, 0u);
+    /* Momentary direct pads have stable targets even if the selected bus changes. */
+    remote_cc_ch(&ble, &mix, 12u, 45u, 32u);
+    remote_cc_ch(&ble, &mix, 13u, 45u, 96u);
     remote_cc(&ble, &mix, 82u, 127u);
-    remote_cc(&usb, &mix, 81u, 127u);
-    remote_cc(&usb, &mix, 45u, 127u);
-    assert(mix.ch[0].fx[S1_FX_DRIVE].p[0] == 89u);
-    remote_cc(&usb, &mix, 45u, 0u);
-    s1_mixer_reset_fx(&mix, 0, S1_FX_DRIVE);
-    remote_cc(&usb, &mix, 45u, 127u);
-    assert(mix.ch[0].fx[S1_FX_DRIVE].p[0] == 128u);
-    remote_cc(&usb, &mix, 45u, 0u);
-    mix.remote_fx_amount[1][S1_FX_DRIVE] = 33u;
-    s1_mixer_reset_channel(&mix, 0u);
-    assert(mix.remote_fx_amount[1][S1_FX_DRIVE] == 0u);
-    mix.remote_fx_amount[1][S1_FX_DRIVE] = 44u;
-    assert(!s1_store_apply_channel(NULL, &mix, 0u, 0u));
-    assert(mix.remote_fx_amount[1][S1_FX_DRIVE] == 0u);
-    assert(!s1_mixer_set_fx_enabled(&mix, -2, S1_FX_DRIVE, true));
-    assert(!s1_mixer_set_fx_enabled(&mix, 4, S1_FX_DRIVE, true));
-    assert(!s1_mixer_set_fx_enabled(&mix, -1, S1_FX_TUNE, true));
-    assert(!s1_mixer_set_fx_enabled(&mix, 0, S1_FX_COUNT, true));
+    remote_cc_ch(&ble, &mix, 12u, 45u, 0u);
+    assert(mix.ch[0].fx[S1_FX_DRIVE].p[0] == 0u &&
+           mix.ch[1].fx[S1_FX_DRIVE].p[0] == 192u && ble.bus == 2u);
+    remote_cc(&ble, &mix, 45u, 1u);
+    assert(mix.ch[1].fx[S1_FX_DRIVE].p[0] == 2u);
+    /* Selected-bus changes are isolated from direct targeting and transport. */
+    assert(!s1_midi_remote_apply(&ble, &mix, s1_midi_ump_cc(0u, 11u, 84u, 127u), &res));
+    assert(!s1_midi_remote_apply(&ble, &mix, s1_midi_ump_cc(0u, 11u, 7u, 127u), &res));
+    assert(!s1_midi_remote_apply(&ble, &mix, s1_midi_ump_cc(0u, 11u, 9u, 127u), &res));
+    assert(!s1_midi_remote_apply(&ble, &mix, s1_midi_ump_cc(0u, 9u, 45u, 127u), &res));
+    assert(ble.bus == 2u && usb.bus == 0u);
+    assert(!s1_mixer_set_fx_amount(&mix, -2, S1_FX_DRIVE, 255u));
+    assert(!s1_mixer_set_fx_amount(&mix, 4, S1_FX_DRIVE, 255u));
+    assert(!s1_mixer_set_fx_amount(&mix, -1, S1_FX_TUNE, 255u));
+    assert(!s1_mixer_set_fx_amount(&mix, 0, S1_FX_COUNT, 255u));
+    s1_mixer_reset_fx(&mix, 1, S1_FX_DRIVE);
+    assert(mix.ch[1].fx[S1_FX_DRIVE].p[0] == 0u);
+    remote_cc(&ble, &mix, 45u, 127u);
+    assert(mix.ch[1].fx[S1_FX_DRIVE].p[0] == 255u);
 
     /* Selected-scope controls, including center/end points and Master trim. */
     remote_cc(&ble, &mix, 83u, 127u);
@@ -4692,6 +4708,31 @@ static void test_incoming_mixer_remote(void) {
     assert(remote_cc(&ble, &mix, 88u, 0u).dirty_mask == 0u && mix.ch[2].solo == 1u);
     remote_cc(&ble, &mix, 90u, 127u);
     assert(mix.master_eq.low_db == 12 && mix.ch[2].eq.low_db == -12);
+
+    /* Direct channels also route CC85..93 without modifying the selector. */
+    for (uint8_t bus = 0u; bus <= S1_MAX_CH; bus++) {
+        uint8_t ch = (uint8_t)(11u + bus);
+        remote_cc_ch(&usb, &mix, ch, 85u, (uint8_t)(40u + bus));
+        remote_cc_ch(&usb, &mix, ch, 86u, (uint8_t)(64u + bus));
+        remote_cc_ch(&usb, &mix, ch, 87u, 127u);
+        remote_cc_ch(&usb, &mix, ch, 88u, 127u);
+        remote_cc_ch(&usb, &mix, ch, 89u, 127u);
+        remote_cc_ch(&usb, &mix, ch, 90u, 0u);
+        remote_cc_ch(&usb, &mix, ch, 91u, 64u);
+        remote_cc_ch(&usb, &mix, ch, 92u, 127u);
+        remote_cc_ch(&usb, &mix, ch, 93u, (uint8_t)(60u + bus));
+        assert(usb.bus == 0u && ble.bus == 0u);
+        if (bus) {
+            s1_mix_ch_t *c = &mix.ch[bus-1u];
+            assert(c->level == 2u*(40u+bus) && c->pan == bus && c->mute && c->solo &&
+                   c->fx_bypass && c->eq.low_db == -12 && c->eq.mid_db == 0 &&
+                   c->eq.hi_db == 12 && c->eq.mid_frq == 2u*(60u+bus));
+        } else {
+            assert(mix.master_trim == 80u && mix.master_pan == 0 && mix.master_mute &&
+                   mix.master_fx_bypass && mix.master_eq.low_db == -12 && mix.master_eq.mid_db == 0 &&
+                   mix.master_eq.hi_db == 12 && mix.master_eq.mid_frq == 120u);
+        }
+    }
 
     /* Direct CCs always address their documented bus, with no scope change. */
     remote_cc(&ble, &mix, 84u, 127u);
@@ -4743,7 +4784,15 @@ static void test_trs_mixer_remote_parser(void) {
         }
     }
     assert(accepted == 4u && trs.bus == 2u);
-    assert(mix.ch[1].fx[S1_FX_DRIVE].p[0] == 128u && mix.ch[0].fx[S1_FX_DRIVE].p[0] == 0u);
+    assert(mix.ch[1].fx[S1_FX_DRIVE].p[0] == 255u && mix.ch[0].fx[S1_FX_DRIVE].p[0] == 0u);
+    /* Direct Ch12 Drive press/release survives interleaved Ch16 selection. */
+    const uint8_t direct[] = {0xBBu, 45u, 64u, 0xBFu, 83u, 127u, 0xBBu, 45u, 0u};
+    for (size_t i = 0u; i < sizeof(direct); i++) {
+        if (s1_remote_uart_byte(&parser, direct[i], &pkt))
+            assert(s1_midi_remote_apply(&trs, &mix, pkt, &res));
+    }
+    assert(trs.bus == 3u && mix.ch[0].fx[S1_FX_DRIVE].p[0] == 0u &&
+           mix.ch[1].fx[S1_FX_DRIVE].p[0] == 255u);
     /* SysEx and System Common cancel running status, Note On/PC/Pitch Bend
      * and their running status may not be reinterpreted as mixer commands. */
     const uint8_t ignored[] = {0xF0u, 45u, 0u, 0xF8u, 0xF7u, 45u, 0u,
@@ -4751,7 +4800,7 @@ static void test_trs_mixer_remote_parser(void) {
         0xF2u, 45u, 0u, 45u, 0u};
     for (size_t i = 0u; i < sizeof(ignored); i++)
         assert(!s1_remote_uart_byte(&parser, ignored[i], &pkt));
-    assert(mix.ch[1].fx[S1_FX_DRIVE].p[0] == 128u);
+    assert(mix.ch[1].fx[S1_FX_DRIVE].p[0] == 255u);
     assert(!s1_remote_uart_byte(&parser, 0xB0u, &pkt));
     assert(!s1_remote_uart_byte(&parser, 45u, &pkt));
     assert(s1_remote_uart_byte(&parser, 0u, &pkt));
@@ -4762,7 +4811,7 @@ static void test_trs_mixer_remote_parser(void) {
     assert(!s1_remote_uart_byte(&parser, 0u, &pkt));
     assert(!s1_remote_uart_byte(&parser, 45u, &pkt));
     assert(!s1_remote_uart_byte(&parser, 0u, &pkt));
-    assert(mix.ch[1].fx[S1_FX_DRIVE].p[0] == 128u);
+    assert(mix.ch[1].fx[S1_FX_DRIVE].p[0] == 255u);
 }
 
 int main(void) {

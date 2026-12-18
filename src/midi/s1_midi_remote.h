@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: MPL-2.0
- * Incoming MIDI channel 16 mixer remote. No USB/BLE/IRQ or UI dependencies.
- * TRS, USB-device MIDI and BLE each own their selected bus; FX memory belongs to mixer.
+ * Incoming MIDI channels 11..16 mixer remote. No USB/BLE/IRQ or UI dependencies.
+ * TRS, USB-device MIDI and BLE each own their selected bus on channel 16.
  */
 #ifndef S1_MIDI_REMOTE_H
 #define S1_MIDI_REMOTE_H
 
 #include "../mix/s1_mixer.h"
 
-#define S1_REMOTE_MIDI_CH 15u /* MIDI channel 16, zero-based */
+#define S1_REMOTE_DIRECT_FIRST_CH 10u /* MIDI channel 11 = Master, 12..15 = CH1..4 */
+#define S1_REMOTE_MIDI_CH 15u /* MIDI channel 16, zero-based: selected bus */
 #define S1_REMOTE_SELECT_FIRST 80u
 #define S1_REMOTE_FX_FIRST 42u
 
@@ -28,10 +29,10 @@ typedef struct {
     s1_remote_notice_t notice;
     uint8_t bus;              /* scope of notification */
     uint8_t fx;               /* effect index for S1_REMOTE_FX */
-    uint8_t enabled;
+    uint8_t amount;           /* effect amount 0..255 for S1_REMOTE_FX */
 } s1_remote_result_t;
 
-/* Accept only well-formed USB-MIDI-style Control Change event packets on Ch16.
+/* Accept only well-formed USB-MIDI-style Control Change event packets on Ch11..16.
  * Also used with the existing BLE decoder's identical event format.
  * True = a mapped CC was consumed, including ignored releases/idempotent sets.
  */

@@ -48,7 +48,7 @@ jobs:
         run: docker build -f docker/Dockerfile.wl82 -t sum1-wl82:ci .
       - name: Compile flashable firmware
         run: |
-          docker run --rm -u "$(id -u):$(id -g)" -v "${PWD}:/work" -w /work -e SUM1_VERSION=0.9.1-mashina-dev sum1-wl82:ci make firmware
+          docker run --rm -u "$(id -u):$(id -g)" -v "${PWD}:/work" -w /work -e SUM1_VERSION=0.9.2-mashina-dev sum1-wl82:ci make firmware
           test -s build/fm1/sum1.fwsc
           test -s build/fm1/sum1.bin
       - uses: actions/upload-artifact@v4
