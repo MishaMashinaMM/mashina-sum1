@@ -985,7 +985,7 @@ static void test_quick_eq_shortcut(void) {
     assert(mix.master_eq.low_db == 4 && mix.master_eq.mid_db == -12 &&
            mix.master_eq.mid_frq == 160u && mix.master_eq.hi_db == 12);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 30u);
-    assert(fb[153u * S1_FB_W + 5u] == s1_rgb(80, 210, 255));
+    assert(fb[(35u + 9u) * S1_FB_W + 4u] == s1_rgb(80, 210, 255));
     assert_eq_readout(fb, 0u, "LOW", "+4", "dB");
     assert_eq_readout(fb, 1u, "MID", "-12", "dB");
     assert_eq_readout(fb, 2u, "FREQ", "1.6", "kHz");
@@ -1005,7 +1005,7 @@ static void test_quick_eq_shortcut(void) {
         assert(mix.ch[ch].eq.low_db == (int8_t)(ch + 1u) && mix.ch[ch].eq.mid_db == -6 &&
                mix.ch[ch].eq.mid_frq == 64u && mix.ch[ch].eq.hi_db == -5);
         s1_ui_render(&ui, fb, &mix, &sched, &sys, now + 20u);
-        assert(fb[153u*S1_FB_W + 5u + (ch+1u)*47u] == s1_rgb(80, 210, 255));
+        assert(fb[(35u + (ch+1u)*25u + 9u)*S1_FB_W + 4u] == s1_rgb(80, 210, 255));
         assert_eq_readout(fb, 2u, "FREQ", "524", "Hz");
     }
     assert(mix.master_eq.low_db == 4 && mix.ch[0].eq.low_db == 1 &&
@@ -1066,6 +1066,80 @@ static void test_quick_eq_shortcut(void) {
 #undef EQ_CLEAR
 }
 
+static void test_horizontal_home_fx_matrix(void) {
+    static s1_mixer_t mix;
+    static s1_sched_t sched;
+    static s1_ui_t ui;
+    static uint16_t fb[S1_FB_W * S1_FB_H];
+    s1_sys_status_t sys = {0};
+    s1_mixer_init(&mix);
+    s1_sched_init(&sched, S1_POLL_BULK_EMU);
+    s1_ui_init(&ui);
+    sys.usb_in_host = 1u;
+    for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++)
+        s1_mixer_set_channel_source(&mix, ch, true, 48000u);
+    const uint16_t on = s1_rgb(64, 245, 104), off = s1_rgb(40, 55, 62);
+    const uint16_t unavailable = s1_rgb(17, 22, 26), bypass = s1_rgb(220, 160, 65);
+    const uint16_t focus = s1_rgb(255, 184, 77);
+    /* For each FX and bus, a single enable must affect exactly its cell. */
+    for (uint8_t bus = 0u; bus <= S1_MAX_CH; bus++) {
+        uint8_t n = bus ? S1_FX_COUNT : S1_FX_MASTER_COUNT;
+        s1_fx_slot_t *arr = s1_mixer_bus_fx(&mix, (int8_t)bus - 1);
+        for (uint8_t fx = 0u; fx < n; fx++) {
+            arr[fx].p[0] = 1u; /* nonzero amount, however small, displays ON */
+            s1_ui_render(&ui, fb, &mix, &sched, &sys, 0u);
+            for (uint8_t b = 0u; b <= S1_MAX_CH; b++) {
+                for (uint8_t f = 0u; f < S1_FX_COUNT; f++) {
+                    int x = 4 + (int)f * 14 + (int)f / 2 + 6;
+                    int y = 35 + (int)b * 25 + 19;
+                    uint16_t expected = (b == 0u && f >= S1_FX_MASTER_COUNT) ? unavailable :
+                                        (b == bus && f == fx) ? on : off;
+                    assert(fb[y * S1_FB_W + x] == expected);
+                }
+            }
+            arr[fx].p[0] = 0u;
+        }
+    }
+    /* Full 16 FX on a channel, visible even under bypass. Anti-FB stays on. */
+    for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) mix.ch[0].fx[fx].p[0] = 255u;
+    mix.ch[0].fx_bypass = 1u;
+    ui.selected_ch = 0;
+    ui.k_mode = S1_KMODE_FX;
+    ui.focused_fx = S1_FX_DRIVE;
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 123u);
+    for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
+        int x = 4 + (int)fx * 14 + (int)fx / 2;
+        assert(fb[79 * S1_FB_W + x + 6] == (fx == S1_FX_AFB ? on : bypass));
+        if (fx == S1_FX_DRIVE) assert(fb[77 * S1_FB_W + x] == focus);
+    }
+    mix.ch[0].fx[S1_FX_DRIVE].p[0] = 0u;
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 123u);
+    int drx = 4 + S1_FX_DRIVE * 14 + S1_FX_DRIVE / 2;
+    assert(fb[79 * S1_FB_W + drx + 6] == off && fb[77 * S1_FB_W + drx] == focus);
+    /* An unplugged or MIDI-only row cannot show stale active audio cells. */
+    s1_mixer_set_channel_source(&mix, 0u, false, 0u);
+    sys.midi_ports[0].connected = 1u;
+    memcpy(sys.midi_ports[0].name, "KEYBOARD", 9u);
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 123u);
+    for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
+        int x = 4 + (int)fx * 14 + (int)fx / 2;
+        assert(fb[79 * S1_FB_W + x + 6] == unavailable);
+    }
+    bool midi_label = false;
+    for (int y = 62; y < 69; y++)
+        for (int x = 25; x < 49; x++)
+            if (fb[y * S1_FB_W + x] == s1_rgb(80, 210, 255)) midi_label = true;
+    assert(midi_label);
+    /* Maximum-volume pan text, clipped peak marker, all rows remain distinct. */
+    mix.master_peak_l = 32767u;
+    mix.master_hold_l = 32767u;
+    mix.master_pan = 64;
+    mix.master_vol = 255u;
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 0u);
+    assert(fb[37 * S1_FB_W + 235] == s1_rgb(255, 76, 76));
+    assert(fb[35 * S1_FB_W + 237] == s1_rgb(36, 96, 94));
+}
+
 static void test_ui_controls_leds_and_screens(void) {
     static s1_mixer_t mix;
     static s1_sched_t sched;
@@ -1123,13 +1197,13 @@ static void test_ui_controls_leds_and_screens(void) {
     assert(mix.ch[0].level == 208u && mix.ch[2].level == 176u && mix.ch[3].level == 248u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 50u);
     assert(fb[220 * S1_FB_W + 20] != 0u);
-    assert(fb[24 * S1_FB_W + 2] == s1_rgb(40, 220, 175)); /* Master border */
-    assert(fb[162 * S1_FB_W + 2] == s1_rgb(40, 220, 175));
-    assert(fb[65 * S1_FB_W + 48] == s1_rgb(8, 12, 16)); /* Strip gap */
-    assert(fb[24 * S1_FB_W + 49] == s1_rgb(36, 96, 94)); /* CH1 */
-    assert(fb[24 * S1_FB_W + 96] == s1_rgb(36, 96, 94)); /* CH2 */
-    assert(fb[24 * S1_FB_W + 143] == s1_rgb(30, 38, 44)); /* CH3 unplugged */
-    assert(fb[24 * S1_FB_W + 190] == s1_rgb(30, 38, 44)); /* CH4 unplugged */
+    assert(fb[35 * S1_FB_W + 2] == s1_rgb(255, 184, 77)); /* selected Master */
+    assert(fb[58 * S1_FB_W + 2] == s1_rgb(255, 184, 77));
+    assert(fb[59 * S1_FB_W + 48] == s1_rgb(8, 12, 16)); /* row gap */
+    assert(fb[60 * S1_FB_W + 2] == s1_rgb(36, 96, 94)); /* CH1 */
+    assert(fb[85 * S1_FB_W + 2] == s1_rgb(36, 96, 94)); /* CH2 */
+    assert(fb[110 * S1_FB_W + 2] == s1_rgb(30, 38, 44)); /* CH3 unplugged */
+    assert(fb[135 * S1_FB_W + 2] == s1_rgb(30, 38, 44)); /* CH4 unplugged */
     assert(fb[164 * S1_FB_W + 6] == s1_rgb(40, 220, 175)); /* Enlarged levels panel */
     assert(fb[237 * S1_FB_W + 6] == s1_rgb(40, 220, 175));
     for (int k = 0; k < 4; k++) {
@@ -1143,29 +1217,22 @@ static void test_ui_controls_leds_and_screens(void) {
         }
         assert(white_label > 20u && white_value > 20u);
     }
-    /* Every meter, including unplugged channels, has a complete outline. */
+    /* The approved horizontal layout has two unframed, full-length quiet
+     * meter backgrounds per row, including unplugged inputs. */
     for (int bus = 0; bus < 5; bus++) {
-        for (int lr = 0; lr < 2; lr++) {
-            int mx = 2 + 47 * bus + 4 + lr * 7;
-            uint16_t frame = s1_rgb(104, 122, 132);
-            for (int px = mx - 1; px <= mx + 5; px++) {
-                assert(fb[56 * S1_FB_W + px] == frame);
-                assert(fb[128 * S1_FB_W + px] == frame);
-            }
-            for (int y = 57; y < 128; y++) {
-                assert(fb[y * S1_FB_W + mx - 1] == frame);
-                assert(fb[y * S1_FB_W + mx + 5] == frame);
-            }
-        }
+        int y = 35 + 25 * bus;
+        for (int lr = 0; lr < 2; lr++)
+            for (int x = 79; x < 236; x++)
+                assert(fb[(y + 2 + lr * 7) * S1_FB_W + x] == s1_rgb(20, 30, 36));
     }
     mix.master_peak_l = 8000u;
     mix.master_hold_l = 20000u;
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 50u);
-    assert(fb[127 * S1_FB_W + 6] == s1_rgb(40, 232, 120)); /* Vertical meter grows from bottom */
-    assert(fb[56 * S1_FB_W + 6] == s1_rgb(104, 122, 132));
-    assert(fb[128 * S1_FB_W + 6] == s1_rgb(104, 122, 132));
-    assert(fb[57 * S1_FB_W + 6] == s1_rgb(20, 30, 36)); /* Quiet top */
-    assert(fb[(57 + 71 - 52) * S1_FB_W + 6] == s1_rgb(245, 250, 248)); /* Hold marker */
+    assert(fb[37 * S1_FB_W + 79] == s1_rgb(40, 232, 120)); /* grows left-to-right */
+    assert(fb[37 * S1_FB_W + 235] == s1_rgb(20, 30, 36)); /* unlit end */
+    assert(fb[44 * S1_FB_W + 79] == s1_rgb(20, 30, 36)); /* independent right meter */
+    int hold_x = 79 + (int)((16384u + ((20000u - 8192u) * 2u) / 3u) * 157u / 32767u) - 1;
+    assert(fb[37 * S1_FB_W + hold_x] == s1_rgb(245, 250, 248));
     mix.master_peak_l = 0u;
     mix.master_hold_l = 0u;
 
@@ -1257,8 +1324,8 @@ static void test_ui_controls_leds_and_screens(void) {
     s1_ui_compute_leds(&ui, &mix, 0u, &leds);
     assert(leds.key[s1_fx_white_keys[S1_FX_AFB]] == 2u);
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1340u); /* MIXER with CH1 AFB active */
-    assert(fb[24 * S1_FB_W + 2] == s1_rgb(36, 96, 94));
-    assert(fb[24 * S1_FB_W + 49] == s1_rgb(255, 184, 77));
+    assert(fb[35 * S1_FB_W + 2] == s1_rgb(36, 96, 94));
+    assert(fb[60 * S1_FB_W + 2] == s1_rgb(255, 184, 77));
 
     /* Long-press W16 resets CH1 Anti-FB, and Master guard blocks AFB on Master */
     memset(&in, 0, sizeof(in));
@@ -1604,27 +1671,15 @@ static void test_ui_controls_leds_and_screens(void) {
     mix.master_eq.hi_db = 2;
     ui.selected_ch = 0;
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1755u);
-    assert(fb[24 * S1_FB_W + 96] == s1_rgb(30, 38, 44)); /* CH2 dimmed border */
-    bool found_dim_lp = false;
-    for (int y = 57; y < 65; y++)
-        for (int x = 68; x < 79; x++)
-            if (fb[y * S1_FB_W + x] == s1_rgb(152, 112, 55)) found_dim_lp = true;
-    assert(found_dim_lp); /* CH1 bypassed LP tag dimmed */
-    bool found_inactive_hp = false;
-    for (int y = 66; y < 73; y++)
-        for (int x = 68; x < 79; x++)
-            if (fb[y * S1_FB_W + x] == s1_rgb(108, 132, 142)) found_inactive_hp = true;
-    assert(found_inactive_hp); /* Brighter disabled FX */
+    assert(fb[85 * S1_FB_W + 2] == s1_rgb(30, 38, 44)); /* CH2 dimmed border */
+    assert(fb[79 * S1_FB_W + 10] == s1_rgb(220, 160, 65)); /* bypassed LP amber */
+    assert(fb[79 * S1_FB_W + 24] == s1_rgb(40, 55, 62)); /* disabled HP dark */
     mix.ch[0].fx_bypass = 0u;
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1755u);
-    bool found_neon_lp = false;
-    for (int y = 57; y < 64; y++)
-        for (int x = 68; x < 79; x++)
-            if (fb[y * S1_FB_W + x] == s1_rgb(64, 255, 72)) found_neon_lp = true;
-    assert(found_neon_lp); /* Enabled, unbypassed FX must be neon green */
+    assert(fb[79 * S1_FB_W + 10] == s1_rgb(64, 245, 104)); /* enabled LP green */
     bool found_mono_badge = false;
-    for (int y = 130; y < 162; y++)
-        for (int x = 5; x < 44; x++)
+    for (int y = 44; y < 51; y++)
+        for (int x = 25; x < 78; x++)
             if (fb[y * S1_FB_W + x] == s1_rgb(80, 210, 255)) found_mono_badge = true;
     assert(found_mono_badge); /* Master status area retains mono indication */
     mix.ch[0].solo = 0u;
@@ -4949,6 +5004,7 @@ int main(void) {
     test_fx_bypass_and_master_fade();
     test_ui_controls_leds_and_screens();
     test_quick_eq_shortcut();
+    test_horizontal_home_fx_matrix();
     test_ui_mutes_scenes_rec_sel();
     test_store_persistence_and_usb_profiles();
     test_store_scene_persistence_and_tuner();

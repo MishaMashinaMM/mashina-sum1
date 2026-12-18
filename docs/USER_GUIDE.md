@@ -46,16 +46,21 @@ Selected scope is always shown as a pill in the **top bar** (`MST` or `CH2`…).
 
 ### Home (default)
 
+The black mixer display uses five horizontal bus rows and one common FX legend.
+
 ```
  SUM-1  MST  120B   [USB] [Wi-Fi] [BT] [battery]  2/4
- MST ▮▮▮▮▮▮▮▮▮▮▯▯▯▯   gradient L/R level meter
-     LP HP CR DR GT TR MN KL EC RV CP PH ST          ← Master effects (faded = off)
- CH1 ▮▮▮▮▮▮▮▮▮▮▯▯▯▯   gradient L/R level meter
-     LP HP CR DR GT TR MN KL EC RV CP PH ST TN CH FB ← channel effects (faded = off)
+ LP HP CR DR GT TR MN KL EC RV CP PH ST TN CH FB
+ MST 100% C   ======== L
+ EQ  LM       ======   R
+ ■  ·  ·  ■  ·  ·  ·  ·  ■  ·  ·  ·  ·  –  –  –
+ CH1  80% C   ======   L
+ EQ           =====    R
+ ·  ·  ·  ■  ·  ·  ·  ·  ·  ■  ·  ·  ·  ·  ·  ·
  CH2 …
  CH3 …
  CH4 …
- C1:100%  C2:100%  C3:100%  C4:100%         ← K1–K4 (Mix Levels by default)
+ [K1]       [K2]       [K3]       [K4]
 ```
 
 - **Top bar:** brand, current scope, tempo (`120B` = 120 BPM, with a beat blink
@@ -63,15 +68,24 @@ Selected scope is always shown as a pill in the **top bar** (`MST` or `CH2`…).
   (`2/4` = two inputs are live).
 - **Icons:** USB (host/device, green when inputs are streaming, amber when waiting),
   Wi-Fi (station or hotspot), Bluetooth, battery.
-- **Level meters** run green → yellow → red per side (L/R) for every channel and
-  Master, with decaying **peak-hold** tick markers and red **clip** badges when a
-  bus hits full scale.
-- **Effect row** under each meter shows the 2-letter names of all 16 white-key
-  effects; ones switched **on** highlight brightly, while off ones stay faded.
-- **EQ tag** below each audio meter: grey = flat, green = nonflat, cyan = focused for K1–K4 editing.
-- **Bottom strip:** what **K1–K4** currently control — by default **Mix Levels**
+- **Horizontal stereo meters** run green → yellow → red per side (L/R) for every
+  channel and Master, with decaying **peak-hold** tick markers and red `CL`
+  badges when a bus hits full scale.
+- **Shared FX legend:** all 16 white-key effect names are shown once above the
+  mixer. Each bus has a matching row of cells underneath its meters:
+  green = on, dark grey = off, near-black = unavailable, amber = bypassed.
+  An amber outline marks the focused effect and selected bus.
+  The last three effects are channel-only. Anti-Feedback remains active
+  during channel FX bypass.
+- **Left of each meter:** bus name, level percentage, pan, EQ tag and status
+  indicators. Grey EQ = flat, teal = nonflat, cyan = focused for K1–K4 editing.
+  Red `MU` = mute, cyan `S` = solo, amber `BP` = bypass.
+  If more than four status tags are needed, the last slot cycles through
+  the remaining tags. Unconnected audio channels display `OFF`; MIDI-only
+  ports display `MIDI` and the device name.
+- **Bottom panel:** what **K1–K4** currently control — by default **Mix Levels**
   (`C1`–`C4` volumes); switches to effect parameters (`FX` / white key),
-  Song/Channel setup (`EDIT`), or Vocoder (`LFO`).
+  EQ (rightmost black key), Song/Channel setup (`EDIT`), or Vocoder (`LFO`).
 - A short **banner** (about 1.5 s) confirms actions such as `CH2 MUTED` or `BPM: 128`.
 
 ### USB Tech screen
@@ -214,7 +228,7 @@ Long-press `G5` (~½ s) resets Anti-Feedback for that input.
 
 ## Direct EQ (rightmost black key, F♯5)
 
-On the Home Mixer, tap **F♯5** to place the four K knobs directly on the selected Master or channel EQ. The key glows bright while editing, and its EQ tag lights cyan below the focused meter (grey = flat, green = nonflat when unfocused). No EDIT page cycling is required.
+On the Home Mixer, tap **F♯5** to place the four K knobs directly on the selected Master or channel EQ. The key glows bright while editing, and its EQ tag lights cyan beside the focused meters (grey = flat, teal = nonflat when unfocused). No EDIT page cycling is required.
 
 - **K1 (LOW):** Low shelf (±12 dB).
 - **K2 (MID):** Mid band gain (±12 dB).

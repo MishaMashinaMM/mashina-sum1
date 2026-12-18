@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0
  * SUM-1 portable UI state machine, Home 4-ch Mixer screen (with per-bus
- * enabled-FX strip and live K1-K4 parameter HUD), top-bar connectivity
+ * horizontal stereo meters, shared FX grid and live K1-K4 parameter HUD), top-bar connectivity
  * icons + GLO Settings screen, USB Tech screen, and LED matrix logic. */
 #ifndef S1_UI_H
 #define S1_UI_H
@@ -66,7 +66,7 @@ extern const uint8_t s1_fx_white_keys[S1_FX_COUNT];
 extern const uint8_t s1_voc_white_keys[S1_VOC_WHITE_KEYS];
 
 typedef enum {
-    S1_SCR_MIXER    = 0,  /* Home: Master + 4-ch mixer + FX strips + K1-4 HUD */
+    S1_SCR_MIXER    = 0,  /* Home: Master + 4-ch mixer + FX matrix + K1-4 HUD */
     S1_SCR_USB_TECH = 1,  /* Phase 0 USB Host packet/delivery/ISR monitor */
     S1_SCR_GLO      = 2,  /* SUM-1 Settings & Connectivity screen */
     S1_SCR_MIDI     = 3   /* USB-MIDI Controller screen (SEQ button toggle) */
