@@ -198,6 +198,26 @@ int main(int argc, char **argv) {
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1000u);
     if (write_rgb565(out_dir, "sim-vocoder.rgb565", fb) != 0) return 1;
 
+    /* FX amount heatmap: the DRIVE column across all five buses shows
+     * CC values 1, 30, 64, 90 and 127, including the exact anchors. */
+    init_demo_state(&mix, &sched, &ui, &sys);
+    s1_ch_cfg_t c4 = { .addr = 5u, .ep = 2u, .interval = 1u, .channels = 2u,
+        .subframe = 2u, .mps = 196u, .rate = 48000u, .hub_port = 4u, .dev_id = 0x1004u };
+    s1_sched_set_slot(&sched, 3u, &c4);
+    s1_mixer_set_channel_source(&mix, 3u, true, 48000u);
+    mix.ch[3].peak_l = 11000u;
+    mix.ch[3].peak_r = 13000u;
+    const uint8_t amounts[] = { 2u, 60u, 128u, 180u, 255u };
+    for (uint8_t bus = 0; bus <= S1_MAX_CH; bus++) {
+        s1_mixer_set_fx_amount(&mix, (int8_t)bus - 1, S1_FX_DRIVE, amounts[bus]);
+    }
+    ui.screen = S1_SCR_MIXER;
+    ui.selected_ch = 1;
+    ui.k_mode = S1_KMODE_FX;
+    ui.focused_fx = S1_FX_DRIVE;
+    s1_ui_render(&ui, fb, &mix, &sched, &sys, 1000u);
+    if (write_rgb565(out_dir, "sim-fx-amounts.rgb565", fb) != 0) return 1;
+
     /* Master EQ: demonstrate both signed extremes, a kHz value and zero. */
     init_demo_state(&mix, &sched, &ui, &sys);
     ui.screen = S1_SCR_MIXER;

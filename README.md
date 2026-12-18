@@ -36,7 +36,7 @@ together and plays the result out of the FM-1's **3.5 mm headphone/line jack**.
   **Layer All**, tweak 3 × 4 CC banks plus a 4-port `MULTI` bank, send debounced
   Program Changes, adjust per-port channel volume directly, and customize CC
   maps/templates in the browser.
-- **Horizontal HOME mixer:** five stereo meter rows, one shared FX legend, color-coded per-bus FX cells, and a large K1–K4 parameter panel.
+- **Horizontal HOME mixer:** five stereo meter rows, one shared FX legend, per-bus FX amount cells (green → yellow → red), and a large K1–K4 parameter panel.
 - **Direct EQ shortcut:** Tap the rightmost black key (F♯5) on the mixer to adjust the selected bus’s low/mid/mid-frequency/high EQ with K1–K4.
 - **MASHINA MIDI mixer remote:** Incoming CCs on channels 11–15 directly address Master or CH1–CH4; channel 16 controls the selected bus. Set all supported FX amounts with values 0–127, plus levels, pan, mutes, solo, EQ and bypass. Control from TRS MIDI IN, BLE-MIDI or USB-device MIDI. See the [incoming CC map](docs/USER_GUIDE.md#mashina-sum1-midi-mixer-remote-incoming-ccs).
 - **Keep other gear in time:** SUM-1 sends a tempo clock (BPM, hold **ARP**) to

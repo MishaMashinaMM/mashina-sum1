@@ -29,7 +29,6 @@
 #define S1_COL_PARAM_PANEL          S1_COL_BG
 #define S1_COL_METER_BG             s1_rgb(16, 16, 16)
 #define S1_COL_PEAK_HOLD            s1_rgb(245, 250, 248)
-#define S1_COL_FX_ON                s1_rgb(64, 245, 104)
 #define S1_COL_FX_OFF               s1_rgb(48, 48, 48)
 #define S1_COL_FX_UNAVAILABLE       s1_rgb(8, 8, 8)
 #define S1_COL_FX_BYPASS            s1_rgb(220, 160, 65)
@@ -66,6 +65,12 @@
 #define S1_METER_GREEN_RGB   0x28E878u
 #define S1_METER_YELLOW_RGB  0xFFE030u
 #define S1_METER_RED_RGB     0xFF3838u
+/* Effect-amount colors: preserve the original active green, with the same
+ * yellow and red endpoints as the meter palette. */
+#define S1_FX_AMOUNT_LOW_RGB  0x40F568u
+#define S1_FX_AMOUNT_MID_RGB  S1_METER_YELLOW_RGB
+#define S1_FX_AMOUNT_HIGH_RGB S1_METER_RED_RGB
+
 #define S1_BOOT_BLACK_RGB    0x000000u
 #define S1_BOOT_TOP_RGB      0xFFB400u
 #define S1_BOOT_BOTTOM_RGB   0x7800FFu
@@ -81,6 +86,26 @@
  * meter/boot rounding (truncation toward zero). Span must be positive. */
 static inline uint8_t s1_palette_lerp(int start, int end, int progress, int span) {
     return (uint8_t)(start + ((end - start) * progress) / span);
+}
+
+/* Calculate a color from the actual K1/MIDI amount, not the audio level.
+ * The native range is 0..255: CC 1 -> 2, CC 64 -> 128, CC 127 -> 255.
+ * A tiny native amount of 1 is the same green as CC 1. Zero stays OFF.
+ * Interpolate in RGB888 before quantizing to the physical RGB565 display. */
+static inline uint16_t s1_palette_lerp_rgb(uint32_t from, uint32_t to,
+                                          int progress, int span) {
+    return s1_rgb(s1_palette_lerp(S1_RGB_R(from), S1_RGB_R(to), progress, span),
+                  s1_palette_lerp(S1_RGB_G(from), S1_RGB_G(to), progress, span),
+                  s1_palette_lerp(S1_RGB_B(from), S1_RGB_B(to), progress, span));
+}
+
+static inline uint16_t s1_palette_fx_amount(uint8_t amount) {
+    if (!amount) return S1_COL_FX_OFF;
+    if (amount <= 128u)
+        return s1_palette_lerp_rgb(S1_FX_AMOUNT_LOW_RGB, S1_FX_AMOUNT_MID_RGB,
+                                   amount <= 2u ? 0 : (int)amount - 2, 126);
+    return s1_palette_lerp_rgb(S1_FX_AMOUNT_MID_RGB, S1_FX_AMOUNT_HIGH_RGB,
+                               (int)amount - 128, 127);
 }
 
 #endif /* S1_PALETTE_H */

@@ -1708,11 +1708,14 @@ static int mixer_fx_x(uint8_t fx) {
 }
 
 static void mixer_fx_cell(uint16_t *fb, int x, int y,
-                           bool available, bool on, bool bypassed, bool focused) {
+                           bool available, uint8_t amount, bool bypassed, bool focused) {
+    bool masked = available && amount != 0u && bypassed;
     uint16_t c = !available ? S1_COL_FX_UNAVAILABLE :
-                 on ? (bypassed ? S1_COL_FX_BYPASS : S1_COL_FX_ON) :
-                 S1_COL_FX_OFF;
+                 masked ? S1_COL_FX_BYPASS : s1_palette_fx_amount(amount);
     s1_fill(fb, x, y, 13, 5, c);
+    /* A black strike-through distinguishes bypassed amber from a live
+     * yellow/orange amount. Keep the focus outline intact. */
+    if (masked) s1_fill(fb, x + 1, y + 2, 11, 1, S1_COL_BG);
     if (focused && available) s1_rect(fb, x, y, 13, 5, S1_COL_AMBER);
 }
 
@@ -2004,7 +2007,7 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
         bool solo_dimmed = mc && active && any_solo && !solo;
         bool bypass = master ? mix->master_fx_bypass : mc->fx_bypass;
         bool clip = master ? mix->master_clip : mc->clip;
-        uint16_t mask = s1_mixer_bus_fx_mask(mix, (int8_t)bus - 1);
+        const s1_fx_slot_t *fx_slots = master ? mix->master_fx : mc->fx;
         const s1_eq_cfg_t *eq = master ? &mix->master_eq : &mc->eq;
         uint16_t pl = active ? (master ? mix->master_peak_l : mc->peak_l) : 0u;
         uint16_t pr = active ? (master ? mix->master_peak_r : mc->peak_r) : 0u;
@@ -2072,7 +2075,7 @@ static void render_mixer_screen(const s1_ui_t *ui, uint16_t *fb, const s1_mixer_
             bool avail = active && (!master || fx < S1_FX_MASTER_COUNT);
             /* Per-channel bypass does not bypass Anti-Feedback. */
             mixer_fx_cell(fb, mixer_fx_x(fx), y + 17, avail,
-                          (mask & S1_FX_BIT(fx)) != 0u,
+                          avail ? fx_slots[fx].p[0] : 0u,
                           bypass && (master || fx != S1_FX_AFB),
                           sel && !hide_fx_focus && ui->focused_fx == fx);
         }

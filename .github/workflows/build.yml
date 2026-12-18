@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 env:
-  SUM1_VERSION: 0.9.6-mashina-dev
+  SUM1_VERSION: 0.9.7-mashina-dev
 jobs:
   host-tests:
     runs-on: ubuntu-latest

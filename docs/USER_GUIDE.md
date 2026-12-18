@@ -73,7 +73,11 @@ The black mixer display uses five horizontal bus rows and one common FX legend.
   badges when a bus hits full scale.
 - **Shared FX legend:** all 16 white-key effect names are shown once above the
   mixer. Each bus has a matching row of cells underneath its meters:
-  green = on, dark grey = off, near-black = unavailable, amber = bypassed.
+  dark grey = off (amount 0), near-black = unavailable. Active cells show the
+  live K1 effect amount as a smooth green-to-yellow-to-red gradient: MIDI
+  CC 1 = green, 64 = yellow, 127 = red. Intermediate values blend between
+  those colors, regardless of whether the amount was changed on the FM-1 or
+  via MIDI. A bypassed effect is amber with a dark strike-through.
   An amber outline marks the focused effect and selected bus.
   The last three effects are channel-only. Anti-Feedback remains active
   during channel FX bypass.

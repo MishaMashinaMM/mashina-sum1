@@ -1147,6 +1147,7 @@ static void test_horizontal_home_fx_matrix(void) {
     for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++)
         s1_mixer_set_channel_source(&mix, ch, true, 48000u);
     const uint16_t on = s1_rgb(64, 245, 104), off = s1_rgb(48, 48, 48);
+    const uint16_t high = s1_rgb(255, 56, 56);
     const uint16_t unavailable = s1_rgb(8, 8, 8), bypass = s1_rgb(220, 160, 65);
     const uint16_t focus = s1_rgb(255, 184, 77);
     /* For each FX and bus, a single enable must affect exactly its cell. */
@@ -1177,7 +1178,10 @@ static void test_horizontal_home_fx_matrix(void) {
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 123u);
     for (uint8_t fx = 0; fx < S1_FX_COUNT; fx++) {
         int x = 4 + (int)fx * 14 + (int)fx / 2;
-        assert(fb[79 * S1_FB_W + x + 6] == (fx == S1_FX_AFB ? on : bypass));
+        /* Non-bypassed Anti-Feedback still shows its actual maximum red;
+         * other effects show amber above a black strike-through. */
+        assert(fb[78 * S1_FB_W + x + 6] == (fx == S1_FX_AFB ? high : bypass));
+        assert(fb[79 * S1_FB_W + x + 6] == (fx == S1_FX_AFB ? high : S1_COL_BG));
         if (fx == S1_FX_DRIVE) assert(fb[77 * S1_FB_W + x] == focus);
     }
     mix.ch[0].fx[S1_FX_DRIVE].p[0] = 0u;
@@ -1206,6 +1210,83 @@ static void test_horizontal_home_fx_matrix(void) {
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 0u);
     assert(fb[37 * S1_FB_W + 235] == s1_rgb(255, 76, 76));
     assert(fb[35 * S1_FB_W + 237] == s1_rgb(36, 96, 94));
+}
+
+/* Independent reference for the actual MIDI CC mapping and color ramp. */
+static uint16_t expected_fx_cc_color(uint8_t value) {
+    if (!value) return s1_rgb(48, 48, 48);
+    int p = value == 127u ? 255 : (int)value * 2;
+    if (p <= 128) {
+        int t = p - 2;
+        return s1_rgb((uint8_t)(64 + 191 * t / 126),
+                      (uint8_t)(245 - 21 * t / 126),
+                      (uint8_t)(104 - 56 * t / 126));
+    }
+    int t = p - 128;
+    return s1_rgb(255, (uint8_t)(224 - 168 * t / 127),
+                  (uint8_t)(48 + 8 * t / 127));
+}
+
+static void test_home_fx_amount_gradient(void) {
+    static s1_mixer_t mix;
+    static s1_sched_t sched;
+    static s1_ui_t ui;
+    static uint16_t fb[S1_FB_W * S1_FB_H];
+    s1_sys_status_t sys = {0};
+    s1_midi_remote_t remote;
+    s1_remote_result_t result;
+    s1_mixer_init(&mix);
+    s1_sched_init(&sched, S1_POLL_BULK_EMU);
+    s1_ui_init(&ui);
+    s1_midi_remote_reset(&remote);
+    sys.usb_in_host = 1u;
+    for (uint8_t ch = 0u; ch < S1_MAX_CH; ch++)
+        s1_mixer_set_channel_source(&mix, ch, true, 48000u);
+
+    /* Anchor colors plus representative green-yellow and orange values. */
+    assert(s1_palette_fx_amount(0) == s1_rgb(48, 48, 48));
+    assert(s1_palette_fx_amount(1) == s1_rgb(64, 245, 104));
+    assert(s1_palette_fx_amount(2) == s1_rgb(64, 245, 104));
+    assert(s1_palette_fx_amount(60) == s1_rgb(151, 236, 79));
+    assert(s1_palette_fx_amount(128) == s1_rgb(255, 224, 48));
+    assert(s1_palette_fx_amount(180) == s1_rgb(255, 156, 51));
+    assert(s1_palette_fx_amount(255) == s1_rgb(255, 56, 56));
+
+    /* All 77 supported FX positions, including all five independent buses.
+     * Send actual MIDI CC values to the mixer, then verify cell interiors. */
+    const uint8_t samples[] = {1u, 30u, 64u, 90u, 127u, 0u};
+    for (uint8_t bus = 0; bus <= S1_MAX_CH; bus++) {
+        for (uint8_t fx = 0; fx < (bus ? S1_FX_COUNT : S1_FX_MASTER_COUNT); fx++) {
+            int x = 4 + fx * 14 + fx / 2 + 6;
+            int y = 35 + bus * 25 + 19;
+            for (unsigned i = 0; i < sizeof(samples); i++) {
+                uint8_t value = samples[i];
+                assert(s1_midi_remote_apply(&remote, &mix,
+                    s1_midi_ump_cc(0u, S1_REMOTE_DIRECT_FIRST_CH + bus,
+                                  S1_REMOTE_FX_FIRST + fx, value), &result));
+                s1_ui_render(&ui, fb, &mix, &sched, &sys, 0u);
+                assert(fb[y * S1_FB_W + x] == expected_fx_cc_color(value));
+            }
+        }
+    }
+
+    /* Check every single CC value on the selected bus path (MIDI ch16).
+     * Also confirm the finite RGB565 palette yields many distinct shades. */
+    assert(s1_midi_remote_apply(&remote, &mix,
+        s1_midi_ump_cc(0u, S1_REMOTE_MIDI_CH, S1_REMOTE_SELECT_FIRST + 1u, 127u), &result));
+    int x = 4 + S1_FX_DRIVE * 14 + S1_FX_DRIVE / 2 + 6;
+    uint16_t previous = 0u;
+    unsigned distinct = 0;
+    for (unsigned v = 0; v <= 127u; v++) {
+        assert(s1_midi_remote_apply(&remote, &mix, s1_midi_ump_cc(0u,
+            S1_REMOTE_MIDI_CH, S1_REMOTE_FX_FIRST + S1_FX_DRIVE, (uint8_t)v), &result));
+        s1_ui_render(&ui, fb, &mix, &sched, &sys, 0u);
+        uint16_t pixel = fb[79 * S1_FB_W + x];
+        assert(pixel == expected_fx_cc_color((uint8_t)v));
+        if (pixel != previous) distinct++;
+        previous = pixel;
+    }
+    assert(distinct > 50u);
 }
 
 static void test_ui_controls_leds_and_screens(void) {
@@ -1740,11 +1821,12 @@ static void test_ui_controls_leds_and_screens(void) {
     ui.selected_ch = 0;
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1755u);
     assert(fb[85 * S1_FB_W + 2] == s1_rgb(24, 24, 24)); /* CH2 dimmed border */
-    assert(fb[79 * S1_FB_W + 10] == s1_rgb(220, 160, 65)); /* bypassed LP amber */
+    assert(fb[78 * S1_FB_W + 10] == s1_rgb(220, 160, 65)); /* bypassed LP amber */
+    assert(fb[79 * S1_FB_W + 10] == 0x0000u); /* bypass strike-through */
     assert(fb[79 * S1_FB_W + 24] == s1_rgb(48, 48, 48)); /* disabled HP dark */
     mix.ch[0].fx_bypass = 0u;
     s1_ui_render(&ui, fb, &mix, &sched, &sys, 1755u);
-    assert(fb[79 * S1_FB_W + 10] == s1_rgb(64, 245, 104)); /* enabled LP green */
+    assert(fb[79 * S1_FB_W + 10] == s1_rgb(255, 224, 48)); /* amount 128 = yellow */
     bool found_mono_badge = false;
     for (int y = 44; y < 51; y++)
         for (int x = 25; x < 78; x++)
@@ -5092,6 +5174,7 @@ int main(void) {
     test_quick_eq_shortcut();
     test_shared_ui_palette();
     test_horizontal_home_fx_matrix();
+    test_home_fx_amount_gradient();
     test_ui_mutes_scenes_rec_sel();
     test_store_persistence_and_usb_profiles();
     test_store_scene_persistence_and_tuner();
